@@ -2,7 +2,8 @@
  * `/api`: the routes the web app calls. Each needs a signed-in person, and each but a GET needs the `X-Pocket` header,
  * which a form on another site cannot send. A conversation's routes are in `conversation-routes.ts`.
  */
-import { readdirSync, realpathSync, statSync } from "node:fs";
+import { type Dirent, readdirSync, realpathSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, networkInterfaces } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -27,9 +28,10 @@ import { inFolder, THIS_SERVER } from "../access.ts";
 import type { ComputerSettings, User } from "../config.ts";
 import { MAX_AVATAR, readAvatar } from "../avatars.ts";
 import { HttpError, optionalText } from "../errors.ts";
+import { isPrivateManagedWorktreePath } from "../file-policy.ts";
 import { isOwner, STARTS_AS } from "../roles.ts";
 import { isLocalRequest, withReveal } from "../local-browser.ts";
-import { expandFolder, machineRoots, parentFolder } from "../paths.ts";
+import { expandFolder, expandHome, machineRoots, parentFolder } from "../paths.ts";
 import { desktopTheme, wallpaperFile } from "../omarchy.ts";
 import { runningBoard, runningNow } from "../running.ts";
 import { serveImage } from "./assets.ts";
@@ -50,6 +52,162 @@ import { pushRoutes } from "./push-routes.ts";
 
 /** The most sessions one invite to chosen sessions gives. */
 const MAX_CHOSEN = 200;
+/** How long a symlink's target may take to answer before the folder picker leaves it out. */
+const SYMLINK_STAT_MS = 1000;
+
+/**
+ * Cap active OS symlink stats below Node's default 4-thread libuv pool so stuck mounts cannot
+ * starve server-wide async I/O. Timing out stops waiting, but cannot cancel an in-flight OS stat.
+ */
+const MAX_ACTIVE_SYMLINK_STATS = 2;
+
+type SymlinkStat = (target: string) => Promise<boolean>;
+
+interface PendingLink {
+    active: boolean;
+    waiters: Set<(isDir: boolean) => void>;
+}
+
+const defaultStatLink: SymlinkStat = (target) =>
+    stat(target).then(
+        (info) => info.isDirectory(),
+        () => false,
+    );
+
+function createLinkQueue(statLink: SymlinkStat) {
+    const pending = new Map<string, PendingLink>();
+    let active = 0;
+
+    const dispatch = (): void => {
+        for (const [target, entry] of pending) {
+            if (active >= MAX_ACTIVE_SYMLINK_STATS) {
+                return;
+            }
+
+            if (entry.active) {
+                continue;
+            }
+
+            entry.active = true;
+            active++;
+
+            void Promise.resolve()
+                .then(() => statLink(target))
+                .catch(() => false)
+                .then((isDir) => {
+                    active--;
+                    pending.delete(target);
+
+                    for (const notify of entry.waiters) {
+                        notify(isDir);
+                    }
+
+                    entry.waiters.clear();
+                    dispatch();
+                });
+        }
+    };
+
+    return (targets: string[], timeoutMs: number): Promise<Set<string>> =>
+        new Promise((resolve) => {
+            const dirs = new Set<string>();
+            const subs: [string, PendingLink, (isDir: boolean) => void][] = [];
+            let remaining = targets.length;
+            let done = false;
+
+            const finish = (): void => {
+                if (done) {
+                    return;
+                }
+
+                done = true;
+                clearTimeout(timer);
+
+                for (const [target, entry, onResult] of subs) {
+                    entry.waiters.delete(onResult);
+
+                    if (!entry.active && entry.waiters.size === 0) {
+                        pending.delete(target);
+                    }
+                }
+
+                resolve(dirs);
+            };
+
+            const timer = setTimeout(finish, timeoutMs);
+
+            timer.unref?.();
+
+            for (const target of targets) {
+                let entry = pending.get(target);
+
+                if (entry === undefined) {
+                    entry = { active: false, waiters: new Set() };
+                    pending.set(target, entry);
+                }
+
+                const onResult = (isDir: boolean): void => {
+                    if (isDir) {
+                        dirs.add(target);
+                    }
+
+                    if (--remaining === 0) {
+                        finish();
+                    }
+                };
+
+                entry.waiters.add(onResult);
+                subs.push([target, entry, onResult]);
+            }
+
+            dispatch();
+        });
+}
+
+const linkQueues = new WeakMap<SymlinkStat, ReturnType<typeof createLinkQueue>>();
+
+/**
+ * The folders inside `path`, with symlinks to folders too. A symlink's target may hang (a stale automount), which
+ * stopped the whole server when this was a synchronous stat; a target that takes too long is left out instead.
+ * `readDir` and `statLink` let a test give a hanging target.
+ */
+export async function listSubfolders(
+    path: string,
+    showHidden: boolean,
+    {
+        statLink = defaultStatLink,
+        readDir = () => readdirSync(path, { withFileTypes: true }),
+        timeoutMs = SYMLINK_STAT_MS,
+    }: {
+        statLink?: SymlinkStat;
+        readDir?: () => Dirent[];
+        timeoutMs?: number;
+    } = {},
+): Promise<{ name: string; path: string }[]> {
+    const visible = readDir().filter((entry) => showHidden || !entry.name.startsWith("."));
+    const linkTargets = visible
+        .filter((entry) => entry.isSymbolicLink())
+        .map((entry) => join(path, entry.name));
+    let linkDirs = new Set<string>();
+
+    if (linkTargets.length > 0) {
+        let queue = linkQueues.get(statLink);
+
+        if (queue === undefined) {
+            queue = createLinkQueue(statLink);
+            linkQueues.set(statLink, queue);
+        }
+
+        linkDirs = await queue(linkTargets, timeoutMs);
+    }
+
+    return visible
+        .filter((entry) =>
+            entry.isSymbolicLink() ? linkDirs.has(join(path, entry.name)) : entry.isDirectory(),
+        )
+        .map((entry) => ({ name: entry.name, path: join(path, entry.name) }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+}
 
 /** This machine's non-internal IPv4 addresses, for invite links other devices on its networks can open. */
 function lanAddresses(): string[] {
@@ -1831,6 +1989,22 @@ export function createApi(options: HttpOptions, auth: Auth) {
             });
         }
 
+        if (first === "worktree-preview" && second === undefined && method === "GET") {
+            const gone = new AbortController();
+
+            response.on("close", () => gone.abort());
+
+            return json(
+                response,
+                200,
+                await app.commands.previewWorktree(
+                    user,
+                    url.searchParams.get("cwd") ?? undefined,
+                    gone.signal,
+                ),
+            );
+        }
+
         if (first === "sessions" && second === undefined && method === "POST") {
             const controller = new AbortController();
 
@@ -2022,11 +2196,22 @@ export function createApi(options: HttpOptions, auth: Auth) {
             }
 
             const showHidden = url.searchParams.get("hidden") === "1";
-            const dirs: { name: string; path: string }[] = [];
-            let entries;
+            const privateCheck = isOwner(user)
+                ? undefined
+                : {
+                      canonicalDataDir: app.canonicalDataDir,
+                      managedStorage: app.managedStorage,
+                      worktreesDir: app.worktreesDir,
+                  };
+
+            if (privateCheck !== undefined && isPrivateManagedWorktreePath(path, privateCheck)) {
+                throw new HttpError(403, "That folder is private to the owner.");
+            }
+
+            let dirs;
 
             try {
-                entries = readdirSync(path, { withFileTypes: true });
+                dirs = await listSubfolders(path, showHidden);
             } catch (error) {
                 const code = (error as NodeJS.ErrnoException).code;
 
@@ -2037,27 +2222,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 throw error;
             }
 
-            for (const entry of entries) {
-                if (!showHidden && entry.name.startsWith(".")) {
-                    continue;
-                }
-
-                let isDir = entry.isDirectory();
-
-                if (entry.isSymbolicLink()) {
-                    try {
-                        isDir = statSync(join(path, entry.name)).isDirectory();
-                    } catch {
-                        isDir = false;
-                    }
-                }
-
-                if (isDir) {
-                    dirs.push({ name: entry.name, path: join(path, entry.name) });
-                }
+            if (privateCheck !== undefined) {
+                dirs = dirs.filter((dir) => !isPrivateManagedWorktreePath(dir.path, privateCheck));
             }
 
-            dirs.sort((a, b) => a.name.localeCompare(b.name));
             // The folders of this person's newest sessions here: another computer's folders are not on this one.
             const recent = app
                 .recentFolders(user, undefined)
@@ -2087,6 +2255,17 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 throw new HttpError(400, "Name the folder to make.");
             }
 
+            if (
+                !isOwner(user) &&
+                isPrivateManagedWorktreePath(expandHome(body.path.trim()), {
+                    canonicalDataDir: app.canonicalDataDir,
+                    managedStorage: app.managedStorage,
+                    worktreesDir: app.worktreesDir,
+                })
+            ) {
+                throw new HttpError(403, "That folder is private to the owner.");
+            }
+
             return json(response, 200, { path: app.workspace.makeFolder(user, body.path) });
         }
 
@@ -2098,6 +2277,9 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 subagentModels?: unknown;
                 limitWaitHours?: unknown;
                 classifierModel?: unknown;
+                worktreesEnabled?: unknown;
+                worktreeCleanupOnComplete?: unknown;
+                worktreeCleanupDelayHours?: unknown;
             }>(request);
 
             // One at a time: a second that fails must not leave the first changed.
@@ -2109,6 +2291,9 @@ export function createApi(options: HttpOptions, auth: Auth) {
                     body.subagentModels,
                     body.limitWaitHours,
                     body.classifierModel,
+                    body.worktreesEnabled,
+                    body.worktreeCleanupOnComplete,
+                    body.worktreeCleanupDelayHours,
                 ].filter((value) => value !== undefined).length > 1
             ) {
                 throw new HttpError(400, "Change one setting at a time.");
@@ -2140,6 +2325,18 @@ export function createApi(options: HttpOptions, auth: Auth) {
             // Null clears it: new sessions start with the last model picked again.
             if (body.defaultModel !== undefined) {
                 await app.setDefaultModel(user, body.defaultModel);
+            }
+
+            if (body.worktreesEnabled !== undefined) {
+                await app.setWorktreesEnabled(user, body.worktreesEnabled);
+            }
+
+            if (body.worktreeCleanupOnComplete !== undefined) {
+                await app.setWorktreeCleanupOnComplete(user, body.worktreeCleanupOnComplete);
+            }
+
+            if (body.worktreeCleanupDelayHours !== undefined) {
+                await app.setWorktreeCleanupDelayHours(user, body.worktreeCleanupDelayHours);
             }
 
             return json(response, 200, { ok: true });

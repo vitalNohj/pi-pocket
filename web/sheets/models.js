@@ -5,7 +5,7 @@ import { isOwner } from "../roles.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { openAssistant } from "../assistant-mode.js";
 import { shortcutKeys } from "../assistant-shortcut.js";
-import { useBack } from "../back.js";
+import { Confirm } from "../model-confirm.js";
 import { pipAvailable } from "../pip.js";
 import { safeMode } from "../safe-mode.js";
 import {
@@ -47,7 +47,8 @@ const ModelIcon = ({ name, size = 20 }) =>
         : html`<${Icon} name=${name} size=${size} stroke=${1.7} />`;
 
 // Long text lives in strings: htm drops the space at a line break inside a template.
-const ABOUT = "Hush (dictation) and Pippen voice run locally — no audio leaves this machine.";
+const ABOUT =
+    "Hush (dictation) and Pippen voice run locally — no audio leaves this machine. Both support English only for now.";
 const ASK_DICTATION = "Ask the owner to set up dictation in Pocket Models.";
 const ASK_VOICE = "Spoken replies need Pippen voice. Ask the owner to set this up.";
 const NEEDS_VOICE = "Requires Pippen voice · this browser";
@@ -57,7 +58,7 @@ const NOT_HERE_INSECURE = "Microphone access requires HTTPS or localhost.";
 const HIDDEN_WORDS =
     "Hush is for the owner and the people who can send messages here; you can view only.";
 const PULSE_DOES =
-    "Local classifier: run outcomes, stall checks, memory, PiP search, relay screening. Images and custom schemas still need a cloud classifier.";
+    "Local classifier: run outcomes, stall checks, memory, PiP search, relay screening. English only for now. Images and custom schemas still need a cloud classifier.";
 const PI_OFF =
     "Off in Pi's own settings (~/.pi/lancet-guard.json), so it does not run here either.";
 
@@ -88,6 +89,7 @@ const failureText = (detail) =>
 const CHIPS = {
     loading: ["", "dot", "Checking"],
     off: ["", "dot", "Off"],
+    "pi-off": ["warn", "alert", "Off in Pi"],
     missing: ["", "dot", "Not set up"],
     waiting: ["", "clock", "Waiting"],
     installing: ["busy", "spin", "Setting up"],
@@ -149,63 +151,6 @@ function Progress({ name, line, percent = null }) {
     </div>`;
 }
 
-/** An inline question before a step that is hard to undo: Remove, or turning Lancet Guard off. */
-function Confirm({ text, title, yes, onYes, onNo }) {
-    const ref = useRef(null);
-
-    // Back (Android's, or the browser's) answers no, as Esc does.
-    useBack(true, onNo);
-
-    // Focus moves into the question, and back to the button that asked it when the question goes. That button may be
-    // gone (Remove) or off while its action runs (Remove, Guard on): then the card's first control that takes focus,
-    // else its name.
-    useLayoutEffect(() => {
-        const trigger = document.activeElement;
-        const box = ref.current?.closest(".models-confirm");
-        const card = ref.current?.closest(".models-card");
-
-        ref.current?.focus();
-
-        return () => {
-            const active = document.activeElement;
-
-            if (active === null || active === document.body || box?.contains(active)) {
-                requestAnimationFrame(() => {
-                    const usable = (node) => node?.isConnected && !node.disabled;
-                    const target = usable(trigger)
-                        ? trigger
-                        : ([...(card?.querySelectorAll("button") ?? [])].find(usable) ??
-                          card?.querySelector("h4"));
-
-                    target?.focus();
-                });
-            }
-        };
-    }, []);
-
-    return html`<div
-        class="models-confirm"
-        role="alertdialog"
-        aria-label=${title}
-        onKeyDown=${(event) => {
-            if (event.key === "Escape" && !event.isComposing) {
-                event.preventDefault();
-                event.stopPropagation();
-                onNo();
-            }
-        }}
-    >
-        <strong>${title}</strong>
-        <span>${text}</span>
-        <div class="models-confirm-actions">
-            <button type="button" class="button small" ref=${ref} onClick=${onNo}>
-                Keep it
-            </button>
-            <button type="button" class="button small danger" onClick=${onYes}>${yes}</button>
-        </div>
-    </div>`;
-}
-
 /** One model's card. `foot` holds its buttons and switch, or the ask-the-owner line. */
 function ModelCard({
     id,
@@ -234,7 +179,7 @@ function ModelCard({
         data-tone=${tone}
         aria-labelledby=${`model-${id}-name`}
     >
-        <div class="models-card-main">
+        <div class="models-card-head">
             <span class=${`models-card-icon ${live ? "live" : ""}`} aria-hidden="true">
                 <${ModelIcon} name=${kind === "locked" ? "lock" : icon} />
             </span>
@@ -244,6 +189,8 @@ function ModelCard({
                 <${Chip} kind=${kind} id=${id} />
             </div>
             <p class="models-card-does">${does}</p>
+        </div>
+        <div class="models-card-main">
             ${
                 facts &&
                 html`<dl class="models-facts">
@@ -259,15 +206,17 @@ function ModelCard({
             ${progress && html`<${Progress} name=${name} ...${progress} />`}
             ${error && html`<div class="error-box small" role="alert">${error}</div>`}
             ${
-                note &&
-                html`<p class=${`models-note small ${noteWarn ? "warn" : "muted"}`}>${note}</p>`
-            }
-            ${
-                credit &&
-                html`<details class="models-credit small">
-                    <summary>Credits and licence</summary>
-                    <p class="muted">${credit}</p>
-                </details>`
+                (note || credit) &&
+                html`<div class="models-info small">
+                    ${note && html`<p class=${noteWarn ? "warn" : "muted"}>${note}</p>`}
+                    ${
+                        credit &&
+                        html`<details class="models-credit">
+                            <summary>Credits and licence</summary>
+                            <p class="muted">${credit}</p>
+                        </details>`
+                    }
+                </div>`
             }
             ${confirm}
         </div>
@@ -281,7 +230,6 @@ const Ask = ({ text = "Ask the owner to set this up." }) =>
         ${text}
     </span>`;
 
-/** A switch in a card's foot: its short word shown, and its whole name for screen readers. */
 const FootSwitch = ({ text, label = text, on, disabled, onChange }) =>
     html`<span class="models-switch small">
         <span aria-hidden="true">${text}</span>
@@ -427,8 +375,8 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
             </button>`
         }
         <${FootSwitch}
-            text="On"
-            label=${`${name} on`}
+            text=${on ? "On" : "Off"}
+            label=${name}
             on=${on}
             disabled=${working}
             onChange=${() => setModuleOn(id, file, !on)}
@@ -441,8 +389,8 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
         icon=${id === "hush" ? "mic" : "speaker"}
         does=${
             id === "hush"
-                ? "Local dictation: speech to text on this server."
-                : "Spoken replies: PiP reads its answers aloud."
+                ? "Local dictation: speech to text on this server. English only for now."
+                : "Spoken replies: PiP reads its answers aloud. English only for now."
         }
         kind=${kind}
         facts=${facts}
@@ -477,22 +425,24 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
                   ? HUSH_ACCURATE_CREDIT
                   : null
         }
-        confirm=${
-            asking &&
-            html`<${Confirm}
-                title=${`Remove ${name}'s model?`}
-                text=${removeWords(
-                    sizeMb,
-                    (status?.tiers?.filter((each) => each.installed).length ?? 0) > 1,
-                )}
-                yes="Remove"
-                onYes=${() => {
-                    setConfirm(null);
-                    removeModel(id);
-                }}
-                onNo=${() => setConfirm(null)}
-            />`
-        }
+        confirm=${html`<${Confirm}
+            open=${asking}
+            title=${`Remove ${name}'s model?`}
+            text=${
+                asking
+                    ? removeWords(
+                          sizeMb,
+                          (status?.tiers?.filter((each) => each.installed).length ?? 0) > 1,
+                      )
+                    : ""
+            }
+            yes="Remove"
+            onYes=${() => {
+                setConfirm(null);
+                removeModel(id);
+            }}
+            onNo=${() => setConfirm(null)}
+        />`}
         foot=${foot}
     />`;
 }
@@ -548,19 +498,17 @@ function PulseCard({ owner, confirm, setConfirm }) {
         }
         noteWarn=${kind === "update"}
         error=${errors.pulse ?? (kind === "failed" ? failureText(status.detail) : null)}
-        confirm=${
-            asking &&
-            html`<${Confirm}
-                title="Remove Pulse Nano's model?"
-                text=${REMOVE_PULSE}
-                yes="Remove"
-                onYes=${() => {
-                    setConfirm(null);
-                    removePulse();
-                }}
-                onNo=${() => setConfirm(null)}
-            />`
-        }
+        confirm=${html`<${Confirm}
+            open=${asking}
+            title="Remove Pulse Nano's model?"
+            text=${REMOVE_PULSE}
+            yes="Remove"
+            onYes=${() => {
+                setConfirm(null);
+                removePulse();
+            }}
+            onNo=${() => setConfirm(null)}
+        />`}
         foot=${
             kind !== "installing" &&
             kind !== "unavailable" &&
@@ -631,7 +579,7 @@ function LancetCard({ owner, confirm, setConfirm }) {
               : base === "ready" && !moduleOn
                 ? "off"
                 : base === "ready" && !guard.enabled
-                  ? "off"
+                  ? "pi-off"
                   : base === "ready" && !guard.available
                     ? "failed"
                     : base;
@@ -655,7 +603,7 @@ function LancetCard({ owner, confirm, setConfirm }) {
 
     return html`<${ModelCard}
         id="lancet"
-        name="LANCET Guard"
+        name="Lancet Guard"
         icon="shield"
         does="Checks risky tool calls before they run."
         kind=${kind}
@@ -668,30 +616,28 @@ function LancetCard({ owner, confirm, setConfirm }) {
         note=${
             kind === "missing" || kind === "unavailable"
                 ? (model?.detail ?? guard?.detail)
-                : kind === "off"
-                  ? moduleOn
-                      ? PI_OFF
-                      : "Off in Pi Pocket: tool calls run unchecked here."
-                  : null
+                : kind === "pi-off"
+                  ? PI_OFF
+                  : kind === "off"
+                    ? "Off in Pi Pocket: tool calls run unchecked here."
+                    : null
         }
-        noteWarn=${kind === "off"}
+        noteWarn=${kind === "off" || kind === "pi-off"}
         error=${
             errors.lancet ??
             (kind === "failed" ? (base === "ready" ? guard.detail : model?.detail) : null)
         }
-        confirm=${
-            asking &&
-            html`<${Confirm}
-                title="Turn off LANCET Guard?"
-                text=${GUARD_OFF}
-                yes="Turn off"
-                onYes=${() => {
-                    setConfirm(null);
-                    setModuleOn("lancet", "guard.ts", false);
-                }}
-                onNo=${() => setConfirm(null)}
-            />`
-        }
+        confirm=${html`<${Confirm}
+            open=${asking}
+            title="Turn off Lancet Guard?"
+            text=${GUARD_OFF}
+            yes="Turn off"
+            onYes=${() => {
+                setConfirm(null);
+                setModuleOn("lancet", "guard.ts", false);
+            }}
+            onNo=${() => setConfirm(null)}
+        />`}
         foot=${
             owner
                 ? (ready || kind === "missing" || base === "failed") &&
@@ -715,8 +661,8 @@ function LancetCard({ owner, confirm, setConfirm }) {
                   ${
                       ready &&
                       html`<${FootSwitch}
-                          text="Guard on"
-                          label="LANCET Guard on"
+                          text=${moduleOn ? "Guard on" : "Guard off"}
+                          label="Lancet Guard"
                           on=${moduleOn}
                           disabled=${working}
                           onChange=${toggle}
@@ -890,19 +836,20 @@ function SpokenReplies() {
 
 function Shortcut({ ready }) {
     return html`<div class="models-hero-shortcut small muted">
-        <span>Hold</span>
         <span class="models-keys">
+            Hold
             ${shortcutKeys().map((key) => html`<kbd key=${key}>${key}</kbd>`)}
+            <span>to talk</span>
         </span>
-        <span>to talk</span>
-        <span class="grow"></span>
-        ${
-            ready &&
-            html`<button type="button" class="button small ghost" onClick=${openAssistant}>
-                Try it
-            </button>`
-        }
-        <button type="button" class="models-link" onClick=${changeShortcut}>Change</button>
+        <div class="models-shortcut-actions">
+            ${
+                ready &&
+                html`<button type="button" class="button small ghost" onClick=${openAssistant}>
+                    Try it
+                </button>`
+            }
+            <button type="button" class="models-link" onClick=${changeShortcut}>Change</button>
+        </div>
     </div>`;
 }
 
@@ -993,30 +940,29 @@ function AssistantHero({ owner, focus }) {
         if (!focused.current && refreshes > opened.current) {
             focused.current = true;
             // A frame later: the app under Assistant mode's overlay stays inert until the overlay's own effects end.
-            requestAnimationFrame(() =>
-                (goRef.current ?? headRef.current)?.focus({ preventScroll: true }),
-            );
+            requestAnimationFrame(() => (goRef.current ?? headRef.current)?.focus());
         }
     }, [refreshes]);
 
     let tone = "";
     let title;
-    let body;
+    let summary;
+    let controls;
 
     if (hush === null) {
         title = "Assistant";
-        body = html`<${Loader} label="Checking" />`;
+        summary = html`<${Loader} label="Checking" />`;
     } else if (hush.state === "hidden") {
         title = "Dictation is not for viewers";
-        body = html`<p>${HIDDEN_WORDS}</p>`;
+        summary = html`<p>${HIDDEN_WORDS}</p>`;
     } else if (hush.state === "unavailable") {
         title = "Dictation is not available here";
-        body = html`<p>${hush.detail}</p>`;
+        summary = html`<p>${hush.detail}</p>`;
     } else if (working) {
         title = html`Getting ready${" "}<span class="models-hero-num">
                 ${overallPercent(steps, statuses)}%
             </span>`;
-        body = html`<${Steps} steps=${steps} statuses=${statuses} />
+        controls = html`<${Steps} steps=${steps} statuses=${statuses} />
             <p class="small muted">${owner ? CAN_CLOSE : "The owner is setting it up."}</p>`;
     } else if (failedAt) {
         tone = "err";
@@ -1024,12 +970,13 @@ function AssistantHero({ owner, focus }) {
 
         const inCard = statuses[failedAt]?.state === "failed";
 
-        body = html`<p>${failedWords(failedAt, inCard)}</p>
+        summary = html`<p>${failedWords(failedAt, inCard)}</p>
             ${
                 !inCard &&
                 run?.error &&
                 html`<div class="error-box small" role="alert">${run.error}</div>`
-            }
+            }`;
+        controls = html`
             ${
                 owner
                     ? html`<button
@@ -1042,14 +989,16 @@ function AssistantHero({ owner, focus }) {
                       </button>`
                     : html`<p class="small muted">${ASK_DICTATION}</p>`
             }
-            ${hushReady && pip && html`<${SpokenReplies} />`}`;
+            ${hushReady && pip && html`<${SpokenReplies} />`}
+        `;
     } else if (hushReady && pip && !talksHere) {
         title = "Dictation is ready on the server";
-        body = html`<p class="warn">${whyNotHere()}</p>
-            <${SpokenReplies} />`;
+        summary = html`<p class="warn">${whyNotHere()}</p>`;
+        controls = html`<${SpokenReplies} />`;
     } else if (hushReady) {
         title = pip && (voiceReady || owner) ? "Ready to talk" : "Dictation is ready";
-        body = html`<p>${readyWords({ hush, voiceReady, owner, pip })}</p>
+        summary = html`<p>${readyWords({ hush, voiceReady, owner, pip })}</p>`;
+        controls = html`
             ${
                 owner &&
                 !voiceReady &&
@@ -1062,10 +1011,12 @@ function AssistantHero({ owner, focus }) {
                     Set up spoken replies (≈38 MB)
                 </button>`
             }
-            ${pip && html`<${SpokenReplies} />`}`;
+            ${pip && html`<${SpokenReplies} />`}
+        `;
     } else if (owner) {
         title = "Talk to PiP, on this server";
-        body = html`<p>${ABOUT}</p>
+        summary = html`<p>${ABOUT}</p>`;
+        controls = html`
             ${
                 !voiceReady &&
                 html`<label class="check">
@@ -1086,10 +1037,11 @@ function AssistantHero({ owner, focus }) {
                 Get assistant ready
             </button>
             <p class="small muted">${downloadWords(voiceReady ? "ready" : spoken)}</p>
-            ${!pip && html`<p class="small warn">${NO_PIP}</p>`}`;
+            ${!pip && html`<p class="small warn">${NO_PIP}</p>`}
+        `;
     } else {
         title = "Dictation is not set up";
-        body = html`<p>${ASK_DICTATION}</p>`;
+        summary = html`<p>${ASK_DICTATION}</p>`;
     }
 
     return html`<section
@@ -1101,22 +1053,31 @@ function AssistantHero({ owner, focus }) {
         <div class="models-sr" role="status" aria-live="polite" aria-atomic="true">
             ${announcement(steps, run, failedAt)}
         </div>
-        <div class="models-hero-top">
-            <div class="models-duo" aria-hidden="true">
-                <span class=${hushReady ? "" : "off"}>
-                    <${ModelIcon} name="mic" size=${16} />
-                </span>
-                <span class=${voiceReady ? "" : "off"}>
-                    <${ModelIcon} name="speaker" size=${16} />
-                </span>
+        <div class="models-hero-summary">
+            <div class="models-hero-top">
+                <div class="models-duo" aria-hidden="true">
+                    <span class=${hushReady ? "" : "off"}>
+                        <${ModelIcon} name="mic" size=${16} />
+                    </span>
+                    <span class=${voiceReady ? "" : "off"}>
+                        <${ModelIcon} name="speaker" size=${16} />
+                    </span>
+                </div>
+                <div>
+                    <div class="models-kicker">Assistant</div>
+                    <h3 id="models-hero-title" ref=${headRef} tabindex="-1">${title}</h3>
+                </div>
             </div>
-            <div>
-                <div class="models-kicker">Assistant</div>
-                <h3 id="models-hero-title" ref=${headRef} tabindex="-1">${title}</h3>
-            </div>
+            ${summary}
         </div>
-        ${body}
-        ${pip && html`<${Shortcut} ready=${talksHere && !working} />`}
+        ${controls && html`<div class="models-hero-controls">${controls}</div>`}
+        ${
+            pip &&
+            hush &&
+            hush.state !== "hidden" &&
+            hush.state !== "unavailable" &&
+            html`<${Shortcut} ready=${talksHere && !working} />`
+        }
     </section>`;
 }
 

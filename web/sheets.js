@@ -52,7 +52,7 @@ import { TrustSheet } from "./trust.js";
 import { addLayer, goBack, removeLayer } from "./back.js";
 import { actions, openSheet, restoreViewer, store } from "./store.js";
 import { viewerMiniGone, viewerSheet } from "./panel-state.js";
-import { Boundary, html, SheetBack, SheetInfo, usePresence } from "./ui.js";
+import { BOTTOM_SHEETS, Boundary, html, SheetBack, SheetInfo, usePresence } from "./ui.js";
 
 // ─── Back ─────────────────────────────────────────────────────────────────────────
 
@@ -87,8 +87,25 @@ const sheetKey = (sheet) =>
 const trail = [];
 /** The conversation the trail's sheets were opened in: another one (a notice's link, with its sheet) starts afresh. */
 let trailIn = store.state.conversationId;
+// Opening again during the exit must mount a fresh sheet, even when both changes render together.
+let opening = 0;
+// Track synchronous Launcher -> Sheet handoffs (close launcher, then openSheet in the same turn) so the scrim stays steady.
+let launcherWasOpen = Boolean(store.state.launcher);
+let launcherJustClosed = false;
+let openedFromLauncher = 0;
 
-store.subscribe(({ sheet, conversationId }) => {
+store.subscribe(({ sheet, conversationId, launcher }) => {
+    const nextLauncher = Boolean(launcher);
+
+    if (launcherWasOpen && !nextLauncher) {
+        launcherJustClosed = true;
+        queueMicrotask(() => {
+            launcherJustClosed = false;
+        });
+    }
+
+    launcherWasOpen = nextLauncher;
+
     if (
         !sheet ||
         conversationId !== trailIn ||
@@ -117,6 +134,14 @@ store.subscribe(({ sheet, conversationId }) => {
         trail[at].sheet = sheet;
 
         return;
+    }
+
+    if (trail.length === 0) {
+        opening++;
+
+        if (launcherJustClosed) {
+            openedFromLauncher = opening;
+        }
     }
 
     const step = { key, sheet, layer: null };
@@ -161,15 +186,26 @@ addEventListener("focusin", (event) => {
 store.subscribe(({ sheet, launcher }) => {
     if (sheet && (!opener || (sheet.navigationRoot && sheet !== focusRoot))) {
         const active = document.activeElement;
+        const candidate =
+            active && active !== document.body
+                ? active.closest(".launcher-overlay")
+                    ? lastFocus
+                    : active
+                : null;
 
         // A different rail button can replace a docked drawer without first closing it.
-        if (!opener || (active && active !== document.body && !active.closest(".sheet-host"))) {
-            opener = active?.closest(".launcher-overlay") ? lastFocus : active;
+        if (!opener || (candidate && !candidate.closest(".sheet-host"))) {
+            opener = candidate;
         }
 
         focusRoot = sheet;
     } else if (!sheet && opener) {
-        const back = opener;
+        // Crossing the sidebar breakpoint replaces the rail, not the destination it opened.
+        const nav = opener.dataset?.nav;
+        const back =
+            !opener.isConnected && nav
+                ? document.querySelector(`.places-rail [data-nav="${CSS.escape(nav)}"]`)
+                : opener;
         const active = document.activeElement;
 
         opener = null;
@@ -179,7 +215,7 @@ store.subscribe(({ sheet, launcher }) => {
         if (
             (active === null || active === document.body || active.closest(".sheet-host")) &&
             !launcher &&
-            back.isConnected &&
+            back?.isConnected &&
             !back.closest(".sheet-host") &&
             !(
                 matchMedia("(pointer: coarse)").matches &&
@@ -227,29 +263,100 @@ export function SidebarNavigation() {
     </div>`;
 }
 
+const sheetExitMs = () => (BOTTOM_SHEETS.matches ? 200 : 160);
+
+const surfaceKind = (sheet, navigation) => {
+    if (navigation === "over") {
+        return "nav-over";
+    }
+
+    if (sheet.type === "viewer" || sheet.type === "image") {
+        return "viewer";
+    }
+
+    if (
+        sheet.type === "model" ||
+        sheet.type === "branch" ||
+        (sheet.type === "session" && Boolean(sheet.at)) ||
+        (sheet.type === "usage" && !BOTTOM_SHEETS.matches)
+    ) {
+        return "pop";
+    }
+
+    return "modal";
+};
+
+const navigationMode = (sheet) => (isNavigation(sheet) ? "over" : undefined);
+
+const hasScrim = (kind) => kind === "modal" || kind === "nav-over";
+
+export function sheetScrimState(sheet, { sidebarOpen = false } = {}) {
+    if (store.state.auth && sheet?.type !== "providers") {
+        return "modal";
+    }
+
+    if (!sheet || (sidebarOpen && isRailNavigation(sheet))) {
+        return null;
+    }
+
+    const kind = surfaceKind(sheet, navigationMode(sheet));
+
+    return hasScrim(kind) ? "modal" : kind === "pop" || kind === "viewer" ? kind : null;
+}
+
+function AuthDialogHost({ shown }) {
+    const [auth, leaving] = usePresence(shown ? store.state.auth : null, sheetExitMs());
+
+    if (!auth) {
+        return null;
+    }
+
+    return html`<div
+        class=${`sheet-host ${leaving ? "leaving" : ""}`}
+        data-transition="open"
+        data-scrim="fresh"
+        data-under-launcher=${(Boolean(store.state.launcher) && !leaving) || undefined}
+        inert=${leaving}
+    >
+        <${SheetInfo.Provider}
+            value=${{
+                type: "auth",
+                standalone: true,
+                closing: Boolean(leaving),
+            }}
+        >
+            <${AuthDialog} auth=${auth} />
+        <//>
+    </div>`;
+}
+
 /**
  * The open sheet, if any. A sheet that closes stays a moment longer, marked as leaving, so it can animate out; one sheet
- * replacing another swaps at once.
+ * replacing another hands off cleanly while keeping the scrim calm when both share one.
  */
 export function Sheets({ sidebarOpen = false }) {
     const open = store.state.sheet;
+    const docked = sidebarOpen && isRailNavigation(open);
     // The artifact viewer has a host of its own (`ViewerHost`), which keeps it when it is minimized.
-    const activeSheet = (sidebarOpen && isRailNavigation(open)) || viewerSheet(open) ? null : open;
-    const [sheet, leaving] = usePresence(activeSheet, 200);
+    const activeSheet = docked || viewerSheet(open) ? null : open;
+    const shown = useRef(null);
+    const [sheet, leaving] = usePresence(activeSheet, docked ? 0 : sheetExitMs());
     const lastNavSide = useRef(undefined);
-    const auth = store.state.auth && sheet?.type !== "providers" ? html`<${AuthDialog} />` : null;
+    const auth = html`<${AuthDialogHost} shown=${Boolean(store.state.auth) && sheet?.type !== "providers"} />`;
 
     if (!sheet) {
+        shown.current = null;
+
         return auth;
     }
 
     const key = isExtensionHub(sheet)
-        ? "extension-hub"
-        : `${sheet.type}:${sheet.section ?? sheet.entryId ?? sheet.id ?? sheet.pipId ?? ""}`;
+        ? `${opening}:extension-hub`
+        : `${opening}:${sheet.type}:${sheet.section ?? sheet.entryId ?? sheet.id ?? sheet.pipId ?? ""}`;
     const navigationTrail = trail.some((step) => isNavigation(step.sheet));
     // Navigation floats over the app and never takes the layout's width: the session menu as a dropdown under its button
     // on a desktop (`navigation-layout.css`), a drawer or a bottom sheet on narrower screens.
-    const navigation = isNavigation(sheet) ? "over" : undefined;
+    const navigation = navigationMode(sheet);
     const navRoot = trail.find((step) => isNavigation(step.sheet))?.sheet ?? sheet;
     const navigationSide = navigation
         ? leaving
@@ -258,6 +365,38 @@ export function Sheets({ sidebarOpen = false }) {
               ? "left"
               : "right"
         : undefined;
+    const kind = surfaceKind(sheet, navigation);
+    const depth = trail.length;
+
+    // Keep the entrance and handoff decision for this mounted body. Back to the first step is a swap too.
+    if (shown.current?.key !== key || (!leaving && shown.current.kind !== kind)) {
+        const previous = shown.current;
+        // Another destination starts a fresh Back trail, but shares the same floating frame.
+        const switched =
+            sheet.navigationRoot &&
+            kind === "nav-over" &&
+            previous?.kind === kind &&
+            !previous.leaving;
+        const swapped = previous?.opening === opening || switched;
+        const transition = !swapped
+            ? "open"
+            : depth > previous.depth
+              ? "forward"
+              : depth < previous.depth
+                ? "back"
+                : "replace";
+        const scrim = !swapped
+            ? openedFromLauncher === opening && hasScrim(kind)
+                ? "keep"
+                : "fresh"
+            : hasScrim(kind) && !hasScrim(previous.kind)
+              ? "fresh"
+              : "keep";
+
+        shown.current = { key, opening, depth, kind, swapped, transition, scrim };
+    }
+
+    shown.current.leaving = leaving;
 
     if (navigationSide !== undefined && !leaving) {
         lastNavSide.current = navigationSide;
@@ -265,9 +404,13 @@ export function Sheets({ sidebarOpen = false }) {
 
     return html`<div
         class=${`sheet-host ${leaving ? "leaving" : ""}`}
+        data-swapped=${shown.current.swapped || undefined}
+        data-transition=${shown.current.transition}
+        data-scrim=${shown.current.scrim}
         data-navigation=${navigation}
         data-navigation-side=${navigationSide}
         data-navigation-trail=${navigationTrail || undefined}
+        data-under-launcher=${(Boolean(store.state.launcher) && !leaving) || undefined}
         inert=${leaving}
     >
         <${SheetBack.Provider} value=${trail.length > 1 ? goBack : null}>
@@ -571,6 +714,7 @@ function sheetBody(sheet) {
                 renamed &&
                 html`<${TextSheet}
                 title="Rename"
+                size="small"
                 label="Session title"
                 initial=${renamed.title ?? ""}
                 submit=${(value) => actions.updateSession(renamed.id, { title: value })}
@@ -612,11 +756,21 @@ function sheetBody(sheet) {
         case "spend":
             body = html`<${SpendSheet} />`;
             break;
-        case "background":
-            body = view.conversation
-                ? html`<${BackgroundSheet} key=${`${view.conversation.id}:${sheet.task ?? ""}`} task=${sheet.task} />`
+
+        case "background": {
+            const id = sheet.job?.conversationId ?? view.conversation?.id;
+
+            body = id
+                ? html`<${BackgroundSheet}
+                      key=${`${id}:${sheet.job?.id ?? sheet.task ?? ""}`}
+                      conversationId=${id}
+                      job=${sheet.job}
+                      task=${sheet.task}
+                  />`
                 : null;
             break;
+        }
+
         case "schedules":
             body = view.conversation ? html`<${SchedulesSheet} />` : null;
             break;

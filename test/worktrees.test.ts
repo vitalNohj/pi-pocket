@@ -17,6 +17,7 @@ import {
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import {
+    chmodSync,
     existsSync,
     lstatSync,
     mkdirSync,
@@ -25,7 +26,9 @@ import {
     realpathSync,
     renameSync,
     rmSync,
+    statSync,
     symlinkSync,
+    utimesSync,
     writeFileSync,
 } from "node:fs";
 import { basename, join, sep } from "node:path";
@@ -45,6 +48,7 @@ import {
     type WorktreeDestProbe,
     worktreeReportFacts,
 } from "../src/server/worktrees.ts";
+import { canEnforcePosixPermissions, initWorktreeRepo } from "./worktree-helpers.ts";
 
 /** Asked to, the model writes a file in its folder. */
 const route: FauxResponseStep = (request) => {
@@ -915,6 +919,218 @@ test("Remove worktree waits for no session that is being made in the worktree, a
     await app.commands.removeWorktree(id, owner(app), true);
     assert.equal(existsSync(worktree.path), false);
     assert.equal(app.cwdOf(id), join(repo, "app"));
+});
+
+/** A gate: `open` lets what waits on `held` go on; `entered` resolves once something reached it. */
+function gate() {
+    let enter!: () => void;
+    let open!: () => void;
+    const entered = new Promise<void>((resolve) => {
+        enter = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+        open = resolve;
+    });
+
+    return { enter, entered, held, open };
+}
+
+test("no session moves into a worktree while it is removed, and a move elsewhere stays", async () => {
+    const { id } = await app.commands.createSession(owner(app), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+    const worktree = app.sessionMeta(id)!.worktree!;
+    const { id: other } = await app.commands.createSession(owner(app), { cwd: repo });
+    const elsewhere = join(root, "elsewhere");
+    const removal = gate();
+
+    mkdirSync(elsewhere, { recursive: true });
+    // `git worktree remove` is held, and never runs: the fixture folder stays, and no folder goes.
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (args[0] === "worktree" && args[1] === "remove") {
+            removal.enter();
+            await removal.held;
+
+            return "";
+        }
+
+        return runGit(cwd, args, options);
+    });
+
+    try {
+        const removed = app.commands.removeWorktree(id, owner(app), true);
+
+        await removal.entered;
+        await assert.rejects(
+            app.commands.configure(other, owner(app), { cwd: join(worktree.path, "app") }),
+            { status: 409, message: /being removed/ },
+        );
+        assert.equal(app.cwdOf(other), repo, "the refused move changed nothing");
+        // Moves to other folders go on: the session itself leaves its worktree while it goes.
+        await app.commands.configure(other, owner(app), { cwd: elsewhere });
+        await app.commands.configure(id, owner(app), { cwd: elsewhere });
+        removal.open();
+        await removed;
+        assert.equal(app.cwdOf(other), elsewhere);
+        assert.equal(app.cwdOf(id), elsewhere, "the removal kept the move made meanwhile");
+        assert.equal(app.sessionMeta(id)!.cwd, elsewhere);
+        assert.equal(app.sessionMeta(id)!.worktree, undefined);
+    } finally {
+        removal.open();
+        setWorktreeGitForTest();
+    }
+});
+
+test("a move elsewhere that commits just before worktree removal updates cwd is not overwritten", async () => {
+    const { id } = await app.commands.createSession(owner(app), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+    const elsewhere = join(root, "elsewhere-late-move");
+    const commit = app.harness.commit;
+    const conversation = app.conversation;
+    const beforeForget = gate();
+    let armForget = false;
+
+    const pauseOnce = async () => {
+        if (!armForget) {
+            return;
+        }
+
+        armForget = false;
+        app.harness.commit = commit;
+        app.conversation = conversation;
+        beforeForget.enter();
+        await beforeForget.held;
+    };
+
+    mkdirSync(elsewhere, { recursive: true });
+    // Hold the first persistence step after git finishes removing the worktree (`#forget`).
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (args[0] === "worktree" && args[1] === "remove") {
+            armForget = true;
+
+            return "";
+        }
+
+        return runGit(cwd, args, options);
+    });
+    app.harness.commit = (async (...args: Parameters<typeof commit>) => {
+        await pauseOnce();
+
+        return commit.apply(app.harness, args);
+    }) as typeof commit;
+    app.conversation = (async (...args: Parameters<typeof conversation>) => {
+        await pauseOnce();
+
+        return conversation.apply(app, args);
+    }) as typeof conversation;
+
+    try {
+        const removed = app.commands.removeWorktree(id, owner(app), true);
+
+        await beforeForget.entered;
+        // Move the session elsewhere after `#forget` reached its commit boundary, before that commit runs.
+        await app.commands.configure(id, owner(app), { cwd: elsewhere });
+        beforeForget.open();
+        await removed;
+
+        assert.equal(app.cwdOf(id), elsewhere, "removal must not overwrite the concurrent move");
+        assert.equal((await app.agentState(id))?.cwd, elsewhere);
+        assert.equal(app.sessionMeta(id)!.cwd, elsewhere);
+        assert.equal(app.sessionMeta(id)!.worktree, undefined);
+    } finally {
+        beforeForget.open();
+        app.harness.commit = commit;
+        app.conversation = conversation;
+        setWorktreeGitForTest();
+    }
+});
+
+test("a move into a worktree that has not committed yet holds off its removal and a removed session's cleanup", async () => {
+    const { id } = await app.commands.createSession(owner(app), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+    const worktree = app.sessionMeta(id)!.worktree!;
+    const into = join(worktree.path, "app");
+    const commit = app.harness.commit;
+    let git = 0;
+
+    // Nothing may reach git's removal in this test: the folder always stays.
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (args[0] === "worktree" && args[1] === "remove") {
+            git += 1;
+
+            return "";
+        }
+
+        return runGit(cwd, args, options);
+    });
+
+    /** Start moving `session` into the worktree, held at its first commit. */
+    const moving = async (session: typeof id) => {
+        const held = gate();
+
+        // The new session's repository note (`recordRepo`) commits in the background: let it land first, so the commit
+        // held here is the move's.
+        await app.commands.reposNoted();
+
+        app.harness.commit = (async (...args: Parameters<typeof commit>) => {
+            app.harness.commit = commit;
+            held.enter();
+            await held.held;
+
+            return commit.apply(app.harness, args);
+        }) as typeof commit;
+        const move = app.commands.configure(session, owner(app), { cwd: into });
+
+        await held.entered;
+
+        return { move, open: held.open };
+    };
+
+    try {
+        // Remove worktree while the move waits for its commit: refused, and the move lands.
+        const { id: other } = await app.commands.createSession(owner(app), { cwd: repo });
+        const first = await moving(other);
+
+        await assert.rejects(app.commands.removeWorktree(id, owner(app), true), {
+            status: 409,
+            message: /moving into this worktree/,
+        });
+        first.open();
+        await first.move;
+        assert.equal(app.cwdOf(other), into);
+        assert.equal(app.sessionMeta(other)!.cwd, into);
+        // Once the move committed, the session that works there keeps the worktree.
+        await assert.rejects(app.commands.removeWorktree(id, owner(app), true), {
+            status: 409,
+            message: /works in this worktree too/,
+        });
+
+        // A removed session's cleanup takes the same turn (`again`): it waits for the move, and then sees the session.
+        const { id: late } = await app.commands.createSession(owner(app), { cwd: repo });
+        const second = await moving(late);
+        let seen: string | undefined;
+        const cleanup = app.commands.whileRemoving(
+            worktree,
+            async () => {
+                seen = app.cwdOf(late);
+            },
+            { again: true },
+        );
+
+        assert.equal(seen, undefined, "the cleanup waits for the move");
+        second.open();
+        await Promise.all([second.move, cleanup]);
+        assert.equal(seen, into, "the cleanup saw the session that moved in");
+        assert.equal(git, 0);
+    } finally {
+        app.harness.commit = commit;
+        setWorktreeGitForTest();
+    }
 });
 
 test("a linked session whose folder was removed while its start waited is refused", async () => {
@@ -2053,6 +2269,88 @@ test("worktree add runs one at a time per repository, and a branch git made befo
         await assert.rejects(createWorktree(repo, outDir, "dies"), /commondir/);
         assert.notEqual(branch, "");
         assert.equal(gitIn(repo, "branch", "--list", branch), "", "the branch it made went");
+    } finally {
+        setWorktreeGitForTest();
+    }
+});
+
+test("clean snapshot skips stash create without writing index (shifted mtime), while dirty, MM, and failed status still run or fail closed", async () => {
+    const clean = initWorktreeRepo(join(root, "snapshot-clean"), { "tracked.txt": "fixed\n" });
+    const outDir = join(root, "snapshot-clean-out");
+    const tracked = join(clean, "tracked.txt");
+    const indexPath = join(clean, ".git", "index");
+
+    let stashCreates = 0;
+    let failStatus = false;
+
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (args[0] === "status" && failStatus) {
+            throw new GitError("simulated tracked status failure", 128);
+        }
+
+        if (args[0] === "stash" && args[1] === "create") {
+            stashCreates++;
+        }
+
+        return runGit(cwd, args, options);
+    });
+
+    try {
+        writeFileSync(join(clean, "new.txt"), "untracked\n");
+        const indexBefore = readFileSync(indexPath);
+        const shiftedSec = statSync(tracked).mtimeMs / 1000 - 1;
+
+        utimesSync(tracked, shiftedSec, shiftedSec);
+        const m1 = await createWorktree(clean, outDir, "shifted");
+
+        assert.equal(stashCreates, 0, "tracked-clean snapshot must skip git stash create");
+        assert.equal(
+            readFileSync(indexPath).equals(indexBefore),
+            true,
+            "tracked-clean preflight must not rewrite .git/index",
+        );
+        assert.equal(readFileSync(join(m1.worktree.path, "tracked.txt"), "utf8"), "fixed\n");
+        assert.equal(readFileSync(join(m1.worktree.path, "new.txt"), "utf8"), "untracked\n");
+        await discardWorktree(m1.worktree);
+
+        writeFileSync(tracked, "staged\n");
+        gitIn(clean, "add", "tracked.txt");
+        writeFileSync(tracked, "fixed\n");
+        const m2 = await createWorktree(clean, outDir, "mm");
+
+        assert.equal(
+            stashCreates,
+            1,
+            "MM staged reversal must not take the tracked-clean shortcut",
+        );
+        await discardWorktree(m2.worktree);
+        gitIn(clean, "reset", "-q", "HEAD", "--", "tracked.txt");
+
+        writeFileSync(tracked, "FIXED\n");
+        utimesSync(tracked, shiftedSec, shiftedSec);
+        const m3 = await createWorktree(clean, outDir, "dirty");
+
+        assert.equal(stashCreates, 2);
+        assert.equal(readFileSync(join(m3.worktree.path, "tracked.txt"), "utf8"), "FIXED\n");
+        await discardWorktree(m3.worktree);
+        writeFileSync(tracked, "fixed\n");
+
+        failStatus = true;
+        await assert.rejects(createWorktree(clean, outDir, "status-fail"), {
+            status: 500,
+            message: /simulated tracked status failure/,
+        });
+        failStatus = false;
+
+        if (canEnforcePosixPermissions()) {
+            chmodSync(tracked, 0o000);
+
+            try {
+                await assert.rejects(createWorktree(clean, outDir, "unreadable"), { status: 500 });
+            } finally {
+                chmodSync(tracked, 0o644);
+            }
+        }
     } finally {
         setWorktreeGitForTest();
     }

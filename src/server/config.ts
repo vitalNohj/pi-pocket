@@ -388,6 +388,37 @@ export interface ModelChoice {
     thinkingLevel?: string;
 }
 
+export interface WorktreeAutoCleanupConfig {
+    enabled: boolean;
+    idleDays: number;
+}
+
+export const DEFAULT_WORKTREE_AUTO_CLEANUP_DAYS = 30;
+export const MIN_WORKTREE_AUTO_CLEANUP_DAYS = 7;
+export const MAX_WORKTREE_AUTO_CLEANUP_DAYS = 365;
+
+export const DEFAULT_WORKTREE_CLEANUP_DELAY_HOURS = 2;
+export const WORKTREE_CLEANUP_DELAY_CHOICES = [1, 2, 4, 12, 24] as const;
+
+export function isValidWorktreeAutoCleanupDays(value: unknown): value is number {
+    return (
+        typeof value === "number" &&
+        Number.isInteger(value) &&
+        value >= MIN_WORKTREE_AUTO_CLEANUP_DAYS &&
+        value <= MAX_WORKTREE_AUTO_CLEANUP_DAYS
+    );
+}
+
+export function isValidWorktreeCleanupDelayHours(
+    value: unknown,
+): value is (typeof WORKTREE_CLEANUP_DELAY_CHOICES)[number] {
+    return (
+        typeof value === "number" &&
+        Number.isInteger(value) &&
+        (WORKTREE_CLEANUP_DELAY_CHOICES as readonly number[]).includes(value)
+    );
+}
+
 interface PocketConfig {
     version: 1;
     /** Printed in the login URL at every start. Keep this file private. */
@@ -460,6 +491,28 @@ interface PocketConfig {
      * and the sessions people were invited to are still to approve. Absent: done, or never such a file.
      */
     accessUpgrade?: string[];
+    /**
+     * Opt-in automatic cleanup of idle, clean, Pocket-owned archived session worktrees (`session-cleanup.ts`).
+     * Disabled by default; an older Pi Pocket ignores it.
+     */
+    worktreeAutoCleanup?: WorktreeAutoCleanupConfig;
+    /** Whether Pocket may create new managed git worktrees. Absent (default): true. */
+    worktreesEnabled?: boolean;
+    /**
+     * Whether new owner-controlled linked workers' own isolated worktrees are released automatically after explicit
+     * lead acceptance (`team accept`) or manual archive. Separate from `worktreeAutoCleanup`. Absent (default): true.
+     */
+    worktreeCleanupOnComplete?: boolean;
+    /**
+     * Hours of inactivity after explicit acceptance or manual archive before releasing a clean finished worker's
+     * worktree (`WORKTREE_CLEANUP_DELAY_CHOICES`). Absent (default): 2.
+     */
+    worktreeCleanupDelayHours?: number;
+    /**
+     * Monotonic generation incremented whenever the owner disables `worktreeCleanupOnComplete`. Persisted so a prior
+     * release handoff can never be replayed after a rapid off/on toggle or restart.
+     */
+    worktreeCleanupOnCompleteGen?: number;
 }
 
 /**
@@ -1338,6 +1391,110 @@ export class ConfigStore {
             delete this.#config.approvals;
         } else {
             this.#config.approvals = rule;
+        }
+
+        this.save();
+    }
+
+    /** Opt-in automatic cleanup of clean, idle, Pocket-owned archived worktrees. Fails closed to disabled. */
+    get worktreeAutoCleanup(): WorktreeAutoCleanupConfig {
+        const raw = this.#config.worktreeAutoCleanup;
+
+        if (raw === undefined || typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+            return { enabled: false, idleDays: DEFAULT_WORKTREE_AUTO_CLEANUP_DAYS };
+        }
+
+        if (typeof raw.enabled !== "boolean" || !isValidWorktreeAutoCleanupDays(raw.idleDays)) {
+            return { enabled: false, idleDays: DEFAULT_WORKTREE_AUTO_CLEANUP_DAYS };
+        }
+
+        return {
+            enabled: raw.enabled,
+            idleDays: raw.idleDays,
+        };
+    }
+
+    set worktreeAutoCleanup(next: WorktreeAutoCleanupConfig) {
+        if (typeof next.enabled !== "boolean" || !isValidWorktreeAutoCleanupDays(next.idleDays)) {
+            throw new RangeError(
+                `worktreeAutoCleanup must have a boolean enabled flag and an integer idleDays from ${MIN_WORKTREE_AUTO_CLEANUP_DAYS} to ${MAX_WORKTREE_AUTO_CLEANUP_DAYS}.`,
+            );
+        }
+
+        const { enabled, idleDays } = next;
+
+        if (!enabled && idleDays === DEFAULT_WORKTREE_AUTO_CLEANUP_DAYS) {
+            delete this.#config.worktreeAutoCleanup;
+        } else {
+            this.#config.worktreeAutoCleanup = { enabled, idleDays };
+        }
+
+        this.save();
+    }
+
+    get worktreesEnabled(): boolean {
+        const raw = this.#config.worktreesEnabled;
+
+        return raw === undefined ? true : raw === true;
+    }
+
+    set worktreesEnabled(enabled: boolean) {
+        if (enabled) {
+            delete this.#config.worktreesEnabled;
+        } else {
+            this.#config.worktreesEnabled = false;
+        }
+
+        this.save();
+    }
+
+    get worktreeCleanupOnComplete(): boolean {
+        const raw = this.#config.worktreeCleanupOnComplete;
+
+        return raw === undefined ? true : raw === true;
+    }
+
+    /** Policy generation for completion-release handoffs; corrupt values return -1 (fail-closed mismatch). */
+    get worktreeCleanupOnCompleteGeneration(): number {
+        const raw = this.#config.worktreeCleanupOnCompleteGen;
+
+        if (raw === undefined) {
+            return 0;
+        }
+
+        return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 ? raw : -1;
+    }
+
+    set worktreeCleanupOnComplete(enabled: boolean) {
+        if (enabled) {
+            delete this.#config.worktreeCleanupOnComplete;
+        } else {
+            const current = this.worktreeCleanupOnCompleteGeneration;
+
+            this.#config.worktreeCleanupOnComplete = false;
+            this.#config.worktreeCleanupOnCompleteGen = current >= 0 ? current + 1 : 1;
+        }
+
+        this.save();
+    }
+
+    get worktreeCleanupDelayHours(): number {
+        const raw = this.#config.worktreeCleanupDelayHours;
+
+        return isValidWorktreeCleanupDelayHours(raw) ? raw : DEFAULT_WORKTREE_CLEANUP_DELAY_HOURS;
+    }
+
+    set worktreeCleanupDelayHours(hours: number) {
+        if (!isValidWorktreeCleanupDelayHours(hours)) {
+            throw new RangeError(
+                `worktreeCleanupDelayHours must be one of ${WORKTREE_CLEANUP_DELAY_CHOICES.join(", ")}.`,
+            );
+        }
+
+        if (hours === DEFAULT_WORKTREE_CLEANUP_DELAY_HOURS) {
+            delete this.#config.worktreeCleanupDelayHours;
+        } else {
+            this.#config.worktreeCleanupDelayHours = hours;
         }
 
         this.save();

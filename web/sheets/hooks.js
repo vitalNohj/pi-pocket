@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { pipAvailable } from "../pip.js";
 import { api, attempt, closeSheet, navigate, notify, store } from "../store.js";
-import { copyText, formatWhen, html, Sheet } from "../ui.js";
+import { copyText, DESKTOP, focusLost, formatWhen, html, Loader, Sheet } from "../ui.js";
 import { isViewer } from "../roles.js";
 
 /** A hook's full address: the server's public one when it has one, else the one this browser uses. */
@@ -31,9 +31,13 @@ function HookRow({ hook, base, fresh, editable, onSaved, onRemove, onRotate }) {
 
     useEffect(() => {
         if (editing) {
-            field.current?.focus();
+            field.current?.focus({ preventScroll: true });
+
+            if (DESKTOP.matches) {
+                field.current?.closest(".field")?.scrollIntoView({ block: "nearest" });
+            }
         } else if (edited.current) {
-            change.current?.focus();
+            change.current?.focus({ preventScroll: true });
         }
 
         edited.current = editing;
@@ -84,7 +88,22 @@ function HookRow({ hook, base, fresh, editable, onSaved, onRemove, onRotate }) {
         </div>
         ${
             editing
-                ? html`<div class="field">
+                ? html`<div
+                    class="field"
+                    onKeyDown=${(event) => {
+                        // Esc cancels the edit from any control inside it; the sheet closes on the next Esc.
+                        if (
+                            !saving &&
+                            event.key === "Escape" &&
+                            !event.isComposing &&
+                            event.keyCode !== 229
+                        ) {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setDraft(null);
+                        }
+                    }}
+                >
                     <div class="label">What Pi should do with each post</div>
                     <textarea
                         aria-label=${`Edit the prompt of ${hook.name}`}
@@ -94,17 +113,6 @@ function HookRow({ hook, base, fresh, editable, onSaved, onRemove, onRotate }) {
                         disabled=${saving}
                         value=${draft}
                         onInput=${(event) => setDraft(event.currentTarget.value)}
-                        onKeyDown=${(event) => {
-                            // Esc cancels the edit, as Cancel does; the sheet closes on the next Esc.
-                            if (
-                                event.key === "Escape" &&
-                                !event.isComposing &&
-                                event.keyCode !== 229
-                            ) {
-                                event.stopPropagation();
-                                setDraft(null);
-                            }
-                        }}
                     ></textarea>
                     <div class="muted small">Leave empty for default instructions.</div>
                     <div class="hook-actions">
@@ -115,7 +123,11 @@ function HookRow({ hook, base, fresh, editable, onSaved, onRemove, onRotate }) {
                         >
                             Cancel
                         </button>
-                        <button class="button small primary" disabled=${saving} onClick=${save}>
+                        <button
+                            class="button small primary"
+                            aria-disabled=${saving ? "true" : undefined}
+                            onClick=${save}
+                        >
                             ${saving ? "Saving…" : "Save"}
                         </button>
                     </div>
@@ -216,6 +228,7 @@ export function HooksSheet() {
     const here =
         view.conversation?.kind === "session" && !view.conversation.pip ? view.conversation : null;
     const [list, setList] = useState(null);
+    const [error, setError] = useState(null);
     const [name, setName] = useState("");
     const [instructions, setInstructions] = useState("");
     const [target, setTarget] = useState(here ? "here" : "pip");
@@ -225,7 +238,24 @@ export function HooksSheet() {
     const makingNow = useRef(false);
     const [fresh, setFresh] = useState(null);
     const steer = !isViewer(me);
-    const load = () => attempt(async () => setList(await api("hooks")));
+    const heading = useRef(null);
+    const toHeading = () =>
+        requestAnimationFrame(() => {
+            if (focusLost()) {
+                heading.current?.focus();
+            }
+        });
+
+    const load = async () => {
+        setError(null);
+
+        try {
+            setList(await api("hooks"));
+        } catch (failure) {
+            setError(failure.message ?? "Could not load webhooks.");
+        }
+    };
+
     const targets = [here && ["here", "This session"], pipAvailable() && ["pip", "PiP"]].filter(
         Boolean,
     );
@@ -272,6 +302,7 @@ export function HooksSheet() {
 
             await api(`hooks/${encodeURIComponent(hook.id)}/remove`, {});
             await load();
+            toHeading();
         });
     const rotate = (hook) =>
         attempt(async () => {
@@ -300,6 +331,7 @@ export function HooksSheet() {
 
             await api(`repo-watches/${encodeURIComponent(watch.id)}/remove`, {});
             await load();
+            toHeading();
         });
 
     const setWatchAnyone = (watch, event) => {
@@ -319,7 +351,7 @@ export function HooksSheet() {
         }).finally(load);
     };
 
-    return html`<${Sheet} title="Webhooks and watches" onClose=${closeSheet}>
+    return html`<${Sheet} title="Webhooks and watches" onClose=${closeSheet} size="list">
         ${
             steer &&
             targets.length > 0 &&
@@ -407,7 +439,13 @@ export function HooksSheet() {
                 </button>
             </div>`
         }
-        ${list === null && html`<p class="muted">Loading…</p>`}
+        ${
+            error &&
+            html`<div class="error-box small">
+                ${error} <button type="button" class="link" onClick=${load}>Retry</button>
+            </div>`
+        }
+        ${list === null && !error && html`<${Loader} label="Loading webhooks" />`}
         ${
             list?.repoWatches?.length > 0 &&
             html`<div class="group">
@@ -423,7 +461,7 @@ export function HooksSheet() {
                 )}
             </div>`
         }
-        ${list && html`<div class="group-title">Webhooks</div>`}
+        ${list && html`<div class="group-title" tabindex="-1" ref=${heading}>Webhooks</div>`}
         ${list?.hooks.length === 0 && html`<p class="muted">No webhooks yet.</p>`}
         ${list?.hooks.map(
             (hook) => html`<${HookRow}

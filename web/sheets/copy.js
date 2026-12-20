@@ -4,6 +4,7 @@
 // from the session list (here). The rows choose where the copy runs (a computer and a folder there), with which model
 // and thinking level, and in a git worktree of its own. Unchanged rows copy as the session is.
 import { useEffect, useState } from "preact/hooks";
+import { isNetworkError, NETWORK_ERROR_MESSAGE } from "../api-client.js";
 import { copyDraft, modelOf, updateDraft, useCopyDraft } from "../copy-draft.js";
 import { shortPath } from "../folder-paths.js";
 import {
@@ -20,6 +21,7 @@ import {
 } from "../store.js";
 import { html, Icon, Sheet, Switch } from "../ui.js";
 import { isOwner } from "../roles.js";
+import { useWorktreePreview, WorktreePreview } from "../worktree-preview.js";
 
 // ─── Rows ─────────────────────────────────────────────────────────────────────────
 
@@ -303,12 +305,37 @@ export function usePlace(sessionId, key, { enabled = true, extra = () => ({}) } 
  * first. `verb`, the action in the folder picker's title ("Fork", "Send again").
  */
 export function PlaceRows({ sessionId, draft, choices, verb }) {
-    const { runners, me } = store.state;
+    const { runners, me, server } = store.state;
     const owner = isOwner(me);
     const runner = draft.runner;
     const name = runner === undefined ? "…" : computerName(runner);
     const there = runner !== null && runner !== undefined;
     const allowed = runner !== undefined && canStart(runner);
+    const worktreesEnabled = server?.worktreesEnabled !== false;
+    // A new worktree on this server is checked first (room, place), and the main button waits for that check
+    // (`copyReady`). The check reads this server's folders only: on another computer, the worktree is made unchecked.
+    const previewing = draft.worktree && runner === null && allowed && !!draft.cwd;
+    const sourceFolder = draft.source?.runner === null && draft.cwd === draft.source.cwd;
+    const worktreePreview = useWorktreePreview({
+        enabled: previewing,
+        // The session's own folder is checked as the session's (a sandbox or a workspace has no worktree there).
+        endpoint: !previewing
+            ? null
+            : sourceFolder
+              ? `c/${sessionId}/worktree-preview`
+              : `worktree-preview?cwd=${encodeURIComponent(draft.cwd)}`,
+        key: draft.cwd ?? "",
+        worktreesEnabled,
+    });
+    const checked = previewing && worktreePreview.ready ? draft.cwd : undefined;
+
+    useEffect(() => {
+        const now = copyDraft();
+
+        if (now?.places === draft.places && now.worktreeChecked !== checked) {
+            updateDraft({ worktreeChecked: checked });
+        }
+    }, [draft.places, checked]);
 
     useEffect(() => {
         // The linked computers, when this tab has not got the list yet.
@@ -379,11 +406,18 @@ export function PlaceRows({ sessionId, draft, choices, verb }) {
             <${SwitchRow}
                 label="Own git worktree"
                 on=${draft.worktree}
-                disabled=${!allowed || !draft.cwd || (!there && !draft.inRepository)}
-                note=${draft.inRepository === false ? "not a git repository" : null}
+                disabled=${worktreeLocked(draft, { allowed, there, worktreesEnabled })}
+                note=${
+                    draft.inRepository === false
+                        ? "not a git repository"
+                        : !there && !worktreesEnabled && !draft.worktree
+                          ? "turned off by the owner"
+                          : null
+                }
                 onChange=${() => updateDraft({ worktree: !draft.worktree })}
             />
         <//>
+        <${WorktreePreview} active=${previewing} state=${worktreePreview} owner=${owner} compact=${true} />
         ${
             there &&
             allowed &&
@@ -481,9 +515,26 @@ export function useMainKey(type, press) {
     }, [type, press]);
 }
 
-/** The main action needs a complete place and the right to start a session on its computer. */
+/**
+ * Whether the copy's Own git worktree switch cannot be pressed. A folder that is no repository, or the owner's switch
+ * turned off, only stops turning it on: once on, it can always be turned off. Otherwise a folder chosen after it was on
+ * that is no repository would leave it on, and the copy could not start (`copyReady`).
+ */
+export const worktreeLocked = (draft, { allowed, there, worktreesEnabled }) =>
+    !allowed ||
+    !draft.cwd ||
+    (!there && !draft.worktree && (!draft.inRepository || !worktreesEnabled));
+
+/**
+ * The main action needs a complete place and the right to start a session on its computer; and, for a new worktree on
+ * this server, its check for that folder done (`PlaceRows`).
+ */
 export const copyReady = (draft) =>
-    !!draft?.source && !!draft.cwd && draft.runner !== undefined && canStart(draft.runner);
+    !!draft?.source &&
+    !!draft.cwd &&
+    draft.runner !== undefined &&
+    canStart(draft.runner) &&
+    (!draft.worktree || draft.runner !== null || draft.worktreeChecked === draft.cwd);
 
 /** Read the place again at the tap or keypress, in case the rows have not drawn the latest choice yet. */
 export function readyDraft(draft) {
@@ -521,7 +572,12 @@ export function ForkSessionSheet({ id }) {
 
         setBusy(true);
         startCopy(
-            (signal) => actions.forkSession(id, placeOf(now), signal),
+            (signal) =>
+                actions.forkSession(id, placeOf(now), signal).catch((error) => {
+                    throw new Error(
+                        `Could not fork: ${isNetworkError(error) ? NETWORK_ERROR_MESSAGE : (error?.message ?? String(error))}`,
+                    );
+                }),
             "Opened the fork. The original is unchanged.",
         ).finally(() => setBusy(false));
     };

@@ -1,9 +1,14 @@
 /* On a desktop the rail is as narrow as 0.30's (56 px), so the sidebar's 312 px leaves the list 0.30's room. */
-.places-rail {
+:root {
     --place-rail-width: 56px;
+}
+
+.places-rail {
+    --rail-gutter: calc(4px * var(--space-x));
+    position: relative;
     width: var(--place-rail-width);
     gap: calc(4px * var(--space-y));
-    padding-inline: calc(4px * var(--space-x));
+    padding-inline: var(--rail-gutter);
     background: var(--bg);
 }
 
@@ -15,6 +20,27 @@
     font:
         22px/1 Georgia,
         serif;
+}
+
+.rail-brand > span {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--r-card);
+    background: var(--panel);
+    box-shadow: inset 0 0 0 1px var(--accent-line);
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        scale var(--t-fade) var(--ease-out);
+}
+
+.rail-brand:is(:hover, :focus-visible) > span {
+    background: var(--accent-soft);
+}
+
+.rail-brand:active > span {
+    scale: 0.94;
 }
 
 @media (pointer: coarse) {
@@ -49,14 +75,57 @@
     background: var(--accent-soft);
 }
 
-.places-rail .rail-place.on::before {
+.places-rail .rail-place.on > .rail-label {
+    font-weight: 600;
+}
+
+.places-rail .rail-place > :is(.icon, .avatar) {
+    transition: scale var(--t-fade) var(--ease-out);
+}
+
+.places-rail .rail-place.on > .icon {
+    scale: 1.08;
+}
+
+.places-rail .rail-place:is(:active, [data-touch-press]) > :is(.icon, .avatar) {
+    scale: 0.92;
+    transition-duration: 0s;
+}
+
+.rail-edge,
+.places-rail .rail-pinned.on::before {
     content: "";
     position: absolute;
-    left: calc(-4px * var(--space-x));
-    height: 16px;
-    width: 3px;
-    border-radius: 0 var(--r-pill) var(--r-pill) 0;
+    left: 0;
+    height: 24px;
+    width: var(--edge-w, 3px);
+    border-radius: 0 var(--r-mark) var(--r-mark) 0;
     background: var(--accent);
+    pointer-events: none;
+}
+
+.places-rail .rail-pinned.on::before {
+    left: calc(-1 * var(--rail-gutter));
+}
+
+.rail-edge {
+    top: 0;
+    transform: translateY(calc(var(--center) - 50%));
+}
+
+:root[data-motion="full"] .rail-edge:not(.instant) {
+    transition: transform 260ms var(--ease-out);
+}
+
+:root[data-motion="fluid"] .rail-edge:not(.instant) {
+    transition: transform var(--t-glide) var(--ease-glide);
+}
+
+:root[data-motion="fluid"]
+    .places-rail
+    .rail-place:not(:active, [data-touch-press])
+    > :is(.icon, .avatar) {
+    transition: scale var(--t-spring) var(--ease-spring);
 }
 
 .places-rail .rail-account {
@@ -80,30 +149,55 @@
 }
 
 @media (min-width: 960px) {
+    /* Reserve room for a conversation and a dock at laptop widths, even before the dock opens. */
+    .layout {
+        --sidebar-limit: clamp(336px, 100vw - 816px, 40vw);
+    }
+
     .sidebar {
-        width: min(var(--sidebar-w, 312px), max(312px, 40vw));
+        --folded-width: calc(var(--place-rail-width) + 1px + env(safe-area-inset-left));
+        --open-width: min(var(--sidebar-w, 312px), var(--sidebar-limit));
+        width: var(--open-width);
+        max-width: var(--sidebar-limit);
     }
 
-    /* A saved narrower width still gives the list all of the room next to the rail. */
-    .sidebar-clip > .sessions {
-        min-width: min(204px, calc(var(--sidebar-w, 312px) - 56px - 2 * var(--border)));
+    /* With tiling, the layout already clears the inset. */
+    :root[data-tiling="on"] .sidebar {
+        --folded-width: calc(var(--place-rail-width) + 2 * var(--border));
     }
 
-    :root[data-rail="on"] .sidebar {
-        width: calc(57px + env(safe-area-inset-left));
+    /* Match SidebarList's hold. Do not squeeze the rows (or switch their container
+     * queries) as the edge crosses them. A drag still lays out at the live width. */
+    :root:not(.layout-vt) .sidebar.window:not(.resizing) {
+        transition:
+            width 240ms var(--ease-out),
+            border-color var(--t-border) var(--ease-out),
+            box-shadow var(--t-border) var(--ease-out);
     }
 
+    .sidebar:not(.resizing) .sidebar-clip > .sessions {
+        min-width: calc(var(--open-width) - var(--folded-width));
+    }
+
+    :root[data-rail="on"] .sidebar,
     :root[data-tiling="on"][data-rail="on"] .sidebar {
-        width: calc(56px + 2 * var(--border));
+        width: var(--folded-width);
+    }
+}
+
+/* Keep Account in reach on a short folded rail. The numbered sessions can scroll on their own. */
+@media (min-width: 960px) and (max-height: 520px) {
+    .desktop-rail .rail-tiles {
+        min-height: 86px;
     }
 }
 
 @media (max-width: 959px) {
-    .layout:has(> .mobile-rail) {
+    .layout.has-mobile-rail {
         flex-direction: column;
     }
 
-    .layout:has(> .mobile-rail) > .pane {
+    .layout.has-mobile-rail > .pane {
         height: auto;
         min-height: 0;
     }
@@ -113,15 +207,15 @@
      * surfaces inside the pane no longer touch the bottom edge of the screen and must not reserve it a second time.
      * A conversation has no rail (`app.js`): its message box keeps its own room for the home indicator.
      */
-    .layout:has(> .mobile-rail) > .pane .sessions {
+    .layout.has-mobile-rail > .pane .sessions {
         padding-bottom: 10px;
     }
 
-    .layout:has(> .mobile-rail) > .pane .ext-page-body {
+    .layout.has-mobile-rail > .pane .ext-page-body {
         padding-bottom: 1rem;
     }
 
-    .layout:has(> .mobile-rail) > .pane .board-bar {
+    .layout.has-mobile-rail > .pane .board-bar {
         padding-bottom: 14px;
     }
 
@@ -163,28 +257,49 @@
         -webkit-touch-callout: none;
         transition:
             background-color var(--t-hover) var(--ease-out),
-            color var(--t-hover) var(--ease-out),
-            transform var(--t-hover) var(--ease-out);
+            color var(--t-hover) var(--ease-out);
     }
 
     .mobile-rail .rail-assistant:active,
     .mobile-rail .rail-assistant.holding {
         color: var(--accent);
         background: var(--accent-soft);
-        transform: scale(0.95);
+        transition: none;
     }
 
     .mobile-rail .rail-assistant:focus-visible {
         outline-offset: -2px;
     }
 
-    .mobile-rail .rail-place.on::before {
-        display: none;
+    .mobile-rail .rail-label {
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: clamp(11px, 3.2vw, 12px);
+        line-height: 1.2;
+    }
+    .mobile-rail .rail-edge {
+        width: 28px;
+        height: 3px;
+        border-radius: 0 0 var(--r-mark) var(--r-mark);
+        transform: translateX(calc(var(--center) - 50%));
+    }
+    .mobile-rail .rail-place:not(.rail-assistant):active {
+        background: var(--pressed);
+        transition: none;
     }
 
     .drawer > .sessions,
     .home-list > .sessions {
         padding-left: calc(12px + var(--inset-l));
+    }
+}
+
+@media (max-width: 959px) and (max-height: 500px) and (min-width: 600px) {
+    .places-rail.mobile-rail .rail-place {
+        flex-direction: row;
+        gap: 7px;
     }
 }
 
@@ -197,15 +312,27 @@
     }
 }
 
+/* Keep the focused button out of the scroller's edge fade. */
+:is(.desktop-rail, .desktop-rail .rail-items)[data-more] {
+    scroll-padding-block: var(--more-fade);
+}
+
+@media (pointer: coarse) {
+    .desktop-rail .ws {
+        width: 44px;
+        height: 44px;
+    }
+}
+
 /* User-pinned shortcuts in the desktop rail: scroll independently so primary destinations and Account stay reachable. */
 .places-rail .rail-pins {
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: inherit;
-    width: calc(100% + 8px * var(--space-x));
-    margin: calc(4px * var(--space-y)) calc(-4px * var(--space-x)) 0;
-    padding: calc(8px * var(--space-y)) calc(4px * var(--space-x)) 0;
+    width: calc(100% + 2 * var(--rail-gutter));
+    margin: calc(4px * var(--space-y)) calc(-1 * var(--rail-gutter)) 0;
+    padding: calc(8px * var(--space-y)) var(--rail-gutter) 0;
     border-top: 1px solid var(--hair);
     flex: 0 1 auto;
     min-height: 0;
@@ -224,9 +351,9 @@
     flex: none;
 }
 
-.places-rail .rail-pinned .rail-label {
+.desktop-rail .rail-label {
     max-width: 100%;
-    padding-inline: 2px;
+    padding-inline: 1px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -419,6 +546,21 @@
     margin: 0;
 }
 
+.grouped-menu .pinnable-row > .tool-place-row {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.grouped-menu .pinnable-row > .tool-place-row .place {
+    width: 100%;
+    margin: 0;
+}
+
+.grouped-menu .rail-pin-spacer {
+    flex: none;
+    width: 32px;
+}
+
 .grouped-menu .rail-pin-toggle {
     flex: none;
     width: 32px;
@@ -449,6 +591,10 @@
         min-width: 44px;
         min-height: 44px;
         opacity: 0.85;
+    }
+
+    .grouped-menu .rail-pin-spacer {
+        width: 44px;
     }
 }
 

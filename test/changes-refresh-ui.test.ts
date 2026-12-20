@@ -318,7 +318,7 @@ test(
         const id = await changesSession(lab.app, ["external.txt"]);
 
         await open(id);
-        await tap('.files-tabs [role="tab"]:first-child');
+        await tap('.files-tabs button[role="tab"]:nth-of-type(1)');
         await until(() => check(`!${expressionFor(changesPanel)}`), "Files is selected");
         const { forSession } = trackLists(t);
 
@@ -327,7 +327,7 @@ test(
         window.setInterval = (fn, ms, ...args) => window.changesOriginalInterval(fn, ms === 30000 ? 500 : ms, ...args)`);
 
         try {
-            await tap('.files-tabs [role="tab"]:last-child');
+            await tap('.files-tabs button[role="tab"]:nth-of-type(2)');
             await until(
                 () => forSession(id)[0]?.ready === true,
                 "the full read from opening Changes",
@@ -339,7 +339,7 @@ test(
                 "another list read without a new transcript entry",
             );
         } finally {
-            await tap('.files-tabs [role="tab"]:first-child');
+            await tap('.files-tabs button[role="tab"]:nth-of-type(1)');
             await page.evaluate(
                 "window.setInterval = window.changesOriginalInterval; delete window.changesOriginalInterval",
             );
@@ -351,7 +351,7 @@ test("the badge refreshes after shell work with Changes closed", real, async (t)
     const id = await changesSession(lab.app, ["shell.txt"]);
 
     await open(id);
-    await tap('.files-tabs [role="tab"]:first-child');
+    await tap('.files-tabs button[role="tab"]:nth-of-type(1)');
     await until(() => check(`!${expressionFor(changesPanel)}`), "Changes is closed");
     const { forSession } = trackLists(t);
 
@@ -367,7 +367,7 @@ test("a write turn uses no full scan while the Files tab is selected", real, asy
     const id = await changesSession(lab.app, ["hidden.txt"]);
 
     await open(id);
-    await tap('.files-tabs [role="tab"]:first-child');
+    await tap('.files-tabs button[role="tab"]:nth-of-type(1)');
     const { forSession } = trackLists(t);
 
     await turn(id, "write hidden.txt");
@@ -376,7 +376,7 @@ test("a write turn uses no full scan while the Files tab is selected", real, asy
         forSession(id).every((call) => call.scoped),
         "no full scan for the hidden Changes tab",
     );
-    await tap('.files-tabs [role="tab"]:last-child');
+    await tap('.files-tabs button[role="tab"]:nth-of-type(2)');
     await until(
         () => has(changeRow("hidden.txt")),
         "the change to show when the Changes tab opens",

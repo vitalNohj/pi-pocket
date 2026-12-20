@@ -632,7 +632,7 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
             { open: true },
         ),
         replay: "safe",
-        execute: async (args, api) => {
+        execute: async (args, api, context) => {
             if (args.action === "list") {
                 const items = await host.pip.schedules(api.conversationId, args.session);
 
@@ -660,12 +660,15 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                 throw new Error("add needs when and message.");
             }
 
+            // A stopped call saves no schedule: checked now, and again by the commit, which takes the call's context.
+            context.abortSignal?.throwIfAborted();
             const added = await host.pip.schedule(
                 api.conversationId,
                 args.session,
                 args.when,
                 args.message,
                 key(api),
+                context,
             );
 
             return reply(
@@ -766,7 +769,7 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
         // Safe to run again: an add finds the watch this very call made, list only reads, and removing one that is gone
         // changes nothing.
         replay: "safe",
-        execute: async (args, api) => {
+        execute: async (args, api, context) => {
             if (args.action === "list") {
                 const watches = await host.pip.repoWatches(api.conversationId);
 
@@ -806,6 +809,8 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                 );
             }
 
+            // A stopped call saves no watch: checked now, and again by the commit, which takes the call's context.
+            context.abortSignal?.throwIfAborted();
             const added = await host.pip.addRepoWatch(
                 api.conversationId,
                 {
@@ -818,6 +823,7 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                     ...(args.to === undefined ? {} : { to: args.to }),
                 },
                 key(api),
+                context,
             );
 
             return reply(
@@ -846,15 +852,18 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
         // Safe to run again: a start finds the watch this very call made, status only reads, and stopping twice is
         // stopping once.
         replay: "safe",
-        execute: async (args, api) => {
+        execute: async (args, api, context) => {
             const link = `/s/${String(args.session)}`;
 
             if (args.action === "start") {
+                // A stopped call starts no watch: checked now, and again by the commit, which takes the call's context.
+                context.abortSignal?.throwIfAborted();
                 const watch = await host.pip.watchPr(
                     api.conversationId,
                     args.session,
                     args.pr,
                     key(api),
+                    context,
                 );
 
                 return reply(

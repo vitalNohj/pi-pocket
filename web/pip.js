@@ -13,6 +13,7 @@ import { useDragToClose } from "./gestures.js";
 import { createPipDraft } from "./pip-attachments.js";
 import { personStorage } from "./person-storage.js";
 import { QuoteStripText } from "./quote-box.js";
+import { isViewer } from "./roles.js";
 import { splitQuote, withQuote } from "./quote-text.js";
 import {
     cancelSend,
@@ -44,10 +45,12 @@ import {
 } from "./store.js";
 import { spendTap } from "./taps.js";
 import { prefs } from "./theme.js";
+import { Confirm } from "./model-confirm.js";
 import { memoryAvailable, PendingMemories } from "./sheets/memory.js";
 import { itemsOf, says, summarize } from "./turns.js";
 import {
     attachedPictureSrc,
+    Collapse,
     contextLevel,
     entryImageUrl,
     formatBytes,
@@ -58,6 +61,7 @@ import {
     modelLabel,
     railState,
     readable,
+    shortModelName,
     Spinner,
     splitAttachments,
     Thumb,
@@ -104,6 +108,7 @@ syncDraftScope(store.state);
 const ROWS = 80;
 /** Below this width the panel is a sheet from the bottom edge; above it, a window in the corner. */
 const NARROW = matchMedia("(max-width: 699px)");
+const SIZES_ITSELF = globalThis.CSS?.supports?.("field-sizing", "content") ?? false;
 const REPORT = "[report] ";
 /**
  * What came from outside, as PiP gets it: a post to one of the person's webhooks (`hooks.ts`), or what happened on a
@@ -701,22 +706,36 @@ function focusComposer() {
 /** A message in PiP's conversation without the "[from: Name]" a server with several people puts first. */
 const writtenPipText = (text) => text.replace(/^\[from: [^\]\n]{1,60}\] /, "");
 
+const CODE_SPAN = /(```[\s\S]*?```|`[^`\n]+`)/g;
+
 /**
  * PiP's words with bare session addresses (`/s/12`, as reports and tool results write them) made links named after
- * their sessions. Links already written stay as they are.
+ * their sessions. Links already written and code spans stay as they are.
  */
 export function linkPipSessions(text) {
     // What sessions said comes fenced for PiP (`pip.ts`); people read it as it is.
     text = text.replace(/\n?<\/?session-output>\n?/g, "\n");
-    // `“Title” (/s/12)`, as reports name a session: one link.
-    const named = text.replace(/“([^”\n[\]]{1,120})” \(\/s\/(\d+)\)/g, "[$1](/s/$2)");
 
-    return named.replace(/(?<!\]\()(?<![\w/.])\/s\/(\d+)\b(?![\w/])/g, (_, id) => {
-        const title = store.state.sessions.find((session) => session.id === Number(id))?.title;
-        const label = (title ?? `/s/${id}`).replace(/[[\]]/g, "");
+    return text
+        .split(CODE_SPAN)
+        .map((part, index) => {
+            if (index % 2 === 1) {
+                return part;
+            }
 
-        return `[${label}](/s/${id})`;
-    });
+            // `“Title” (/s/12)`, as reports name a session: one link.
+            const named = part.replace(/“([^”\n[\]]{1,120})” \(\/s\/(\d+)\)/g, "[$1](/s/$2)");
+
+            return named.replace(/(?<!\]\()(?<![\w/.])\/s\/(\d+)\b(?![\w/])/g, (_, id) => {
+                const title = store.state.sessions.find(
+                    (session) => session.id === Number(id),
+                )?.title;
+                const label = (title ?? `/s/${id}`).replace(/[[\]]/g, "");
+
+                return `[${label}](/s/${id})`;
+            });
+        })
+        .join("");
 }
 
 /** The session a link in PiP's words opens: `/s/12`, written whole or as an address of this app. */
@@ -751,13 +770,18 @@ function Report({ text, label = "Report", data = null, outcome, conversationId }
             class="pip-report-text"
             conversationId=${conversationId}
         />
-        ${data !== null && html`<pre class="pip-report-data">${data}</pre>`}
         ${
-            outcome &&
-            html`<div class="pip-report-outcome">
-                <b data-outcome=${outcome.key}>Outcome: ${outcome.label}</b>
-                ${OUTCOME_NOTE}
-            </div>`
+            (data !== null || Boolean(outcome)) &&
+            html`<${Collapse} open=${open} ms=${150} animateOnMount=${false}>
+                ${() =>
+                    html`${data !== null && html`<pre class="pip-report-data">${data}</pre>`}${
+                        outcome &&
+                        html`<div class="pip-report-outcome">
+                        <b data-outcome=${outcome.key}>Outcome: ${outcome.label}</b>
+                        ${OUTCOME_NOTE}
+                    </div>`
+                    }`}
+            <//>`
         }
     </div>`;
 }
@@ -986,7 +1010,7 @@ function Welcome({ id, name, hasModel }) {
  * PiP's one message box, with its one draft (`composerDraft`): in its panel, or with `board` in the session's place,
  * where it takes what is put into that place's box (`insertIntoComposer`) and has the session box's theme parts.
  */
-function Composer({ id, busy, board = false }) {
+function Composer({ id, busy, board = false, children }) {
     const [saved, setSaved] = useState(() => {
         composerDraft.syncText();
 
@@ -1018,7 +1042,7 @@ function Composer({ id, busy, board = false }) {
     const fit = () => {
         const box = ref.current;
 
-        if (box) {
+        if (box && !SIZES_ITSELF) {
             box.style.height = "auto";
             box.style.height = `${Math.min(box.scrollHeight, 160)}px`;
         }
@@ -1029,6 +1053,25 @@ function Composer({ id, busy, board = false }) {
     const dictation = useDictation(ref, change, { top: true, conversation: board ? id : null });
 
     useLayoutEffect(fit, [text]);
+    useEffect(() => {
+        const box = ref.current;
+        let width;
+        const observer = new ResizeObserver(([entry]) => {
+            if (!SIZES_ITSELF && width !== entry.contentRect.width) {
+                width = entry.contentRect.width;
+                requestAnimationFrame(fit);
+            }
+
+            // A keyboard or rotation can push the last line below the fold. Leave edits higher up alone.
+            if (document.activeElement === box && box.selectionStart === box.value.length) {
+                box.scrollTop = box.scrollHeight;
+            }
+        });
+
+        observer.observe(box);
+
+        return () => observer.disconnect();
+    }, []);
     // A phone's keyboard would cover the panel as it opens: there, the box waits for a tap, unless one asked for the
     // focus (Ask PiP). Elsewhere it takes the focus as it mounts, in the same task as the key that opened it, so the
     // next keys land here.
@@ -1198,52 +1241,55 @@ function Composer({ id, busy, board = false }) {
             }
         }}
     >
-        ${
-            id !== undefined &&
-            managesServer() &&
-            memoryAvailable(id) &&
-            html`<${PendingMemories} id=${id} before=${board ? undefined : closePip} />`
-        }
-        ${
-            files.length > 0 &&
-            html`<div class="pip-attachments" aria-label="Files attached to PiP">
-                ${files.map(
-                    (file) => html`<div class="pip-attachment" key=${file.key}>
-                        ${file.preview && html`<${Thumb} src=${file.preview} alt=${file.name} />`}
-                        <span class="pip-attachment-name">${file.name}</span>
-                        <span class="muted">${formatBytes(file.size)}</span>
-                        ${
-                            file.state === "uploading" &&
-                            html`<${Spinner} label=${`Uploading ${file.name}`} />`
-                        }
+        <div class="pip-extras">
+            ${children}
+            ${
+                id !== undefined &&
+                managesServer() &&
+                memoryAvailable(id) &&
+                html`<${PendingMemories} id=${id} before=${board ? undefined : closePip} />`
+            }
+            ${
+                files.length > 0 &&
+                html`<div class="pip-attachments" aria-label="Files attached to PiP">
+                    ${files.map(
+                        (file) => html`<div class="pip-attachment" key=${file.key}>
+                            ${file.preview && html`<${Thumb} src=${file.preview} alt=${file.name} />`}
+                            <span class="pip-attachment-name">${file.name}</span>
+                            <span class="muted">${formatBytes(file.size)}</span>
+                            ${
+                                file.state === "uploading" &&
+                                html`<${Spinner} label=${`Uploading ${file.name}`} />`
+                            }
+                            <button
+                                type="button"
+                                class="icon-button pip-attachment-remove"
+                                aria-label=${`Remove ${file.name}`}
+                                disabled=${onItsWay(pending?.files, file)}
+                                onClick=${() => composerDraft.removeFile(file.key)}
+                            >
+                                <${Icon} name="close" size=${14} />
+                            </button>
+                        </div>`,
+                    )}
+                </div>`
+            }
+            <${Collapse} open=${Boolean(quote)} ms=${140}>
+                ${() =>
+                    html`<div class="quote-strip pip-quote-strip" data-part="quote-strip">
+                        <${Icon} name="reply" size=${13} />
+                        <${QuoteStripText} quote=${quote} />
                         <button
                             type="button"
-                            class="icon-button pip-attachment-remove"
-                            aria-label=${`Remove ${file.name}`}
-                            disabled=${onItsWay(pending?.files, file)}
-                            onClick=${() => composerDraft.removeFile(file.key)}
+                            class="icon-button small"
+                            aria-label="Remove the quote"
+                            onClick=${() => dropQuote(quote)}
                         >
-                            <${Icon} name="close" size=${14} />
+                            <${Icon} name="close" size=${12} />
                         </button>
-                    </div>`,
-                )}
-            </div>`
-        }
-        ${
-            quote &&
-            html`<div class="quote-strip pip-quote-strip" data-part="quote-strip">
-                <${Icon} name="reply" size=${13} />
-                <${QuoteStripText} quote=${quote} />
-                <button
-                    type="button"
-                    class="icon-button small"
-                    aria-label="Remove the quote"
-                    onClick=${() => dropQuote(quote)}
-                >
-                    <${Icon} name="close" size=${12} />
-                </button>
-            </div>`
-        }
+                    </div>`}
+            <//>
+        </div>
         <form
             class="pip-composer"
             data-part=${board ? "message-box" : undefined}
@@ -1350,7 +1396,7 @@ function Composer({ id, busy, board = false }) {
                     : !(pending && !pending.compact) &&
                       html`<button
                           type="submit"
-                          class="icon-button pip-send"
+                          class=${`icon-button pip-send ${!sendDisabled ? "ready" : ""}`}
                           data-part=${board ? "send-button" : undefined}
                           aria-label="Send to PiP"
                           disabled=${sendDisabled}
@@ -1405,21 +1451,56 @@ function Waiting({ id, view, busy }) {
 
 /**
  * PiP's conversation as a board: in the session composer's place, PiP's own box (the panel's, with the same draft),
- * the messages that wait over it, and `children` (the status line) under it.
+ * its model chip, the messages that wait over it, and `children` (the status line) under it.
  */
 export function PipBoardBox({ children }) {
-    const { view, pip } = store.state;
-    const busy = view.live.busy === true;
+    const { view, pip, me } = store.state;
+    const id = pip?.id ?? (view.conversation?.pip === true ? view.conversation.id : undefined);
+    const ready = id !== undefined && view.conversation?.id === id;
+    const live = ready ? view.live : { busy: false };
+    const busy = live.busy === true;
+    const compacting = ready && (live.compactions?.length ?? 0) > 0;
+    const agent = ready ? view.agent : null;
+    const model = modelLabel(agent);
+    const thinking =
+        agent?.reasoning && agent.thinkingLevel && agent.thinkingLevel !== "off"
+            ? agent.thinkingLevel
+            : "";
+    const canChangeModel = ready && !isViewer(me) && !busy && !compacting;
 
     return html`<footer class="composer-wrap pip-board-box" data-part="composer">
-        <div class="pip-waiting"><${Waiting} id=${pip?.id} view=${view} busy=${busy} /></div>
-        <${Composer} id=${pip?.id} busy=${busy} board=${true} />
+        <div class="pip-waiting"><${Waiting} id=${id} view=${view} busy=${busy} /></div>
+        <${Composer} id=${id} busy=${busy} board=${true} />
+        <div class="pip-board-tools">
+            <button
+                type="button"
+                class=${`model-chip pip-board-model ${agent?.available === false ? "warn" : ""}`}
+                data-part="model-chip"
+                disabled=${!canChangeModel}
+                aria-label=${`PiP model: ${model}${thinking ? `, thinking ${thinking}` : ""}${agent?.available === false ? ", unavailable" : ""}`}
+                title=${
+                    busy || compacting
+                        ? "Wait for PiP to finish before changing model or thinking."
+                        : "Change PiP's model and thinking level"
+                }
+                onClick=${() => openSheet({ type: "model", pipId: id, pipBoard: true })}
+            >
+                <${Icon} name="sparkle" size=${12} class="model-spark" />
+                <span class="model-name">${shortModelName(model)}</span>
+                ${
+                    agent?.available === false
+                        ? html`<span class="model-off">unavailable</span>`
+                        : thinking && html`<span class="model-level">${thinking}</span>`
+                }
+                <${Icon} name="chevron" size=${12} stroke=${2.2} class="model-caret" />
+            </button>
+        </div>
         ${children}
     </footer>`;
 }
 
 /** Open PiP's full conversation over the current route, so closing it returns to the session behind it. */
-function openFullView(id) {
+export function openPipFullView(id) {
     if (id === undefined) {
         return;
     }
@@ -1460,10 +1541,27 @@ function PipPanel({ leaving, scrim }) {
         waiting.length > 0 ? "needs you" : compacting ? "compacting…" : busy ? "working…" : "";
     // Where the focus was before the panel: read as it first renders, before its box takes the focus.
     const [before] = useState(() => document.activeElement);
+    const [asking, setAsking] = useState(false);
 
     usePipResize(ref, me?.id);
     useDragToClose(ref, { dir: "down", onClose: closePip, enabled: NARROW.matches, scrim });
-    // Focus goes back where it was when the panel closes.
+    // Take keys away from the session even on a phone, without bringing up its keyboard. A quick
+    // reopen keeps the same box. Blur it at once on close: Enter can beat the browser's inert blur.
+    useLayoutEffect(() => {
+        const panel = ref.current;
+        const active = document.activeElement;
+
+        if (leaving) {
+            if (panel.contains(active)) {
+                active.blur();
+            }
+        } else if (!panel.contains(active) && !store.state.sheet && !store.state.launcher) {
+            const target = NARROW.matches ? panel : panel.querySelector(".pip-composer textarea");
+
+            target?.focus({ preventScroll: true });
+        }
+    }, [leaving]);
+    // Return focus only if no destination took it and no touch keyboard would pop back up.
     useEffect(() => {
         const panel = ref.current;
 
@@ -1473,22 +1571,42 @@ function PipPanel({ leaving, scrim }) {
             if (
                 before instanceof HTMLElement &&
                 before.isConnected &&
-                (active === document.body || panel?.contains(active))
+                (active === document.body || panel?.contains(active)) &&
+                !(
+                    matchMedia("(pointer: coarse)").matches &&
+                    before.matches("input, textarea, [contenteditable]")
+                )
             ) {
                 before.focus({ preventScroll: true });
             }
         };
     }, []);
+    // A new approval starts the strip even if someone scrolled down through attached files.
+    useLayoutEffect(() => {
+        if (waiting.length) {
+            ref.current.querySelector(".pip-extras").scrollTop = 0;
+        }
+    }, [waiting.length]);
     // What shows now counts as seen.
     useEffect(markPipSeen, [pip?.endedAt]);
-    // Stay at the newest words while they come, unless someone scrolled up to read.
-    useLayoutEffect(() => {
+
+    // The welcome (no rows yet) stays at its greeting, also where a short screen cannot show it whole.
+    const follow = () => {
         const box = body.current;
 
-        if (box && pinned.current) {
+        if (box && pinned.current && items.length > 0) {
             box.scrollTop = box.scrollHeight;
         }
-    });
+    };
+
+    useLayoutEffect(follow);
+    useLayoutEffect(() => {
+        const observer = new ResizeObserver(follow);
+
+        observer.observe(body.current);
+
+        return () => observer.disconnect();
+    }, []);
 
     const openLink = (event) => {
         const anchor = event.target.closest?.("a[href]");
@@ -1513,6 +1631,8 @@ function PipPanel({ leaving, scrim }) {
         data-state=${leaving ? "closing" : undefined}
         ref=${ref}
         role="dialog"
+        tabindex="-1"
+        inert=${leaving}
         aria-modal=${NARROW.matches ? "true" : undefined}
         aria-label="PiP, your assistant"
     >
@@ -1527,7 +1647,13 @@ function PipPanel({ leaving, scrim }) {
             <div class="pip-heading">
                 <div class="pip-title-line">
                     <h2>PiP</h2>
-                    <span class="pip-status" aria-live="polite">${status}</span>
+                    <span
+                        class="pip-status"
+                        data-tone=${waiting.length > 0 ? "warn" : busy || compacting ? "busy" : undefined}
+                        aria-live="polite"
+                    >
+                        ${status}
+                    </span>
                 </div>
                 <button
                     class="model-chip pip-model"
@@ -1540,6 +1666,7 @@ function PipPanel({ leaving, scrim }) {
                         ${model.replace(/^(?:anthropic:\s*)?claude\s+/i, "")}
                     </span>
                     ${thinking && html`<span class="model-level">${thinking}</span>`}
+                    <${Icon} name="down" size=${12} />
                 </button>
             </div>
             ${
@@ -1560,9 +1687,8 @@ function PipPanel({ leaving, scrim }) {
                 aria-label="Start fresh"
                 title="Start fresh: PiP forgets this conversation"
                 disabled=${!ready || busy || rows.length === 0}
-                onClick=${() =>
-                    confirm("Start fresh? PiP forgets this conversation; you can still read it.") &&
-                    attempt(() => api(`c/${id}/reset`, {}))}
+                aria-expanded=${asking}
+                onClick=${() => setAsking(true)}
             >
                 <${Icon} name="reload" size=${18} />
             </button>
@@ -1571,7 +1697,7 @@ function PipPanel({ leaving, scrim }) {
                 aria-label="Open full view"
                 title="Open full view"
                 disabled=${!ready}
-                onClick=${() => openFullView(id)}
+                onClick=${() => openPipFullView(id)}
             >
                 <${Icon} name="fit" size=${18} />
             </button>
@@ -1579,6 +1705,23 @@ function PipPanel({ leaving, scrim }) {
                 <${Icon} name="close" size=${18} />
             </button>
         </header>
+        <div class="pip-fresh-ask">
+            <${Confirm}
+                open=${asking && ready}
+                title="Start fresh?"
+                text="PiP forgets this conversation. You can still read it."
+                yes="Start fresh"
+                onNo=${() => setAsking(false)}
+                onYes=${() => {
+                    (NARROW.matches
+                        ? ref.current
+                        : ref.current?.querySelector(".pip-composer textarea")
+                    )?.focus({ preventScroll: true });
+                    setAsking(false);
+                    attempt(() => api(`c/${id}/reset`, {}));
+                }}
+            />
+        </div>
         <div
             class="pip-body"
             ref=${body}
@@ -1623,21 +1766,22 @@ function PipPanel({ leaving, scrim }) {
             }
             ${ready && html`<${Waiting} id=${id} view=${view} busy=${busy} />`}
         </div>
-        ${
-            waiting.length > 0 &&
-            html`<div class="pip-approval" role="status">
-                <${Icon} name="shield" size=${14} />
-                <span class="grow">PiP waits for your approval: ${waiting[0].tool}</span>
-                <button
-                    type="button"
-                    class="button small"
-                    onClick=${() => openFullView(id)}
-                >
-                    Review
-                </button>
-            </div>`
-        }
-        <${Composer} id=${id} busy=${busy} />
+        <${Composer} id=${id} busy=${busy}>
+            <${Collapse} open=${waiting.length > 0} ms=${140}>
+                ${() =>
+                    html`<div class="pip-approval" role="status">
+                        <${Icon} name="shield" size=${14} />
+                        <span class="grow">PiP waits for your approval: ${waiting[0].tool}</span>
+                        <button
+                            type="button"
+                            class="button small"
+                            onClick=${() => openPipFullView(id)}
+                        >
+                            Review
+                        </button>
+                    </div>`}
+            <//>
+        <//>
     </section>`;
 }
 
@@ -1738,7 +1882,7 @@ export function PipHost() {
     // Never in both places: while PiP's conversation is in the session's place (moving from there to the corner, say),
     // the panel waits.
     const open = store.state.pipOpen && pipAvailable() && !pipBoard();
-    const [kept, leaving] = usePresence(open || null, 180);
+    const [kept, leaving] = usePresence(open || null, 200);
     // What a drag on the sheet dims as it goes: the scrim, not the app behind it.
     const scrim = useRef(null);
 

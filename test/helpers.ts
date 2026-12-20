@@ -274,7 +274,7 @@ export function linkAuthenticator(app: App, person: Pick<User, "id" | "name">): 
 /**
  * Add a person with what everyone with access to the whole server had before the access policy (`access.ts`): chosen
  * for this server, with every session that is here now shared with them (one started later is its starter's alone, as
- * for anyone: share it, or add them again), the test folder given to them, and approvals that never end once used by
+ * for anyone: share it, or add them again), the test folder (or `folder`) given to them, and approvals that never end once used by
  * them (approval time "never"): every session here gets
  * a live approval as they use it (`approveSession` for one that has none). A person invited to `sessions` gets only
  * those, as `addUser` gives. For tests of something else than who may see what; the policy's own tests choose, share,
@@ -285,6 +285,7 @@ export async function addPerson(
     name: string,
     role: User["role"],
     sessions?: string[],
+    folder = root,
 ): Promise<{ user: User; token: string }> {
     const added = app.config.addUser(name, role, sessions);
 
@@ -298,8 +299,8 @@ export async function addPerson(
 
     // The test folder with every session in it, the ones started later too ("All sessions"): what the tests of
     // something else than access count on, that a person added here reaches a session whoever started it.
-    app.config.setGivenFolders(THIS_SERVER, added.user.id, [realpathSync(root)]);
-    app.config.setSeenFolder(THIS_SERVER, added.user.id, realpathSync(root), true);
+    app.config.setGivenFolders(THIS_SERVER, added.user.id, [realpathSync(folder)]);
+    app.config.setSeenFolder(THIS_SERVER, added.user.id, realpathSync(folder), true);
     app.config.updateUser(added.user.id, { approvalDays: 0 });
     allowNeverAsked(app);
 

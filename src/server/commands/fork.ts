@@ -203,6 +203,10 @@ export class Forks {
         const worktree = place?.worktree ?? request.worktree === true;
         const agent = await this.#copyAgent(id, place);
 
+        if (request.worktree === true) {
+            this.#app.requireWorktreesEnabled();
+        }
+
         if (request.entryId === undefined) {
             return {
                 id: await this.#branch(
@@ -305,6 +309,11 @@ export class Forks {
         const app = this.#app;
 
         this.#requireForkable(id, user);
+
+        if (request.worktree === true) {
+            app.requireWorktreesEnabled();
+        }
+
         const entryId = entryIdOf(request.entryId);
         const edited = optionalText(request.text, "text")?.trim();
         const place = checkPlace(request.place);
@@ -1042,12 +1051,17 @@ export class Forks {
 
                 return copy;
             },
-            runner === undefined || runnerPermission === undefined
-                ? undefined
-                : {
-                      runner,
-                      scope: { id: runnerPermission, folder: destination.cwd },
-                  },
+            {
+                isOwner: this.#app.policy.isOwner(user),
+                ...(runner === undefined || runnerPermission === undefined
+                    ? {}
+                    : {
+                          remote: {
+                              runner,
+                              scope: { id: runnerPermission, folder: destination.cwd },
+                          },
+                      }),
+            },
         );
     }
 

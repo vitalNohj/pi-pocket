@@ -16,11 +16,16 @@ import {
     scoped,
     store,
     reachesMachine,
+    worktreeReleasedOf,
 } from "./store.js";
 import { html, Icon, Loader, shortPath, Spinner, timeAgo } from "./ui.js";
 
 /** The board is for people who can steer, in a session whose folder is in a git repository. */
-export const branchAvailable = () => canSteer() && Boolean(store.state.view.branch);
+/** Switching branch: who may steer, in a folder with git, unless its worktree was released (the folder is gone). */
+export const branchAvailable = () =>
+    canSteer() &&
+    Boolean(store.state.view.branch) &&
+    !worktreeReleasedOf(store.state.conversationId);
 
 /** What a folder has checked out, in a few characters: its branch, or the commit it is at. */
 export const headLabel = (head) => head?.branch ?? head?.detached ?? "";

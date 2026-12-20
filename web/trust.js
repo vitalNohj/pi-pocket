@@ -13,6 +13,7 @@ import {
     openComputer,
     openSheet,
     store,
+    worktreeReleasedOf,
 } from "./store.js";
 import { html, Icon, Loader, Sheet, shortPath } from "./ui.js";
 
@@ -20,12 +21,15 @@ import { html, Icon, Loader, Sheet, shortPath } from "./ui.js";
  * Whether I decide which projects Pi trusts on the open session's computer: who is in charge of it (`access.ts`
  * `inCharge`), as the server says (`me.inCharge`, the computers I am in charge of): on this server the owner, on a
  * runner its linker, and on both whoever has Manage this computer. On this server the answer is saved in Pi's own settings. With no
- * session open, this server's.
+ * session open, this server's. Not in a session whose worktree was released.
  */
 export function trustAvailable() {
     const { me, view } = store.state;
 
-    return me?.inCharge?.includes(view.conversation?.runner ?? "this-server") === true;
+    return (
+        me?.inCharge?.includes(view.conversation?.runner ?? "this-server") === true &&
+        !worktreeReleasedOf(store.state.conversationId)
+    );
 }
 
 /** The folders whose question the owner put off in this tab ("Not now"): the sheet and `/trust` still answer it. */
@@ -108,6 +112,14 @@ function skillNames(skills, most = 3) {
     }
 
     return `${names.slice(0, most).join(", ")}, and ${names.length - most} more`;
+}
+
+function SkillNames({ skills }) {
+    return html`<span>${skillNames(skills)
+        .split(/(, (?:and \d+ more)?)/)
+        .map((part, index) =>
+            index % 2 === 0 ? html`<span class="nowrap">${part}</span>` : part,
+        )}</span>`;
 }
 
 /** Save the owner's answer, and show it: the bar goes, and the skills join the slash commands. */
@@ -220,8 +232,11 @@ export function TrustBar() {
         <span class="grow">
             <strong>Trust this project?</strong>${" "}${
                 info.settings
-                    ? `.pi/settings.json sets model/thinking for new sessions only.${info.skills.length > 0 ? ` Also unlocks .agents/skills (${skillNames(info.skills)}).` : ""}`
-                    : `Trust to load .agents/skills (${skillNames(info.skills)}).`
+                    ? html`.pi/settings.json sets model/thinking for new sessions only.${
+                          info.skills.length > 0 &&
+                          html` Also unlocks .agents/skills (<${SkillNames} skills=${info.skills} />).`
+                      }`
+                    : html`Trust to load .agents/skills (<${SkillNames} skills=${info.skills} />).`
             }
         </span>
         <span class="trust-actions">
@@ -244,12 +259,13 @@ export function TrustBar() {
 }
 
 /** An answer in the sheet: what it does, the folder it is about when that is not this one, and whether it is saved. */
-function Choice({ label, detail, current, onClick }) {
+function Choice({ label, detail, warning, current, onClick }) {
     return html`<button class=${`list-item trust-choice ${current ? "active" : ""}`} onClick=${onClick}>
         <span class="trust-radio" aria-hidden="true"></span>
         <span class="trust-choice-text">
             <span>${label}</span>
             ${detail && html`<span class="muted small mono">${detail}</span>`}
+            ${warning && html`<span class="small trust-warning">${warning}</span>`}
         </span>
         ${current && html`<span class="trust-current">✓ current</span>`}
     </button>`;
@@ -318,6 +334,25 @@ function status(info, short) {
         : `${what}, as the folder it is in: ${short(info.saved.path)}.`;
 }
 
+function ParentChoice({ info, saved, choose }) {
+    const home = store.state.server?.home;
+    const bare = (path) => path.replace(/[\\/]+$/, "");
+    const parent = bare(info.parent);
+    const atHome = Boolean(home) && parent === bare(home);
+    const wide = atHome || parent === "" || /^[A-Za-z]:$/.test(parent);
+
+    return html`<${Choice}
+        label=${atHome ? "Trust your whole home folder" : "Trust the folder above it"}
+        detail=${`${shortPath(info.parent, home)} · every project in it`}
+        warning=${
+            wide &&
+            "Every project in it is trusted, now and later, and can run code on this machine."
+        }
+        current=${saved(info.parent, true)}
+        onClick=${() => choose("trust-parent")}
+    />`;
+}
+
 /** The project's trust, and the three answers Pi's `/trust` offers. */
 export function TrustSheet() {
     const { server } = store.state;
@@ -374,20 +409,12 @@ export function TrustSheet() {
                           current=${saved(info.folder, true)}
                           onClick=${() => choose("trust")}
                       />
-                      ${
-                          info.parent &&
-                          html`<${Choice}
-                              label="Trust the folder above it"
-                              detail=${short(info.parent)}
-                              current=${saved(info.parent, true)}
-                              onClick=${() => choose("trust-parent")}
-                          />`
-                      }
                       <${Choice}
                           label="Don't trust"
                           current=${saved(info.folder, false)}
                           onClick=${() => choose("distrust")}
                       />
+                      ${info.parent && html`<${ParentChoice} info=${info} saved=${saved} choose=${choose} />`}
                   </div>`
         }
     <//>`;

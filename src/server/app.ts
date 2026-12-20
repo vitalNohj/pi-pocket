@@ -7,6 +7,11 @@
  * `alerts.ts`, provider sign-ins in `providers.ts`, and each conversation's shared live view in `room.ts`.
  */
 import { type ManagedFolderProof, ManagedStorage } from "./managed-storage.ts";
+import {
+    WORKTREES_DISABLED_MESSAGE,
+    WorktreeSpaceLedger,
+    type WorktreeStorageFsOps,
+} from "./worktree-storage.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, homedir, loadavg } from "node:os";
@@ -236,6 +241,9 @@ import {
     setPipCompactAt,
     setSubagentModels,
     setThemeDefault,
+    setWorktreeCleanupDelayHours,
+    setWorktreeCleanupOnComplete,
+    setWorktreesEnabled,
     setupGuardModel,
     setupLocalClassifier,
     themeDefaultStillHere,
@@ -715,6 +723,7 @@ function recordSessions(draft: SessionsDraft, scope: Scope): SessionsDraft {
 export interface OpenOptions {
     dataDir: string;
     defaultCwd: string;
+    worktreesDir?: string;
     supervised: boolean;
     log?: (line: string) => void;
     rotateOwnerToken?: boolean;
@@ -724,6 +733,8 @@ export interface OpenOptions {
     limits?: Partial<LimitTuning>;
     /** Tests inject a fetch for on-demand subscription usage refreshes (`usage.ts`). */
     usageFetch?: typeof fetch;
+    worktreeFsOps?: WorktreeStorageFsOps;
+    worktreeCompletionGraceMs?: number;
     /** The clock durable work runs by, such as scheduled messages. Tests move it ahead. */
     now?: () => number;
     /** How often to look whether the clock jumped ahead, in milliseconds (`watchClock`). Tests make it short. */
@@ -803,6 +814,10 @@ export class PocketApp {
     readonly defaultCwd: string;
     /** `defaultCwd` as its real path, which the policy judges a folder by: read again for each hello (`hello`). */
     #realDefault: string;
+    readonly worktreesDir: string | undefined;
+    readonly worktreeSpaceLedger = new WorktreeSpaceLedger();
+    readonly worktreeFsOps: WorktreeStorageFsOps | undefined;
+    readonly worktreeCompletionGraceMs: number | undefined;
     readonly supervised: boolean;
     readonly startedAt = Date.now();
     readonly #code = serverBuild();
@@ -1099,6 +1114,16 @@ export class PocketApp {
         this.dataDir = options.dataDir;
         this.defaultCwd = options.defaultCwd;
         this.#realDefault = options.defaultCwd;
+        const rawWorktreesDir = options.worktreesDir?.trim();
+
+        this.worktreesDir =
+            rawWorktreesDir === undefined || rawWorktreesDir === ""
+                ? undefined
+                : workspaceScheme(rawWorktreesDir) !== undefined || rawWorktreesDir.includes("\0")
+                  ? rawWorktreesDir
+                  : resolve(rawWorktreesDir);
+        this.worktreeFsOps = options.worktreeFsOps;
+        this.worktreeCompletionGraceMs = options.worktreeCompletionGraceMs;
         this.supervised = options.supervised;
         this.updates = new Updates({
             appRoot: this.#appRoot,
@@ -2021,7 +2046,12 @@ export class PocketApp {
             );
         void this.sessionCleanup
             .resume()
-            .catch((error: unknown) => this.#log(`Removals could not go on: ${describe(error)}`));
+            .catch((error: unknown) => this.#log(`Removals could not go on: ${describe(error)}`))
+            .finally(() => {
+                if (this.#closing === undefined) {
+                    this.sessionCleanup.autoWorktreeCleanup.start();
+                }
+            });
         // Asset bytes that a deleted artifact left, if a restart cut its sweep off (`artifacts.ts`).
         void sweepAssets(this).catch((error: unknown) =>
             this.#log(`Unused artifact assets could not be removed: ${describe(error)}`),
@@ -2111,6 +2141,7 @@ export class PocketApp {
         } while (cursor !== undefined);
 
         await this.attribution.repair(unrecorded);
+        await this.shell.recover(storage);
 
         return conversations;
     }
@@ -2257,6 +2288,7 @@ export class PocketApp {
 
         // Keep the in-memory recall control index synchronized with committed entries (zero DB reads/writes).
         this.transcriptRecall.observeCommit(publication);
+        this.shell.observeCommit(publication);
 
         // After `#endedBy` is set above: a turn that wakes for its run's end reads when PiP became idle.
         for (const id of touched) {
@@ -3031,6 +3063,8 @@ export class PocketApp {
      * runs on.
      */
     envFor(id: ConversationId): ExecutionEnv {
+        this.requireWorktreeNotReleased(id);
+
         return this.#wrapped(id, this.cwdOf(id));
     }
 
@@ -6635,6 +6669,9 @@ export class PocketApp {
                 collab: 2,
                 reactions: REACTIONS,
                 approvalRule: this.config.approvalRule,
+                worktreesEnabled: this.config.worktreesEnabled,
+                worktreeCleanupOnComplete: this.config.worktreeCleanupOnComplete,
+                worktreeCleanupDelayHours: this.config.worktreeCleanupDelayHours,
                 // The model and thinking level new sessions start with, or null for the last one picked.
                 defaultModel: this.config.defaultModel ?? null,
                 // The theme and colors of browsers that have not chosen their own, or null for the app's own.
@@ -7559,6 +7596,15 @@ export class PocketApp {
             this.policy.inCharge(viewer, this.runnerOf(room.id) ?? THIS_SERVER)
                 ? { inCharge: true as const }
                 : {}),
+            ...(meta?.worktreeReleased === undefined
+                ? {}
+                : {
+                      worktreeReleased: {
+                          branch: meta.worktreeReleased.branch,
+                          at: meta.worktreeReleased.at,
+                          state: meta.worktreeReleased.state,
+                      },
+                  }),
             // Whether a fork could get a worktree of its own.
             // A session on another computer: its folder and repository are read there, never here.
             ...(this.runnerOf(room.id) === undefined
@@ -8658,6 +8704,62 @@ export class PocketApp {
         await this.#refreshClients();
     }
 
+    setWorktreesEnabled(user: User, enabled: unknown): Promise<void> {
+        return setWorktreesEnabled(this, this.#owner, user, enabled);
+    }
+
+    setWorktreeCleanupOnComplete(user: User, enabled: unknown): Promise<void> {
+        return setWorktreeCleanupOnComplete(this, this.#owner, user, enabled);
+    }
+
+    setWorktreeCleanupDelayHours(user: User, hours: unknown): Promise<void> {
+        return setWorktreeCleanupDelayHours(this, this.#owner, user, hours);
+    }
+
+    requireWorktreesEnabled(): void {
+        if (!this.config.worktreesEnabled) {
+            throw new HttpError(403, WORKTREES_DISABLED_MESSAGE);
+        }
+    }
+
+    releasedWorktreeMessage(id: ConversationId): string | undefined {
+        const root = this.rootOf(id);
+        const released = this.sessionMeta(root)?.worktreeReleased;
+
+        if (released === undefined) {
+            return undefined;
+        }
+
+        return `This worker's worktree was released after completion (branch ${released.branch} stays in the repository). Start a new session or worker to continue.`;
+    }
+
+    requireWorktreeNotReleased(id: ConversationId): void {
+        const message = this.releasedWorktreeMessage(id);
+
+        if (message !== undefined) {
+            throw new HttpError(409, message);
+        }
+    }
+
+    /** Transaction-scoped fail-closed guard against races between execution admission and completion release. */
+    async requireWorktreeNotReleasedInTx(tx: Tx, id: ConversationId): Promise<void> {
+        const root = this.rootOf(id);
+        const meta = (await tx.doc(SessionsDoc)).items[String(root)];
+        const released = meta?.worktreeReleased;
+
+        if (released !== undefined) {
+            throw new HttpError(
+                409,
+                `This worker's worktree was released after completion (branch ${released.branch} stays in the repository). Start a new session or worker to continue.`,
+            );
+        }
+
+        // Admitting any new execution durably revokes any pending completion-release handoff.
+        if (meta?.worktreeReleaseHandoff !== undefined) {
+            delete meta.worktreeReleaseHandoff;
+        }
+    }
+
     setLimitWaitHours(user: User, hours: unknown): Promise<void> {
         return setLimitWaitHours(this, this.#owner, user, hours);
     }
@@ -8815,6 +8917,7 @@ export class PocketApp {
             if (jumped) {
                 this.#armWake(this.#wakeAt);
                 this.#resumeHarness();
+                this.sessionCleanup.autoWorktreeCleanup.rescheduleCompletionReleases();
             }
         }, this.#clockCheckMs);
         this.#clockTimer.unref();
@@ -8824,12 +8927,13 @@ export class PocketApp {
 
     close(): Promise<void> {
         this.#closing ??= (async () => {
-            // First, while everything still works: a worktree removal that git runs ends with its commit. Not for long:
-            // the rest must close too, and the next start finishes a removal that a stop cut off after git.
+            // First, while everything still works: stop automatic housekeeping and let in-flight worktree
+            // removals finish their commits. Not for long: the rest must close too, and the next start finishes
+            // any removal cut off after git.
             let removalsLimit: NodeJS.Timeout | undefined;
 
             await Promise.race([
-                this.commands.removalsSettled(),
+                Promise.allSettled([this.sessionCleanup.close(), this.commands.removalsSettled()]),
                 new Promise<void>((resolve) => {
                     removalsLimit = setTimeout(resolve, CLEANUP_LIMIT_MS);
                 }),

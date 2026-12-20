@@ -47,7 +47,7 @@ async function inPage<T>(script: string): Promise<T> {
 
 async function selectTab(name: "Priority" | "Recent" | "Folders" | "Archived"): Promise<void> {
     const tabName = (tab: string) => `
-        const nameOf = (tab) => tab.getAttribute("data-tab") === "archived" ? "Archived" : tab.firstChild.textContent.trim();
+        const nameOf = (tab) => ({ priority: "Priority", recent: "Recent", folders: "Folders", archived: "Archived" })[tab.getAttribute("data-tab")];
     `;
     const index = await inPage<number>(`
         ${tabName(name)}
@@ -342,14 +342,15 @@ test(
     },
 );
 
-/** What this browser marked unread, and which rows show it. */
+/** What this browser marked unread, and which rows show it (a dot, or the status in words). */
 const marks = () =>
     inPage<{ stored: number[]; dots: number[] }>(`
         const rows = [...document.querySelectorAll(${JSON.stringify(`${list} .session-row`)})];
 
         return JSON.stringify({
             stored: JSON.parse(localStorage.getItem("pocket.unread") ?? "[]"),
-            dots: rows.filter((each) => each.querySelector(".unread-dot")).map((each) => Number(each.dataset.id)),
+            // 0.35 says it in the row's status ("Unread", "New chat") instead of a dot when the status has room.
+            dots: rows.filter((each) => each.querySelector(".unread-dot") || /^(Unread|New chat)$/.test(each.querySelector(".session-status")?.textContent.trim() ?? "")).map((each) => Number(each.dataset.id)),
         });
     `);
 
@@ -1154,24 +1155,31 @@ test(
     },
 );
 
-test("another tab opens where the list was scrolled", real, async () => {
-    for (let count = 0; count < 30; count++) {
-        await newSession(app);
-    }
+test(
+    "each tab keeps its own scroll: another tab opens where it was, and coming back finds the first",
+    real,
+    async () => {
+        for (let count = 0; count < 30; count++) {
+            await newSession(app);
+        }
 
-    // A short window: a screenful is a few rows, and the list scrolls past them.
-    await fresh({ ...DESKTOP, height: 420 });
-    const scrolled = (to = "") =>
-        inPage<number>(
-            `const list = document.querySelector(".sidebar .session-items"); ${to} return JSON.stringify(list.scrollTop)`,
+        // A short window: a screenful is a few rows, and the list scrolls past them.
+        await fresh({ ...DESKTOP, height: 420 });
+        const scrolled = (to = "") =>
+            inPage<number>(
+                `const list = document.querySelector(".sidebar .session-items"); ${to} return JSON.stringify(list.scrollTop)`,
+            );
+
+        await until(
+            async () => (await scrolled("list.scrollTop = 600;")) === 600,
+            "the list scrolled",
         );
-
-    await until(async () => (await scrolled("list.scrollTop = 600;")) === 600, "the list scrolled");
-    await selectTab("Folders");
-    assert.equal(await scrolled(), 600, "Folders");
-    await selectTab("Recent");
-    assert.equal(await scrolled(), 600, "Recent");
-});
+        await selectTab("Folders");
+        assert.equal(await scrolled(), 0, "Folders opens at its own top");
+        await selectTab("Recent");
+        assert.equal(await scrolled(), 600, "Recent comes back where it was");
+    },
+);
 
 /** The labels of the open sheet's items, the sheet a long press opens. */
 const sheetItems = () =>
@@ -1355,7 +1363,8 @@ test(
                 assert.ok(report.wide >= 44, `${what}: 44px wide`);
 
                 if (mobile) {
-                    assert.ok(report.hit >= 44, `${what}: a 44px hit area for a finger`);
+                    // 0.35's touch floor: the count is as tall as the row's line, at least 40px ("Keep a full tap").
+                    assert.ok(report.hit >= 40, `${what}: a 40px hit area for a finger`);
                 }
 
                 if (density === "tight" && !mobile) {
@@ -1364,23 +1373,22 @@ test(
             }
         }
 
-        // A tap expands the first 12 inline with a "+1,222 more" row that opens the full family index.
+        // A tap expands every child inline (0.35: no "+N more" row; the family's index has its own button).
         await fresh();
         await page.click({ selector: `${row(parent)} .session-fold` });
-        await page.waitFor({ selector: `${list} [data-family-open="more-${parent}"]` });
-        assert.equal(
-            await inPage<string>(
-                `return JSON.stringify(document.querySelector(${JSON.stringify(`${list} [data-family-open="more-${parent}"]`)}).textContent.trim())`,
-            ),
-            "+1,222 more",
+        await until(
+            async () =>
+                (await inPage<number>(
+                    `return JSON.stringify(document.querySelectorAll(${JSON.stringify(`${list} [data-linked-depth="1"]`)}).length)`,
+                )) === kids,
+            "every child shows",
         );
-        await page.click({ selector: `${list} [data-family-open="more-${parent}"]` });
-        await page.waitFor({ selector: ".family-explorer .session-row" });
         assert.equal(
-            await inPage<string>(
-                `return JSON.stringify(document.querySelector(".family-range").textContent)`,
+            await inPage<boolean>(
+                `return JSON.stringify(document.querySelector(${JSON.stringify(`${list} .family-more`)}) === null)`,
             ),
-            "1–12 of 1,234",
+            true,
+            "no more row",
         );
         await page.evaluate(`(await import("/theme.js")).setPrefs({ density: "comfortable" })`);
     },
@@ -1404,11 +1412,12 @@ test(
             localStorage.removeItem("pocket.narrowSidebar");
         `);
         await fresh();
+        // Not a width anyone chose: it is dropped, and today's usual width shows (saved only on a resize).
         assert.equal(
-            await inPage<number>(
-                `return JSON.stringify(JSON.parse(localStorage.getItem("pocket.appearance")).sidebarWidth)`,
+            await inPage<boolean>(
+                `return JSON.stringify("sidebarWidth" in JSON.parse(localStorage.getItem("pocket.appearance")))`,
             ),
-            312,
+            false,
             "0.31's usual width moves to today's",
         );
         await page.evaluate(`(await import("/theme.js")).setPrefs({ density: "comfortable" })`);

@@ -217,8 +217,10 @@ test("8. Only the helpers, new session initializers, and read-only checks take r
     // have one permission on a computer (`background.ts` `#shared`), to number their tasks as one series; and whether a
     // session is fenced (`app.ts` `fencedIn`), read inside a caller's save that is not an `app.commit`.
     const expected = new Map([
-        // sessionsIn, turnsIn and requireTurn; fencedIn reads the catalogue, requireTurn the wheel, inside a caller's save.
-        ["app.ts", [2, 2]],
+        // turnsIn and requireTurn, which reads the wheel inside a caller's transaction; sessionsIn; fencedIn, which reads the
+        // catalogue inside a caller's save; and requireWorktreeNotReleasedInTx, which inside a caller's transaction reads
+        // the release and drops a pending release handoff: no field of the access record (`accessOf`).
+        ["app.ts", [3, 2]],
         ["background.ts", [1, 0]], // Reads the catalogue only; what it writes is each session's task records.
         ["commands/fork.ts", [1, 0]], // New fork initializer.
         ["commands/sessions.ts", [3, 0]], // New session initializers.
@@ -227,6 +229,9 @@ test("8. Only the helpers, new session initializers, and read-only checks take r
         ["extension-request.ts", [0, 1]],
         ["extensions/subagents.ts", [0, 2]], // Reads the source and child wheels before admitting a model override.
         ["resend.ts", [1, 0]], // A Pi runtime task checks the fork's recorded upload grants in its transaction.
+        // A schedule's delivery task reads whether the worktree was released after completion, and drops a pending
+        // release handoff: no field of the access record (`accessOf`).
+        ["schedules.ts", [1, 0]],
     ]);
 
     for (const file of readdirSync(source, { recursive: true, withFileTypes: true })) {

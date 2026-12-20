@@ -87,9 +87,12 @@ export function setChatReadAt(id, at) {
     });
 }
 
-/** Everything in the chat counts as read: called while the chat is open. */
 export function markChatRead() {
     const { chat, chatRead, conversationId } = store.state;
+
+    if (document.visibilityState === "hidden") {
+        return;
+    }
 
     for (const [id, conversation] of chatNotices) {
         if (conversation === conversationId) {
@@ -107,6 +110,12 @@ export function markChatRead() {
     setChatReadAt(conversationId, last);
 }
 
+let liveChat = { conversationId: null, ids: new Set() };
+
+export function isLiveChat(conversationId, messageId) {
+    return liveChat.conversationId === conversationId && liveChat.ids.has(messageId);
+}
+
 export function applyChat(data) {
     const state = store.state;
 
@@ -117,10 +126,32 @@ export function applyChat(data) {
     const known = new Set(data.full ? [] : state.chat.map((message) => message.id));
     const added = data.messages.filter((message) => !known.has(message.id));
 
-    store.set({ chat: (data.full ? data.messages : [...state.chat, ...added]).slice(-CHAT_LIMIT) });
+    if (data.full || liveChat.conversationId !== data.conversationId) {
+        liveChat = { conversationId: data.conversationId, ids: new Set() };
+    }
 
-    // The People panel stays open for long: on its Pinned or Notes tab, new messages still count and show a notice.
-    if (chatLogs > 0) {
+    if (!data.full && chatLogs > 0 && document.visibilityState !== "hidden") {
+        if (liveChat.ids.size > CHAT_LIMIT) {
+            liveChat.ids.clear();
+        }
+
+        for (const message of added) {
+            liveChat.ids.add(message.id);
+        }
+    }
+
+    // A repeated activity line comes again with its new time: it replaces the copy here, in its place.
+    const changed = new Map(
+        data.messages.filter((message) => known.has(message.id)).map((m) => [m.id, m]),
+    );
+    const kept =
+        changed.size === 0
+            ? state.chat
+            : state.chat.map((message) => changed.get(message.id) ?? message);
+
+    store.set({ chat: (data.full ? data.messages : [...kept, ...added]).slice(-CHAT_LIMIT) });
+
+    if (chatLogs > 0 && document.visibilityState !== "hidden") {
         markChatRead();
 
         return;
@@ -176,12 +207,24 @@ export function typing(where) {
 
 let chatLogs = 0;
 
-/** A chat log is on screen, as the People sheet's or panel's Chat tab: call when it shows, and what it returns when it goes. */
+document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+        liveChat.ids.clear();
+    } else if (chatLogs > 0 && document.visibilityState === "visible") {
+        markChatRead();
+    }
+});
+
+// Call from a layout effect: a passive cleanup runs a frame late, and a message in between would count as read.
 export function chatLogShown() {
     chatLogs++;
 
     return () => {
         chatLogs--;
+
+        if (chatLogs === 0) {
+            liveChat.ids.clear();
+        }
     };
 }
 

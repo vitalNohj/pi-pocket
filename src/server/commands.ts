@@ -37,6 +37,7 @@ import { HeldDoc, PlanDoc, type Schedule, SubagentsDoc } from "./docs.ts";
 import { NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError, optionalText } from "./errors.ts";
 import { type Attachment, checkedUploads, uploadInput } from "./upload-references.ts";
+import type { WorktreePreviewView } from "./worktree-storage.ts";
 import type { Worktree } from "./worktrees.ts";
 import { forModel, issuedModelImage } from "./model-images.ts";
 import { homePath } from "./paths.ts";
@@ -49,12 +50,7 @@ import { Automations } from "./commands/automations.ts";
 import { checkModel, Forks } from "./commands/fork.ts";
 import { attachmentLine, MessagePrep } from "./commands/message-prep.ts";
 import { RunQueue, type StopCause } from "./commands/queue.ts";
-import {
-    type Place,
-    requireOtherComputersOffered,
-    SessionCommands,
-    type WorktreeTarget,
-} from "./commands/sessions.ts";
+import { type Place, requireOtherComputersOffered, SessionCommands } from "./commands/sessions.ts";
 import { switched } from "./agent-computers.ts";
 import {
     type Dismissal,
@@ -259,17 +255,29 @@ export class Commands {
     }
 
     /**
-     * Run `create` with the folder a new session works in: `cwd`, or with `isolated` the matching folder in a new git
-     * worktree of its own, discarded when `create` fails (`SessionCommands.inPlace`).
+     * Run `create` with the folder a new session works in: `cwd` itself, or, when `isolated`, the matching folder in a
+     * new git worktree of its own, discarded when `create` fails (`SessionCommands.inPlace`).
      */
     inPlace<T>(
         cwd: string,
         isolated: boolean,
         label: string,
         create: (place: Place) => Promise<T>,
-        remote?: { runner: string; scope: SessionScope },
+        options?: { isOwner?: boolean; remote?: { runner: string; scope: SessionScope } },
     ): Promise<T> {
-        return this.#sessions.inPlace(cwd, isolated, label, create, remote);
+        return this.#sessions.inPlace(cwd, isolated, label, create, options);
+    }
+
+    previewWorktree(user: User, cwd?: string, signal?: AbortSignal): Promise<WorktreePreviewView> {
+        return this.#sessions.previewWorktree(user, cwd, signal);
+    }
+
+    previewConversationWorktree(
+        id: ConversationId,
+        user: User,
+        signal?: AbortSignal,
+    ): Promise<WorktreePreviewView> {
+        return this.#sessions.previewConversationWorktree(id, user, signal);
     }
 
     /** Continue one of Pi's sessions from the terminal here (`pi-sessions.ts`). */
@@ -281,19 +289,34 @@ export class Commands {
         return this.#sessions.continuePiSession(user, path, options);
     }
 
+    isWorktreeInFlight(
+        worktree: Worktree,
+        options?: { ignoreSelfRemoving?: string },
+    ): "removing" | "moving" | "placing" | undefined {
+        return this.#sessions.isWorktreeInFlight(worktree, options);
+    }
+
     /** Remove a session's worktree folder; its branch stays. One with uncommitted changes stays too, unless `force`. */
     removeWorktree(
         id: ConversationId,
         user: User,
         force: unknown,
-        expected?: WorktreeTarget,
+        options?: Parameters<SessionCommands["removeWorktree"]>[3],
     ): Promise<void> {
-        return this.#sessions.removeWorktree(id, user, force, expected);
+        return this.#sessions.removeWorktree(id, user, force, options);
     }
 
     /** Wait for a saved replacement only if Remove worktree is taking the run's folder. */
     worktreeFolderFor(id: ConversationId, cwd: string, signal?: AbortSignal): Promise<string> {
         return this.#sessions.worktreeFolderFor(id, cwd, signal);
+    }
+
+    releaseCompletedWorktree(
+        id: ConversationId,
+        worktree: Worktree,
+        options: Parameters<SessionCommands["releaseCompletedWorktree"]>[2],
+    ): Promise<void> {
+        return this.#sessions.releaseCompletedWorktree(id, worktree, options);
     }
 
     /** Run `remove` as the one removal of `worktree` (`SessionCommands.whileRemoving`). */
@@ -1111,6 +1134,7 @@ export class Commands {
         await app.requireDriver(id, current, task);
         // Who they are now, after that wait, while they may still steer here (`app.ts` `steeringUser`).
         user = this.#queue.requireRequester(id, current.id);
+        app.requireWorktreeNotReleased(id);
 
         // PiP turned off takes nothing, from its person either: it would run without its rules, and be compacted without
         // its own summary (`pip-compact.ts`). What else goes to it (reports, schedules, watches) waits meanwhile.
@@ -1303,6 +1327,7 @@ export class Commands {
 
         if ("task" in admitted) {
             if (admitted.started) {
+                app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
                 await app.collab.activity(id, user, "interrupted the run");
             }
 
@@ -1322,6 +1347,10 @@ export class Commands {
 
             if ("known" in admitted && admitted.known === true) {
                 known = true;
+            }
+
+            if (!known) {
+                app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
             }
         }
 
@@ -1390,15 +1419,23 @@ export class Commands {
             );
         };
 
-        // In the commit that admits it, a Stop under way sends the message after it (`RunQueue.gate`).
+        let notedAdmitted = false;
+
+        // In the commit that admits it, a Stop under way sends the message after it (`RunQueue.gate`), and the wheel is
+        // checked again: it may have moved while the message was made ready.
         const gated = async (tx: Tx) => {
+            notedAdmitted = false;
             await this.#queue.gate(tx, conversation.id);
+            await app.requireTurn(conversation.id, user, tx);
+            await app.requireWorktreeNotReleasedInTx(tx, conversation.id);
             await checkPolicy?.(tx);
+            notedAdmitted = true;
         };
 
         check();
 
         return afterStops(async () => {
+            notedAdmitted = false;
             const noted =
                 !known && app.pip.ownerOf(conversation.id) === undefined
                     ? await app.turnNotes.submit(
@@ -1417,7 +1454,7 @@ export class Commands {
                     : undefined;
 
             if (noted !== undefined) {
-                return { submissionId: noted };
+                return { submissionId: noted, known: !notedAdmitted };
             }
 
             return app.harness.commit(async (tx) => {
@@ -1432,6 +1469,8 @@ export class Commands {
 
                 if (!existed) {
                     await this.#queue.gate(tx, conversation.id);
+                    await app.requireTurn(conversation.id, user, tx);
+                    await app.requireWorktreeNotReleasedInTx(tx, conversation.id);
                 }
 
                 const id = await conversation.admit(tx, draft);
@@ -1872,6 +1911,7 @@ export class Commands {
         // Anyone else sees files in its folder only: moving it would move what they see.
         if (request.cwd !== undefined) {
             this.#requireFolderChange(id, user, true);
+            app.requireWorktreeNotReleased(id);
             app.requireWorkspaceOwner(user, request.cwd);
         }
 
@@ -1974,33 +2014,46 @@ export class Commands {
         let handed: [string, Map<string, string>][] = [];
 
         // One save: where Pi works and the session's record of it change together. Access is judged by the record, so
-        // nothing that cuts a move short leaves a session judged by a folder it no longer works in.
-        await app.commit(async (tx) => {
-            if (request.pipPanel === true) {
-                // Check and save together: a turn may have started while the picker was open.
-                const live = await tx.doc(LiveDoc, id);
+        // nothing that cuts a move short leaves a session judged by a folder it no longer works in. The save's context
+        // checks the wheel again (`app.ts` `admission`): it may have moved meanwhile.
+        const save = () =>
+            app.commit(async (tx) => {
+                if (request.pipPanel === true) {
+                    // Check and save together: a turn may have started while the picker was open.
+                    const live = await tx.doc(LiveDoc, id);
 
-                if (live.run !== undefined || (live.compactions?.length ?? 0) > 0) {
-                    throw new HttpError(409, "PiP is working. Change its model when it is idle.");
+                    if (live.run !== undefined || (live.compactions?.length ?? 0) > 0) {
+                        throw new HttpError(
+                            409,
+                            "PiP is working. Change its model when it is idle.",
+                        );
+                    }
+
+                    Object.assign(await tx.doc(AgentDoc, id), change);
+                } else {
+                    await configureAgent(tx, id, change);
                 }
 
-                Object.assign(await tx.doc(AgentDoc, id), change);
-            } else {
-                await configureAgent(tx, id, change);
-            }
+                if (cwd !== undefined) {
+                    const sessions = await app.sessionsIn(tx);
+                    const meta = sessions.items[String(id)];
 
-            if (cwd !== undefined) {
-                const sessions = await app.sessionsIn(tx);
-                const meta = sessions.items[String(id)];
-
-                if (meta !== undefined) {
-                    meta.cwd = cwd;
-                    // Moved out of a folder someone accesses all sessions in, it leaves them: the tasks they set up
-                    // on it go to who is in charge of its computer, in this same save (`access-changes.ts` `handMoved`).
-                    handed = await app.accessChanges.handMoved(tx, sessions, String(id));
+                    if (meta !== undefined) {
+                        meta.cwd = cwd;
+                        // Moved out of a folder someone accesses all sessions in, it leaves them: the tasks they set
+                        // up on it go to who is in charge of its computer, in this same save (`access-changes.ts`
+                        // `handMoved`).
+                        handed = await app.accessChanges.handMoved(tx, sessions, String(id));
+                    }
                 }
-            }
-        }, saving);
+            }, saving);
+
+        // A move into a worktree that is being removed would leave the session in a folder that is gone.
+        if (cwd !== undefined && cwd !== currentCwd) {
+            await this.#sessions.whileMoving(cwd, save, runner);
+        } else {
+            await save();
+        }
 
         for (const [person, lost] of handed) {
             app.worksFor(person, lost);
