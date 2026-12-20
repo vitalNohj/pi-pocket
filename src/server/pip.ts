@@ -187,7 +187,9 @@ function answerPart(
     }
 
     // Never end inside a hidden value: then neither page would take it out, and part of it would show. A value is at
-    // most `MAX_HIDDEN` long, so text that far on each side of the end tells.
+    // most `MAX_HIDDEN` long, so text that far on each side of the end tells. The end goes back to before the value;
+    // when the page has nothing before it, forward past it: the whole value goes, as its label. The text's end always
+    // fits.
     if (redact !== undefined && end < text.length) {
         const fits = (at: number) => {
             const start = Math.max(from, at - MAX_HIDDEN);
@@ -205,9 +207,15 @@ function answerPart(
             at -= 1;
         }
 
-        if (fits(at)) {
-            end = at;
+        if (!fits(at)) {
+            at = end + 1;
+
+            while (at < text.length && !fits(at)) {
+                at += 1;
+            }
         }
+
+        end = at;
     }
 
     const left = text.length - end;

@@ -502,12 +502,57 @@ test("the bound holds after hidden values are taken out, and keeps the newest li
             }
 
             assert.match(pages, /LONG-END/);
+
             assert.ok(count > 1, `more than one page: ${count}`);
         } finally {
             removeLong();
         }
     } finally {
         remove();
+    }
+});
+
+test("an answer page that shrinks below a hidden value's length takes the whole value, never a part", async () => {
+    const id = await newSession(app, folder);
+    // Longer than the page the bound shrinks to, and hidden after the answer was stored, as a module hides one later.
+    const long = "BIGSECRET-".repeat(330);
+
+    await say(app, id, `${long}${"w9x# ".repeat(1_500)}SHRINK-END`);
+    const removes = [
+        app.hidden.add({ value: long, label: "big" }),
+        app.hidden.add({
+            value: "w9x#",
+            label: "a very long label for a short hidden value sixty chars long.",
+        }),
+    ];
+
+    try {
+        let at = 6; // After "echo: ".
+        let all = "";
+
+        while (at > 0) {
+            const shown = await app.pip.readSession(id, {
+                answerFrom: at,
+                pages: true,
+                maxChars: 3_000,
+                redact: (text) => app.hidden.replace(text, id),
+            });
+
+            assert.ok(shown.length <= 3_000, `fits: ${shown.length}`);
+            // The session's title came from this message before the value was hidden: only the page counts here.
+            const page = shown.slice(shown.indexOf("<session-output>"));
+
+            assert.ok(!page.includes("BIGSECRET") && !page.includes("w9x#"), `no part at ${at}`);
+            all += shown;
+            at = Number(/answerFrom (\d+)\]/.exec(shown)?.[1] ?? 0);
+        }
+
+        assert.match(all, /Pi: \[big\]/, "the first page takes the whole value");
+        assert.match(all, /SHRINK-END/);
+    } finally {
+        for (const remove of removes) {
+            remove();
+        }
     }
 });
 
