@@ -464,7 +464,10 @@ export interface PocketHost {
      */
     readonly linkedSessions: LinkedSessionsApi;
     /** Messages to Pi for later: the schedule tool sets up Pi's own. */
-    readonly schedules: Pick<Schedules, "add" | "cancel" | "limits" | "list" | "task">;
+    readonly schedules: Pick<
+        Schedules,
+        "add" | "cancel" | "limits" | "list" | "task" | "shapeMessage"
+    >;
     /** Commands Pi runs in the background: the background tool starts, reads, and stops them. */
     readonly background: Pick<
         BackgroundTasks,

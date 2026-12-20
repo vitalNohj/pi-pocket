@@ -133,6 +133,9 @@ function ModuleSettings({ module }) {
     };
 
     const set = (name, next) => setDraft({ ...draft, [name]: next });
+    // A text whose default runs long (written instructions, say) gets a box of many lines, not one line.
+    const long = (field) =>
+        field.type === "text" && !field.secret && (field.default ?? "").length > 120;
 
     const save = async () => {
         setError(null);
@@ -213,7 +216,16 @@ function ModuleSettings({ module }) {
                                         html`<option value=${choice.value}>${choice.label}</option>`,
                                 )}
                             </select>`
-                          : html`<input
+                          : long(field)
+                            ? html`<textarea
+                                  id=${id}
+                                  class="ext-setting-input ext-setting-long"
+                                  rows="8"
+                                  placeholder=${hint}
+                                  value=${value(field)}
+                                  onInput=${(event) => set(field.name, event.currentTarget.value)}
+                              ></textarea>`
+                            : html`<input
                                 id=${id}
                                 class="ext-setting-input"
                                 type=${secret ? "password" : "text"}

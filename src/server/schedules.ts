@@ -6,22 +6,32 @@
  * spend limit is reached; otherwise it is cancelled, with a line in the chat saying why. One in PiP's conversation
  * waits while PiP is turned off, and goes out once it is back. The schedules extension
  * (`extensions/schedules.ts`) installs the task and gives Pi a tool to schedule its own follow-ups; while it is off,
- * nothing goes out.
+ * nothing goes out. A module can shape what an agentic schedule sends (`shapeMessage`): its result is kept in the
+ * task's state for that sending, so a restart sends the same text, once.
  */
 import { randomUUID } from "node:crypto";
-import type { Context } from "@earendil-works/chord";
+import type { Context, JsonValue } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type {
+    AssistantMessage,
+    Context as ModelContext,
+    ModelThinkingLevel,
+} from "@earendil-works/pi-ai";
 import {
     type ConversationId,
     defineTask,
+    type ModelRef,
+    ProviderDoc,
     type Task,
     type TaskRuntime,
 } from "@earendil-works/pi-durable";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { PocketApp } from "./app.ts";
 import { addActivity } from "./collab.ts";
 import { ChatDoc, type Schedule, ScheduleDoc } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
 import { FROM_PREFIX } from "./entry-format.ts";
+import { noWait } from "./limit-gate.ts";
 import { snippet } from "./projection.ts";
 import { ownRequest, requestFor } from "./requests.ts";
 import { nextRepeat, parseWhen } from "./when.ts";
@@ -52,8 +62,67 @@ export const DEFAULT_SCHEDULE_LIMITS: Readonly<ScheduleLimits> = {
     aheadDays: 366,
 };
 
+/** The longest message a shaper may send, in characters: more is cut. */
+export const SHAPED_CHARS = 12_000;
+
+/** What a shaper's session reading takes: as PiP's `session_read`, and `before` to page back through older entries. */
+export type SessionReadOptions = { entries?: number; answerFrom?: number; before?: number };
+
+/**
+ * One sending of an agentic schedule, as a shaper (`shapeMessage`) gets it: all of it bound to the schedule's own
+ * session, and to whoever pays there.
+ */
+export interface ScheduleShapeRun {
+    readonly conversationId: ConversationId;
+    readonly schedule: Readonly<Schedule>;
+    /** Which sending this is: 1 for the first. */
+    readonly run: number;
+    /** What this schedule sent last time, when a shaper wrote it; undefined on its first sending. */
+    readonly lastSent?: string;
+    /** Aborted when the schedule is cancelled or the server closes. */
+    readonly signal: AbortSignal;
+    /** The session's folder, and where its files and commands are (`env`): its own machine's. */
+    readonly cwd: string;
+    readonly env: ExecutionEnv;
+    /** The session's model and thinking level now. */
+    readonly model?: ModelRef;
+    readonly thinkingLevel?: ModelThinkingLevel;
+    /** What `save` kept for this sending, also across a restart; undefined before. */
+    checkpoint(): JsonValue | undefined;
+    /** Keep `value` for this sending, durably; the next sending starts without it. */
+    save(value: JsonValue): Promise<void>;
+    /** The session's transcript, newest last, as PiP's `session_read` gives it; hidden values taken out. */
+    readSession(options?: SessionReadOptions): Promise<string>;
+    /** One model request, without a wait for a limit; its cost counts against the session and its payer. */
+    complete(
+        model: ModelRef,
+        request: ModelContext,
+        options?: { reasoning?: ModelThinkingLevel; maxTokens?: number; signal?: AbortSignal },
+    ): Promise<AssistantMessage>;
+    /** Why no more model work may start now (a spend limit), or undefined. */
+    heldBack(): string | undefined;
+    /** `text` with the values hidden in the session taken out. */
+    redact(text: string): string;
+}
+
+/**
+ * What a shaper gives: the message to send (`text`, cut at `SHAPED_CHARS`), or why it could not write one (`failure`, one
+ * line): then the schedule's whole instruction goes out after that line. `note` says to people how it was written.
+ */
+export type ScheduleShape = ({ text: string } | { failure: string }) & { note?: string };
+
+/** The longest failure line a shaper gives, in characters: more is cut, and never the instruction after it. */
+const FAILURE_CHARS = 500;
+
+/**
+ * Shapes what an agentic schedule sends, just before it goes out. Undefined sends the schedule's own message. The
+ * schedule goes out either way: a shaper that throws sends its own message too.
+ */
+export type ScheduleShaper = (run: ScheduleShapeRun) => Promise<ScheduleShape | undefined>;
+
 type ScheduleInput = { scheduleId: string };
-type ScheduleState = { phase: "wait" } | { phase: "send" };
+/** `send` keeps a shaper's checkpoint for the sending `run` (the schedule's `runs` then). */
+type ScheduleState = { phase: "wait" } | { phase: "send"; run?: number; shaped?: JsonValue };
 type Runtime = TaskRuntime<ScheduleInput, ScheduleState, null, object>;
 
 /** The schedule as stored now; undefined once it was cancelled. */
@@ -81,6 +150,8 @@ export type ScheduleRequest = {
     requestedBy?: string;
     /** The same key sets up the same schedule once: a tool call replayed after a restart finds the one it made. */
     key?: string;
+    /** The text is an instruction to a shaper, which writes each message (`shapeMessage`). */
+    agentic?: boolean;
 };
 
 export class Schedules {
@@ -91,6 +162,8 @@ export class Schedules {
     readonly limits: ScheduleLimits = { ...DEFAULT_SCHEDULE_LIMITS };
     /** The durable task behind each schedule; the schedules extension installs it. */
     readonly task: Task<ScheduleInput, ScheduleState, null, object>;
+    /** The shapers registered, newest last: the newest shapes. */
+    readonly #shapers: ScheduleShaper[] = [];
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -109,7 +182,7 @@ export class Schedules {
                     return runtime.sleepUntil(schedule.next, { phase: "send" }, context);
                 },
                 send: (task, runtime, context) =>
-                    this.#send(task.input.scheduleId, runtime, context),
+                    this.#send(task.input.scheduleId, task.state.checkpoint, runtime, context),
             },
             abort: (task, runtime, context) =>
                 runtime.commit(async (tx) => {
@@ -122,8 +195,29 @@ export class Schedules {
         });
     }
 
+    /**
+     * Shape the message of agentic schedules: `shaper` writes each one as it goes out. Returns how to stop. With none,
+     * an agentic schedule sends its own text, as any other does.
+     */
+    shapeMessage(shaper: ScheduleShaper): () => void {
+        this.#shapers.push(shaper);
+
+        return () => {
+            const at = this.#shapers.lastIndexOf(shaper);
+
+            if (at >= 0) {
+                this.#shapers.splice(at, 1);
+            }
+        };
+    }
+
     /** Send a schedule's message, unless it may not go out anymore; then wait for the next time, or finish. */
-    async #send(id: string, runtime: Runtime, context: Context): Promise<void> {
+    async #send(
+        id: string,
+        state: ScheduleState,
+        runtime: Runtime,
+        context: Context,
+    ): Promise<void> {
         const conversationId = runtime.conversationId;
         const schedule = await stored(runtime, id, context);
         const conversation = await runtime.conversation(conversationId, context);
@@ -157,11 +251,30 @@ export class Schedules {
                 : schedule.requestedBy !== undefined
                   ? requestFor(schedule.requestedBy, `schedule-${sending}`)
                   : `schedule:${sending}`;
-        const stopped = this.#stopped(conversationId, schedule);
+        let stopped = this.#stopped(conversationId, schedule);
+        const shaping = stopped === undefined && schedule.agentic === true;
+        const shaped = shaping ? await this.#shape(schedule, state, runtime, context) : undefined;
+
+        // A shaper can take minutes, whatever it gives in the end: whether the schedule may go out is asked again, as
+        // it is now, just before it does.
+        if (shaping) {
+            const now = await stored(runtime, id, context);
+
+            if (now === undefined) {
+                return runtime.commit(() => finished, context);
+            }
+
+            stopped = this.#stopped(conversationId, now);
+        }
 
         if (stopped === undefined) {
             await conversation.submit(
-                { type: "input", content: schedule.content, whenBusy: "followUp", requestId },
+                {
+                    type: "input",
+                    content: shaped?.content ?? schedule.content,
+                    whenBusy: "followUp",
+                    requestId,
+                },
                 context,
             );
         }
@@ -191,6 +304,17 @@ export class Schedules {
                 return finished;
             }
 
+            if (shaped !== undefined) {
+                addActivity(
+                    await tx.doc(ChatDoc, conversationId),
+                    { id: "pi", name: "Pi" },
+                    `sent the agentic schedule “${snippet(item.text, 60)}”: ${shaped.note}`,
+                    runtime.now(),
+                );
+                item.lastSent = shaped.text;
+                item.lastNote = shaped.note;
+            }
+
             if (item.every === undefined) {
                 delete doc.items[id];
 
@@ -202,6 +326,136 @@ export class Schedules {
 
             return { status: "running", checkpoint: { phase: "wait" } };
         }, context);
+    }
+
+    /**
+     * What an agentic schedule sends this time, from the newest shaper: kept in the task's state, so the same sending
+     * after a restart finds what the shaper saved. Undefined, to send the schedule's own message, with no shaper or one
+     * that gives nothing or fails.
+     */
+    async #shape(
+        schedule: Schedule,
+        state: ScheduleState,
+        runtime: Runtime,
+        context: Context,
+    ): Promise<{ content: string; text: string; note: string } | undefined> {
+        const shaper = this.#shapers.at(-1);
+
+        if (shaper === undefined) {
+            return undefined;
+        }
+
+        const app = this.#app;
+        const id = runtime.conversationId;
+        const payer = schedule.by ?? schedule.requestedBy ?? app.spend.payer(id);
+        const agent = await app.agentState(id);
+        const providerSession = (await runtime.snapshot(ProviderDoc, id, context))?.sessionId;
+        let kept = state.phase === "send" && state.run === schedule.runs ? state.shaped : undefined;
+        const run: ScheduleShapeRun = {
+            conversationId: id,
+            schedule,
+            run: schedule.runs + 1,
+            ...(schedule.lastSent === undefined ? {} : { lastSent: schedule.lastSent }),
+            signal: runtime.signal,
+            cwd: app.cwdOf(id),
+            env: app.envFor(id),
+            ...(agent?.model === undefined ? {} : { model: agent.model }),
+            ...(agent?.thinkingLevel === undefined ? {} : { thinkingLevel: agent.thinkingLevel }),
+            checkpoint: () => kept,
+            save: async (value) => {
+                await runtime.commit(
+                    () => ({
+                        status: "running",
+                        checkpoint: { phase: "send", run: schedule.runs, shaped: value },
+                    }),
+                    context,
+                );
+                kept = value;
+            },
+            readSession: async (options) => {
+                // As its person: they must still steer here, as `#stopped` found before the shaper ran.
+                const steerer = schedule.by ?? schedule.requestedBy;
+                const who = steerer === undefined ? undefined : app.config.userById(steerer);
+
+                if (
+                    steerer !== undefined &&
+                    (who === undefined || who.role === "viewer" || !app.canSee(who, id))
+                ) {
+                    throw new Error("The person of this schedule can no longer steer the session.");
+                }
+
+                return app.hidden.replace(
+                    await app.pip.readSession(id, { ...options, pages: true }),
+                    id,
+                );
+            },
+            complete: async (ref, request, options) => {
+                const model = app.models.getModel(ref.provider, ref.modelId);
+
+                if (model === undefined) {
+                    throw new Error(`${ref.provider}/${ref.modelId} is not a known model.`);
+                }
+
+                const reply = await app.models.completeSimple(
+                    model,
+                    request,
+                    noWait({
+                        signal: options?.signal ?? runtime.signal,
+                        ...(options?.reasoning === undefined || options.reasoning === "off"
+                            ? {}
+                            : { reasoning: options.reasoning }),
+                        ...(options?.maxTokens === undefined
+                            ? {}
+                            : { maxTokens: options.maxTokens }),
+                        ...(providerSession === undefined ? {} : { sessionId: providerSession }),
+                    }),
+                );
+
+                await app.spend.recordModelUsage(id, payer, reply);
+
+                return reply;
+            },
+            heldBack: () => app.spend.heldBack(id, payer),
+            redact: (text) => app.hidden.replace(text, id),
+        };
+        let shape: ScheduleShape | undefined;
+
+        try {
+            shape = await shaper(run);
+        } catch (error) {
+            // Cancelled meanwhile: the task ends with it, and sends nothing.
+            if (runtime.signal.aborted) {
+                throw error;
+            }
+
+            app.log(`schedule ${schedule.id}: its shaper failed: ${describe(error)}`);
+
+            return undefined;
+        }
+
+        const failure =
+            shape !== undefined && "failure" in shape
+                ? snippet(shape.failure, FAILURE_CHARS)
+                : undefined;
+        // A failure sends the whole instruction, as the schedule has it: only the line before it is cut.
+        const text =
+            failure !== undefined
+                ? `(${failure} The schedule's instruction follows as it is.)\n${schedule.text}`
+                : shape !== undefined && "text" in shape
+                  ? shape.text.trim().slice(0, SHAPED_CHARS)
+                  : "";
+
+        if (text === "") {
+            return undefined;
+        }
+
+        const by = schedule.by === undefined ? undefined : app.config.userById(schedule.by);
+        const content =
+            by === undefined
+                ? `${SCHEDULED_PREFIX}${text}`
+                : app.commands.messageText(by, `${SCHEDULED_PREFIX}${text}`);
+
+        return { content, text, note: snippet(shape?.note ?? "a module wrote the message", 300) };
     }
 
     /** Whether a conversation is a PiP whose person cannot have it now (its extension is off). */
@@ -276,6 +530,11 @@ export class Schedules {
         // A subagent's would show in no session's list.
         if (app.sessionMeta(conversationId) === undefined) {
             throw new HttpError(400, "Only sessions can have scheduled messages.");
+        }
+
+        // Its writer reads the session it is in: PiP's own conversation is not one to read.
+        if (request.agentic === true && app.sessionMeta(conversationId)?.pip !== undefined) {
+            throw new HttpError(400, "Only sessions can have agentic schedules.");
         }
 
         const limits = this.limits;
@@ -361,6 +620,7 @@ export class Schedules {
                 runs: 0,
                 taskId,
                 ...(request.key === undefined ? {} : { key: request.key }),
+                ...(request.agentic === true ? { agentic: true } : {}),
             };
 
             doc.items[id] = schedule;

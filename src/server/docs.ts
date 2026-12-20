@@ -491,6 +491,14 @@ export type Schedule = {
     taskId: TaskId;
     /** Set by the same call already, when a tool call is replayed: its `taskId:callId`. */
     key?: string;
+    /**
+     * A model writes each message from the session's state then, and `text` is what it must aim for. A server without
+     * the Agentic schedules module sends `text` as it is.
+     */
+    agentic?: true;
+    /** For an agentic one: what it sent last time, and how that was written. */
+    lastSent?: string;
+    lastNote?: string;
 };
 
 /** Messages that go to Pi later, or on repeat. A fork starts without them: they belong to who set them up. */
