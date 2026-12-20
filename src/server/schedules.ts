@@ -252,13 +252,12 @@ export class Schedules {
                   ? requestFor(schedule.requestedBy, `schedule-${sending}`)
                   : `schedule:${sending}`;
         let stopped = this.#stopped(conversationId, schedule);
-        const shaped =
-            stopped === undefined && schedule.agentic === true
-                ? await this.#shape(schedule, state, runtime, context)
-                : undefined;
+        const shaping = stopped === undefined && schedule.agentic === true;
+        const shaped = shaping ? await this.#shape(schedule, state, runtime, context) : undefined;
 
-        // The writer can take minutes: whether it may go out is asked again, as it is now, just before it does.
-        if (shaped !== undefined) {
+        // A shaper can take minutes, whatever it gives in the end: whether the schedule may go out is asked again, as
+        // it is now, just before it does.
+        if (shaping) {
             const now = await stored(runtime, id, context);
 
             if (now === undefined) {

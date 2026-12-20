@@ -372,6 +372,9 @@ test("the writer's git takes only commands that read, and none of the options th
         ["diff", "--stat", "/etc/hostname", "/etc/os-release"],
         ["diff", "--", "../outside/a", "b"],
         ["show", "HEAD:../x"],
+        // A signature check runs the program the configuration names.
+        ["log", "--format=%G?"],
+        ["log", "--pretty=format:%GS"],
     ]) {
         assert.notEqual(gitRefusal(args), undefined, args.join(" "));
     }
@@ -467,6 +470,38 @@ test("the writer's git reads only a repository that is the session's folder itse
     assert.ok(inside !== undefined);
     assert.doesNotMatch(inside, /OUTER-HISTORY/);
     assert.match(inside, /not the top of a git repository/);
+
+    // A linked worktree of that repository: its .git is a file that points to data outside the folder.
+    const linked = join(work, "linked-worktree");
+
+    execFileSync("git", ["-C", outer, "worktree", "add", "-q", linked], { stdio: "ignore" });
+    const [worktree] = await writeOnce(linked, [
+        fauxToolCall("git", { args: ["log", "--oneline"] }),
+    ]);
+
+    assert.doesNotMatch(worktree!, /OUTER-HISTORY/);
+    assert.match(worktree!, /not a folder of its own in it/);
+
+    // Objects borrowed from another repository, and a link out of .git: both refused.
+    const borrows = join(work, "borrows");
+
+    repository(borrows, "BORROWS");
+    writeFileSync(
+        join(borrows, ".git", "objects", "info", "alternates"),
+        `${outer}/.git/objects\n`,
+    );
+    assert.match(
+        (await writeOnce(borrows, [fauxToolCall("git", { args: ["status"] })]))[0]!,
+        /alternates points to data elsewhere/,
+    );
+    const linksOut = join(work, "links-out");
+
+    repository(linksOut, "LINKS-OUT");
+    symlinkSync(join(outer, ".git", "refs", "heads"), join(linksOut, ".git", "refs", "outer"));
+    assert.match(
+        (await writeOnce(linksOut, [fauxToolCall("git", { args: ["status"] })]))[0]!,
+        /\.git\/refs\/outer is a link/,
+    );
 
     // The server's own GIT_DIR names another repository: git still reads the folder's.
     const own = join(work, "own-repo");
@@ -587,5 +622,39 @@ test("a failed writer sends the whole instruction, however long the owner lets i
         assert.match(sent!, /END-OF-INSTRUCTION/, "the instruction is not cut");
     } finally {
         app.setExtensionSettings(owner(app), "schedules", { chars: 4000 });
+    }
+});
+
+test("whether it may go out is asked again after a shaper that gave nothing", async () => {
+    const id = await newSession(app, folder);
+    const gus = app.config.addUser("Gil", "guest").user;
+    let started = false;
+    let finish: (() => void) | undefined;
+
+    await app.commands.schedule(id, gus, {
+        when: "in 10m from Gil",
+        zone: "UTC",
+        agentic: true,
+    });
+    // Back 3 seconds before its time, so this shaper is in place when it goes out.
+    await restartLater(10 - 3 / 60);
+    // The newest shaper shapes: this one waits, then gives nothing, so the schedule's own text would go out.
+    const stop = app.schedules.shapeMessage(async () => {
+        started = true;
+        await new Promise<void>((resolve) => {
+            finish = resolve;
+        });
+
+        return undefined;
+    });
+
+    try {
+        await until(() => started, "the shaper to start");
+        app.config.updateUser(gus.id, { role: "viewer" });
+        finish?.();
+        await until(async () => (await items(id)).length === 0, "the schedule to be cancelled");
+        assert.deepEqual(await scheduled(id), [], "nothing went out");
+    } finally {
+        stop();
     }
 });

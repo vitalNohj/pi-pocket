@@ -14,8 +14,9 @@ import type {
 } from "@earendil-works/pi-ai";
 import { Type } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
-import type { JsonValue } from "@earendil-works/chord";
+import type { Context, JsonValue } from "@earendil-works/chord";
 import { defineExtension, type ModelRef } from "@earendil-works/pi-durable";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
 import type { ScheduleShape, ScheduleShapeRun } from "../schedules.ts";
 
@@ -37,6 +38,8 @@ const FILE_BYTES = 2_000_000;
 const FILE_LINES = 800;
 const LIST_NAMES = 500;
 const GIT_TIMEOUT_SECONDS = 30;
+/** The most entries of `.git` looked at for links out of it: a bigger one is refused. */
+const GIT_DIR_ENTRIES = 200_000;
 
 /**
  * What each git command the writer may run takes, by exact name: `flags` alone, `values` with a value (`--name=value`,
@@ -237,6 +240,9 @@ const GIT_PREFIX = [
     "diff.external=",
     "-c",
     "core.untrackedCache=false",
+    // No signature checks: they run the program the configuration names.
+    "-c",
+    "log.showSignature=false",
 ];
 
 type Settings = {
@@ -303,6 +309,11 @@ export function gitRefusal(args: readonly string[]): string | undefined {
 
     if (args.some((arg) => arg.includes("\0"))) {
         return "An argument holds a NUL character.";
+    }
+
+    // A signature in a format (%G…) runs the program git's configuration names to check it.
+    if (args.some((arg) => arg.includes("%G"))) {
+        return "Signature placeholders (%G…) are not allowed: they run a program.";
     }
 
     const flags = new Set(spec.flags);
@@ -396,6 +407,89 @@ function gitArgs(args: readonly string[], root: string): string[] {
     return [...prefix, ...args];
 }
 
+/**
+ * Why the repository in `root` keeps any of its data outside it, or undefined when all of it is inside. Git follows
+ * pointers out of `.git` even when it is named on the command line: a `.git` file (a linked worktree or a submodule),
+ * a link, `commondir` (a linked worktree's shared data), and `objects/info/alternates` (objects borrowed from another
+ * repository). Each of those is refused, and `.git`, its objects, and its refs must resolve inside the folder.
+ */
+async function repositoryOutside(
+    env: ExecutionEnv,
+    root: string,
+    context: Context,
+): Promise<string | undefined> {
+    const dotGit = join(root, ".git");
+    const info = await env.fileInfo(dotGit, context);
+
+    // Git looks for a repository up from where it runs: one above the folder holds what is outside it.
+    if (!info.ok) {
+        return "the folder is not the top of a git repository";
+    }
+
+    for (const part of [".git", ".git/objects", ".git/refs"]) {
+        const path = join(root, part);
+        const real = await env.canonicalPath(path, context);
+
+        if (!real.ok || real.value !== path) {
+            return `${part} is not a folder of its own in it (a linked worktree, a submodule, or a link)`;
+        }
+
+        const kind = await env.fileInfo(path, context);
+
+        if (!kind.ok || kind.value.kind !== "directory") {
+            return `${part} is not a folder of its own in it (a linked worktree, a submodule, or a link)`;
+        }
+    }
+
+    for (const pointer of [".git/commondir", ".git/objects/info/alternates"]) {
+        if ((await env.fileInfo(join(root, pointer), context)).ok) {
+            return `${pointer} points to data elsewhere`;
+        }
+    }
+
+    // Configuration that takes in another file: it can name a repository or a work tree elsewhere.
+    const config = await env.readTextFile(join(dotGit, "config"), context);
+
+    if (config.ok && /^\s*\[\s*include/im.test(config.value)) {
+        return ".git/config takes in other files ([include] or [includeIf])";
+    }
+
+    // A filter runs its program on files that status and diff compare.
+    if (config.ok && /^\s*\[\s*filter\b/im.test(config.value)) {
+        return ".git/config names filters, programs that git would run";
+    }
+
+    // A link anywhere in .git (a ref, a pack, a folder of objects) would read what it points to.
+    const folders = [dotGit];
+    let seen = 0;
+
+    for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
+        const listed = await env.listDir(folder, context);
+
+        if (!listed.ok) {
+            return `${folder.slice(root.length + 1)} cannot be read`;
+        }
+
+        for (const entry of listed.value) {
+            seen += 1;
+
+            if (seen > GIT_DIR_ENTRIES) {
+                return `.git holds more than ${GIT_DIR_ENTRIES} entries to check`;
+            }
+
+            if (entry.kind === "symlink") {
+                return `${entry.path.slice(root.length + 1)} is a link`;
+            }
+
+            if (entry.kind === "directory") {
+                folders.push(entry.path);
+            }
+        }
+    }
+
+    return undefined;
+}
+
 /** The only environment git gets: where programs are, home for its own settings, and no search above the folder. */
 function gitEnv(root: string): Record<string, string> {
     const kept: Record<string, string> = {};
@@ -411,6 +505,9 @@ function gitEnv(root: string): Record<string, string> {
     return {
         ...kept,
         GIT_CEILING_DIRECTORIES: dirname(root),
+        // No configuration but the repository's own: none of the machine's or the person's.
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_TERMINAL_PROMPT: "0",
         GIT_OPTIONAL_LOCKS: "0",
     };
@@ -583,6 +680,9 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
         return { path: real.value, root: root.value, context };
     };
 
+    /** Whether each writing's repository keeps all of it in the folder: looked at once a writing. */
+    const repositories = new WeakMap<ScheduleShapeRun, Promise<string | undefined>>();
+
     const tools = {
         session_read: (run: ScheduleShapeRun, args: Record<string, unknown>) =>
             run.readSession({
@@ -669,12 +769,18 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
             }
 
             const { root, context } = await inFolder(run, ".", signal);
-            const dotGit = await run.env.fileInfo(join(root, ".git"), context);
+            let checked = repositories.get(run);
 
-            // Git looks for a repository up from where it runs: one above the folder holds what is outside it.
-            if (!dotGit.ok) {
+            if (checked === undefined) {
+                checked = repositoryOutside(run.env, root, context);
+                repositories.set(run, checked);
+            }
+
+            const why = await checked;
+
+            if (why !== undefined) {
                 throw new Error(
-                    "The session's folder is not the top of a git repository: git reads only a repository that is the folder itself.",
+                    `git reads only a repository that is wholly in the session's folder: ${why}.`,
                 );
             }
 
