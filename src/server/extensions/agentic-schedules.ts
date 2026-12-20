@@ -32,10 +32,10 @@ const MAX_TURNS = 30;
 /** The most characters a tool result gives the writer. */
 const RESULT_CHARS = 30_000;
 /**
- * The bound of a `session_read` result: room under `RESULT_CHARS` for hidden values that get longer once they are taken
- * out, so the cut at `RESULT_CHARS` never takes the newest entries or the paging note.
+ * The bound of a `session_read` result, as redacted: under `RESULT_CHARS`, so the cut there never takes the newest entries
+ * or the paging note. The redaction there again finds nothing to make longer.
  */
-const SESSION_CHARS = RESULT_CHARS - 2_000;
+const SESSION_CHARS = RESULT_CHARS - 1_000;
 /** The biggest file `read_file` reads. */
 const FILE_BYTES = 2_000_000;
 /** The most lines `read_file` gives at once, and the most names `list_files` gives. */

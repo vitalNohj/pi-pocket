@@ -402,6 +402,50 @@ test("the writer's session reading pages back through older entries, a bounded p
     );
 });
 
+test("the bound holds after hidden values are taken out, and keeps the newest lines and the note", async () => {
+    const id = await newSession(app, folder);
+    const label = "a very long label for a short hidden value sixty chars long.";
+    const remove = app.hidden.add({ value: "q7z!", label });
+
+    try {
+        for (const word of ["alpha", "bravo", "charlie"]) {
+            await say(app, id, `say ${word}`);
+        }
+
+        // Each 4-character value becomes 62 characters: the text as read is 12 times longer.
+        await say(app, id, `${"q7z! ".repeat(20)}NEWEST-END`);
+        const read = (maxChars: number) =>
+            app.pip.readSession(id, {
+                entries: 40,
+                pages: true,
+                maxChars,
+                redact: (text) => app.hidden.replace(text, id),
+            });
+        const bounded = await read(2_000);
+
+        assert.ok(bounded.length <= 2_000, `the bound holds: ${bounded.length}`);
+        assert.ok(!bounded.includes("q7z!"), "the hidden value is taken out");
+        assert.doesNotMatch(
+            bounded.slice(bounded.indexOf("<session-output>")),
+            /alpha/,
+            "the oldest entries go first",
+        );
+        assert.match(bounded, /echo: [^\n]*NEWEST-END/, "the newest entry stays whole");
+        assert.match(bounded, /older entries: read them with before \d+\]$/, "the note stays");
+
+        // The newest entry alone is longer than the bound: its start goes, never its end or the note.
+        const trimmed = await read(800);
+
+        assert.ok(trimmed.length <= 800, `the bound holds: ${trimmed.length}`);
+        assert.match(trimmed, /earlier characters left out\]/);
+        assert.match(trimmed, /NEWEST-END\n<\/session-output>/, "the newest line's end stays");
+        assert.match(trimmed, /older entries: read them with before \d+\]$/, "the note stays");
+        assert.ok(!trimmed.includes("q7z!"), "a cut leaves no part of a hidden value");
+    } finally {
+        remove();
+    }
+});
+
 test("a hidden value in the instruction or the last message never reaches the writer", async () => {
     behave = "write";
     script = [];

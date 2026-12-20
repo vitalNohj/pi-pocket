@@ -82,7 +82,10 @@ export type SessionReadOptions = {
     entries?: number;
     answerFrom?: number;
     before?: number;
-    /** The longest text: the oldest entries go first, and the paging note reads from the oldest one kept. */
+    /**
+     * The longest text, with hidden values taken out: the oldest entries go first, and the paging note reads from the
+     * oldest one kept; then the start of the newest entry, never its end or the note.
+     */
     maxChars?: number;
 };
 
@@ -852,10 +855,12 @@ export class Schedules {
                     throw new Error("The person of this schedule can no longer steer the session.");
                 }
 
-                return app.hidden.replace(
-                    await app.pip.readSession(id, { ...options, pages: true }),
-                    id,
-                );
+                // Redacted inside, so a bound (`maxChars`) holds for the text as it leaves.
+                return await app.pip.readSession(id, {
+                    ...options,
+                    pages: true,
+                    redact: (text) => app.hidden.replace(text, id),
+                });
             },
             complete: async (ref, request, options) => {
                 const model = app.models.getModel(ref.provider, ref.modelId);
