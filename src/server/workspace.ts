@@ -1081,8 +1081,9 @@ export class Workspace {
         onlyHere: boolean,
         access: FolderAccess,
     ): Promise<RepoChanges | undefined> {
-        // The same path on another computer is another folder.
-        const key = `${this.#app.runnerOf(id) ?? ""}\0${cwd}\0${onlyHere}`;
+        // The same path on another computer is another folder, and there a look is shared only by the sessions with the
+        // same permission (`access.id`): each permission reads with its own grant, which another must not borrow.
+        const key = `${access.id}\0${cwd}\0${onlyHere}`;
         const underWay = this.#repoChangesUnderWay.get(key);
 
         if (underWay !== undefined) {
