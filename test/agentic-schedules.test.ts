@@ -441,6 +441,71 @@ test("the bound holds after hidden values are taken out, and keeps the newest li
         assert.match(trimmed, /NEWEST-END\n<\/session-output>/, "the newest line's end stays");
         assert.match(trimmed, /older entries: read them with before \d+\]$/, "the note stays");
         assert.ok(!trimmed.includes("q7z!"), "a cut leaves no part of a hidden value");
+
+        // Over by fewer characters than the line that says what was cut: the bound still holds.
+        const whole = await read(100_000);
+
+        for (const over of [1, 5, 20]) {
+            const near = await read(whole.length - over);
+
+            assert.ok(near.length <= whole.length - over, `over by ${over}: ${near.length}`);
+            assert.match(near, /older entries: read them with before \d+\]$/);
+        }
+
+        // A page of Pi's last answer: shorter until it fits as redacted, and its note reads on from where it ends.
+        await say(app, id, `${"q7z! ".repeat(700)}ANSWER-END`);
+        const answerPage = (answerFrom: number) =>
+            app.pip.readSession(id, {
+                answerFrom,
+                pages: true,
+                maxChars: 3_000,
+                redact: (text) => app.hidden.replace(text, id),
+            });
+        const first = await answerPage(1);
+
+        assert.ok(first.length <= 3_000, `the answer page fits: ${first.length}`);
+        assert.ok(!first.includes("q7z!"));
+        const next = Number(/answerFrom (\d+)\]/.exec(first)?.[1]);
+
+        assert.ok(next > 1, "the note says where to read on");
+        let at = next;
+        let last = first;
+
+        while (at > 0) {
+            last = await answerPage(at);
+            assert.ok(last.length <= 3_000, `a later answer page fits: ${last.length}`);
+            at = Number(/answerFrom (\d+)\]/.exec(last)?.[1] ?? 0);
+        }
+
+        assert.match(last, /ANSWER-END/, "the pages reach the answer's end");
+
+        // A long hidden value across a page's end: the page ends before it, so no part of it shows.
+        const long = "LONGSECRET-".repeat(30);
+
+        // Hidden after the answer came, as a value a module hides later: the stored answer still has it.
+        await say(app, id, `${`${long} `.repeat(60)}LONG-END`);
+        const removeLong = app.hidden.add({ value: long, label: "long" });
+
+        try {
+            let from = 1;
+            let pages = "";
+            let count = 0;
+
+            while (from > 0) {
+                count += 1;
+                const shown = await answerPage(from);
+
+                assert.ok(shown.length <= 3_000);
+                assert.ok(!shown.includes("LONGSECRET"), `no part of the value at ${from}`);
+                pages += shown;
+                from = Number(/answerFrom (\d+)\]/.exec(shown)?.[1] ?? 0);
+            }
+
+            assert.match(pages, /LONG-END/);
+            assert.ok(count > 1, `more than one page: ${count}`);
+        } finally {
+            removeLong();
+        }
     } finally {
         remove();
     }

@@ -48,6 +48,7 @@ import { describe, HttpError } from "./errors.ts";
 import { clip, defang, quoted } from "./fence.ts";
 import { git } from "./git.ts";
 import { originRepo, parseRepo, requirePush, sameRepo } from "./github.ts";
+import { MAX_HIDDEN } from "./hidden.ts";
 import { indexed, modelsNamed, personNamed, sharePhrase, words } from "./model-names.ts";
 import { findModel } from "./models.ts";
 import { homePath } from "./paths.ts";
@@ -175,12 +176,38 @@ function answerPart(
     text: string,
     from: number,
     session: ConversationId,
+    size = ANSWER_CHARS,
+    redact?: (text: string) => string,
 ): { text: string; note?: string } {
-    let end = Math.min(text.length, from + ANSWER_CHARS);
+    let end = Math.min(text.length, from + size);
 
     // Never split a surrogate pair.
     if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) {
         end -= 1;
+    }
+
+    // Never end inside a hidden value: then neither page would take it out, and part of it would show. A value is at
+    // most `MAX_HIDDEN` long, so text that far on each side of the end tells.
+    if (redact !== undefined && end < text.length) {
+        const fits = (at: number) => {
+            const start = Math.max(from, at - MAX_HIDDEN);
+            const stop = Math.min(text.length, at + MAX_HIDDEN);
+
+            return (
+                redact(text.slice(start, at)) + redact(text.slice(at, stop)) ===
+                redact(text.slice(start, stop))
+            );
+        };
+
+        let at = end;
+
+        while (at > Math.max(from + 1, end - MAX_HIDDEN) && !fits(at)) {
+            at -= 1;
+        }
+
+        if (fits(at)) {
+            end = at;
+        }
     }
 
     const left = text.length - end;
@@ -1115,7 +1142,7 @@ export class Pip {
         const lines: string[] = [];
         // Where each entry's lines start, oldest first: a bound drops whole entries from the oldest.
         const starts: { id: number; at: number }[] = [];
-        const part = answerPart(answer, answerFrom, id);
+        let part = answerPart(answer, answerFrom, id, ANSWER_CHARS, options.redact);
         let shown = false;
 
         for (const entry of projected) {
@@ -1193,8 +1220,8 @@ export class Pip {
 
         // `dropped`: how many of the oldest entries are left out; the note then reads from the oldest one kept. `trim`:
         // how many characters of the redacted body's start are left out too. The body is redacted before it is cut, so
-        // a cut never leaves part of a hidden value.
-        const render = (dropped: number, trim = 0): string => {
+        // a cut never leaves part of a hidden value. `size`: how long the redacted body is before its cut.
+        const render = (dropped: number, trim = 0): { text: string; size: number } => {
             const kept = dropped === 0 ? lines : lines.slice(starts[dropped]!.at);
             const oldest = dropped === 0 ? page.items.at(-1)?.id : starts[dropped]!.id;
             const more = dropped > 0 || page.next !== undefined;
@@ -1226,36 +1253,52 @@ export class Pip {
                     : [`[older entries: read them with before ${String(oldest)}]`]),
             ];
 
-            return head.join("\n");
+            return { text: head.join("\n"), size: whole.length };
         };
 
         const max = options.maxChars;
-        let dropped = 0;
-        let text = render(0);
 
-        // Only the entries count against the bound: a page of Pi's last answer is one part already. The newest entry
-        // always stays.
-        while (
-            max !== undefined &&
-            answerFrom === 0 &&
-            text.length > max &&
-            dropped < starts.length - 1
-        ) {
+        if (max === undefined) {
+            return render(0).text;
+        }
+
+        let shownNow = render(0);
+
+        // A page of Pi's last answer: a shorter page, until it fits as redacted. Its note reads on from where it ends.
+        if (answerFrom > 0) {
+            let size = ANSWER_CHARS;
+
+            while (shownNow.text.length > max && size > 1) {
+                size = Math.max(
+                    1,
+                    Math.min(size - 1, Math.floor((size * max) / shownNow.text.length)),
+                );
+                part = answerPart(answer, answerFrom, id, size, options.redact);
+                shownNow = render(0);
+            }
+
+            return shownNow.text;
+        }
+
+        // The oldest entries go first. The newest entry always stays.
+        let dropped = 0;
+
+        while (shownNow.text.length > max && dropped < starts.length - 1) {
             dropped += 1;
-            text = render(dropped);
+            shownNow = render(dropped);
         }
 
         // The newest entry alone is too long: its start goes, and what waits before it, so its end and the note stay.
+        // Each step cuts at least one more character, until it fits or nothing of the body is left.
+        const size = shownNow.size;
         let trim = 0;
-        let longer = Infinity;
 
-        while (max !== undefined && answerFrom === 0 && text.length > max && text.length < longer) {
-            longer = text.length;
-            trim += text.length - max;
-            text = render(dropped, trim);
+        while (shownNow.text.length > max && trim < size) {
+            trim = Math.min(size, trim + Math.max(1, shownNow.text.length - max));
+            shownNow = render(dropped, trim);
         }
 
-        return text;
+        return shownNow.text;
     }
 
     /**
