@@ -48,7 +48,6 @@ import { describe, HttpError } from "./errors.ts";
 import { clip, defang, quoted } from "./fence.ts";
 import { git } from "./git.ts";
 import { originRepo, parseRepo, requirePush, sameRepo } from "./github.ts";
-import { MAX_HIDDEN } from "./hidden.ts";
 import { indexed, modelsNamed, personNamed, sharePhrase, words } from "./model-names.ts";
 import { findModel } from "./models.ts";
 import { homePath } from "./paths.ts";
@@ -177,65 +176,12 @@ function answerPart(
     from: number,
     session: ConversationId,
     size = ANSWER_CHARS,
-    redact?: (text: string) => string,
 ): { text: string; note?: string } {
-    // Whether a page can begin or end at `at`: it is inside no hidden value, so each side's redaction takes out every
-    // value whole. A value is at most `MAX_HIDDEN` long, so text that far on each side tells. The text's start and end
-    // always fit.
-    const fits = (at: number) => {
-        if (redact === undefined || at <= 0 || at >= text.length) {
-            return true;
-        }
-
-        const start = Math.max(0, at - MAX_HIDDEN);
-        const stop = Math.min(text.length, at + MAX_HIDDEN);
-
-        return (
-            redact(text.slice(start, at)) + redact(text.slice(at, stop)) ===
-            redact(text.slice(start, stop))
-        );
-    };
-
-    // Never begin inside a hidden value: the start the writer asks for can be any number, not only a note's. It goes
-    // back to before the value.
-    if (!fits(from)) {
-        const asked = from;
-
-        while (from > Math.max(0, asked - MAX_HIDDEN) && !fits(from)) {
-            from -= 1;
-        }
-
-        if (!fits(from)) {
-            from = 0;
-        }
-    }
-
     let end = Math.min(text.length, from + size);
 
     // Never split a surrogate pair.
     if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) {
         end -= 1;
-    }
-
-    // Never end inside a hidden value: then neither page would take it out, and part of it would show. The end goes
-    // back to before the value; when the page has nothing before it, forward past it: the whole value goes, as its
-    // label.
-    if (redact !== undefined && end < text.length) {
-        let at = end;
-
-        while (at > Math.max(from + 1, end - MAX_HIDDEN) && !fits(at)) {
-            at -= 1;
-        }
-
-        if (!fits(at)) {
-            at = end + 1;
-
-            while (at < text.length && !fits(at)) {
-                at += 1;
-            }
-        }
-
-        end = at;
     }
 
     const left = text.length - end;
@@ -1148,7 +1094,9 @@ export class Pip {
                 entry.kind === "assistant" && entry.blocks.some((block) => block.type === "text"),
         );
         const lastAnswer = last?.id;
-        const answer =
+        // With `redact`, the answer is redacted whole before it is paged, and `answerFrom` counts its characters as
+        // redacted: a page's start or end can then never fall inside a hidden value.
+        const answer = redact(
             last?.kind === "assistant"
                 ? last.blocks
                       .flatMap((block) =>
@@ -1156,7 +1104,8 @@ export class Pip {
                       )
                       .join("\n")
                       .trim()
-                : "";
+                : "",
+        );
 
         if (answerFrom > answer.length) {
             throw new Error(`The last answer has only ${answer.length} characters.`);
@@ -1170,7 +1119,7 @@ export class Pip {
         const lines: string[] = [];
         // Where each entry's lines start, oldest first: a bound drops whole entries from the oldest.
         const starts: { id: number; at: number }[] = [];
-        let part = answerPart(answer, answerFrom, id, ANSWER_CHARS, options.redact);
+        let part = answerPart(answer, answerFrom, id);
         let shown = false;
 
         for (const entry of projected) {
@@ -1301,7 +1250,7 @@ export class Pip {
                     1,
                     Math.min(size - 1, Math.floor((size * max) / shownNow.text.length)),
                 );
-                part = answerPart(answer, answerFrom, id, size, options.redact);
+                part = answerPart(answer, answerFrom, id, size);
                 shownNow = render(0);
             }
 

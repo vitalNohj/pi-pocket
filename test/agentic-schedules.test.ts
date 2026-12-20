@@ -479,20 +479,17 @@ test("the bound holds after hidden values are taken out, and keeps the newest li
 
         assert.match(last, /ANSWER-END/, "the pages reach the answer's end");
 
-        // A long hidden value across a page's end: the page ends before it, so no part of it shows.
+        // A long hidden value hidden after the answer came: the answer is paged as redacted, so no page shows part of it.
         const long = "LONGSECRET-".repeat(30);
 
-        // Hidden after the answer came, as a value a module hides later: the stored answer still has it.
         await say(app, id, `${`${long} `.repeat(60)}LONG-END`);
         const removeLong = app.hidden.add({ value: long, label: "long" });
 
         try {
             let from = 1;
             let pages = "";
-            let count = 0;
 
             while (from > 0) {
-                count += 1;
                 const shown = await answerPage(from);
 
                 assert.ok(shown.length <= 3_000);
@@ -502,8 +499,6 @@ test("the bound holds after hidden values are taken out, and keeps the newest li
             }
 
             assert.match(pages, /LONG-END/);
-
-            assert.ok(count > 1, `more than one page: ${count}`);
         } finally {
             removeLong();
         }
@@ -550,8 +545,8 @@ test("an answer page that shrinks below a hidden value's length takes the whole 
         assert.match(all, /Pi: \[big\]/, "the first page takes the whole value");
         assert.match(all, /SHRINK-END/);
 
-        // A start the writer makes up, inside the value: the page begins before it, and takes it whole.
-        for (const inside of [7, 1_000, 3_000]) {
+        // Any start the writer makes up: the answer is paged as redacted, so no page shows a part of a value.
+        for (const inside of [1, 7, 8, 9, 10, 11, 12, 1_000, 3_000]) {
             const shown = await app.pip.readSession(id, {
                 answerFrom: inside,
                 pages: true,
@@ -560,13 +555,43 @@ test("an answer page that shrinks below a hidden value's length takes the whole 
             });
             const page = shown.slice(shown.indexOf("<session-output>"));
 
-            assert.ok(!page.includes("BIGSECRET"), `no part from ${inside}`);
-            assert.match(page, /Pi: \[big\]/, `the page from ${inside} takes the whole value`);
+            assert.ok(
+                !page.includes("BIGSECRET") && !page.includes("w9x#"),
+                `no part from ${inside}`,
+            );
         }
     } finally {
         for (const remove of removes) {
             remove();
         }
+    }
+});
+
+test("an answer page from any start shows no part of a value that overlaps itself", async () => {
+    const id = await newSession(app, folder);
+
+    // `ABAB` in `ABABAB…`: where its matches fall depends on where a slice starts.
+    await say(app, id, `${"zQzQ".repeat(3_000)} OVERLAP-END`);
+    const remove = app.hidden.add({ value: "zQzQzQ", label: "ov" });
+
+    try {
+        // Past `MAX_HIDDEN` (4096), a window around the start aligns its matches unlike the whole answer.
+        for (const from of [
+            1, 2, 3, 4_090, 4_091, 4_092, 4_093, 4_094, 4_095, 4_096, 4_097, 6_001,
+        ]) {
+            const shown = await app.pip.readSession(id, {
+                answerFrom: from,
+                pages: true,
+                maxChars: 1_500,
+                redact: (text) => app.hidden.replace(text, id),
+            });
+            const page = shown.slice(shown.indexOf("<session-output>"));
+
+            assert.ok(shown.length <= 1_500, `fits: ${shown.length}`);
+            assert.ok(!/zQzQ|QzQz/.test(page), `no part of the value from ${from}`);
+        }
+    } finally {
+        remove();
     }
 });
 
