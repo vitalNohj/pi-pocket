@@ -345,6 +345,17 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
         let text: string;
         let isError = false;
 
+        // Its person lost the right to steer, or a limit holds it: nothing more is read, and what was read goes nowhere.
+        const refuseWhenHeld = () => {
+            const held = run.heldBack();
+
+            if (held !== undefined) {
+                throw new Error(held);
+            }
+        };
+
+        refuseWhenHeld();
+
         try {
             if (tool === undefined) {
                 throw new Error(`There is no tool ${toolCall.name}.`);
@@ -364,6 +375,8 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
             text = error instanceof Error ? error.message : String(error);
             isError = true;
         }
+
+        refuseWhenHeld();
 
         return {
             role: "toolResult",

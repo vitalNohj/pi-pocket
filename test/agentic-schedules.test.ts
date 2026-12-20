@@ -24,6 +24,7 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { ChatDoc, ScheduleDoc } from "../src/server/docs.ts";
 import { DEFAULT_WRITER_PROMPT } from "../src/server/extensions/agentic-schedules.ts";
+import { PocketApp } from "../src/server/app.ts";
 import { Pip } from "../src/server/pip.ts";
 import { Providers } from "../src/server/providers.ts";
 
@@ -107,6 +108,7 @@ const dataDir = join(root, "agentic-data");
 const folder = join(work, "agentic");
 let app: App;
 let ahead = 0;
+let drift = 0;
 
 before(async () => {
     mkdirSync(join(root, "outside"), { recursive: true });
@@ -131,7 +133,8 @@ async function restartLater(minutes: number): Promise<void> {
     ahead += minutes * 60_000;
     const offset = ahead;
 
-    app = await openApp(model, dataDir, () => Date.now() + offset);
+    // `drift` moves this server's clock on while it runs: a test sets it while the writer works.
+    app = await openApp(model, dataDir, () => Date.now() + offset + drift);
     app.hidden.add({ value: SECRET, label: "secret TOKEN" });
 }
 
@@ -702,6 +705,95 @@ test("whether it may go out is asked again after the writer: its person lost the
         );
     } finally {
         script = undefined;
+    }
+});
+
+test("a writer that runs past the window's end still sends: the window was open when it started", async () => {
+    behave = "hang";
+    script = [];
+    writerCalls = 0;
+    const id = await newSession(app, folder);
+    const hhmm = (at: number) => new Date(at).toISOString().slice(11, 16);
+    const from = Math.ceil((Date.now() + ahead) / 60_000) * 60_000 + 60_000;
+
+    try {
+        await app.commands.schedule(id, owner(app), {
+            when: `every 10m between ${hhmm(from)} and ${hhmm(from + 20 * 60_000)} check the build`,
+            zone: "UTC",
+            agentic: true,
+        });
+        await restartLater((from - (Date.now() + ahead)) / 60_000 + 1);
+        await until(() => writerCalls === 1, "the writer to start in the window");
+        // The writer takes so long that the window closes meanwhile.
+        drift = 30 * 60_000;
+        release?.();
+        await until(async () => (await scheduled(id)).length === 1, "the message to go out");
+        assert.match((await scheduled(id))[0]!, /WRITTEN: check the build/);
+    } finally {
+        script = undefined;
+        drift = 0;
+        await app.commands.cancelSchedule(id, owner(app), (await items(id))[0]!.id).catch(() => {});
+    }
+});
+
+test("a writer reads no file once its person may no longer steer, and passes nothing on", async () => {
+    behave = "write";
+    writerCalls = 0;
+    writerSaw.length = 0;
+    const id = await newSession(app, folder);
+    const gus = (await addPerson(app, "Gus2", "guest", undefined, folder)).user;
+    const reads: string[] = [];
+    const envFor = PocketApp.prototype.envFor;
+
+    // The first file listing takes the right away: the read after it must not happen, and the listing goes nowhere.
+    script = [fauxToolCall("list_files", {}), fauxToolCall("read_file", { path: "notes.txt" })];
+
+    PocketApp.prototype.envFor = function (this: PocketApp, conversationId: ConversationId) {
+        const env = envFor.call(this, conversationId);
+        const config = this.config;
+
+        return new Proxy(env, {
+            get(target, key) {
+                const value = Reflect.get(target, key, target) as unknown;
+
+                if (key === "listDir" || key === "readTextFile") {
+                    return async (...args: unknown[]) => {
+                        reads.push(key);
+                        const result = await (value as (...a: unknown[]) => Promise<unknown>).apply(
+                            target,
+                            args,
+                        );
+
+                        if (key === "listDir") {
+                            config.giveRole(gus.id, "viewer");
+                        }
+
+                        return result;
+                    };
+                }
+
+                return typeof value === "function"
+                    ? (value as (...a: unknown[]) => unknown).bind(target)
+                    : value;
+            },
+        });
+    };
+
+    try {
+        await app.commands.schedule(id, gus, {
+            when: "in 10m from Gus2",
+            zone: "UTC",
+            agentic: true,
+        });
+        await restartLater(11);
+        await until(async () => (await items(id)).length === 0, "the schedule to end");
+        assert.deepEqual(reads, ["listDir"], "no file is read after the right is gone");
+        assert.equal(writerCalls, 1, "the listing never goes to the provider");
+        assert.deepEqual(writerSaw, []);
+        assert.deepEqual(await scheduled(id), [], "nothing went out");
+    } finally {
+        script = undefined;
+        PocketApp.prototype.envFor = envFor;
     }
 });
 

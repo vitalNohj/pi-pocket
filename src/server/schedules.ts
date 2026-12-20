@@ -120,7 +120,11 @@ export interface ScheduleShapeRun {
         request: ModelContext,
         options?: { reasoning?: ModelThinkingLevel; maxTokens?: number; signal?: AbortSignal },
     ): Promise<AssistantMessage>;
-    /** Why no more model work may start now (a spend limit), or undefined. */
+    /**
+     * Why no more work may start now, or undefined: its person can no longer steer the session (or is paused), its
+     * worktree was released, or a spend limit holds it. `readSession` and `complete` refuse then too. A shaper asks it
+     * before each step that reads the session's files, and before it passes what it read on.
+     */
     heldBack(): string | undefined;
     /** `text` with the values hidden in the session taken out. */
     redact(text: string): string;
@@ -433,17 +437,16 @@ export class Schedules {
         }
 
         // A shaper can take minutes: the commit that sends reads the schedule again, and asks again whether it may go.
-        const shaped =
-            stopped === undefined && schedule.agentic === true
-                ? await this.#shape(schedule, state, runtime, context)
-                : undefined;
+        const shaping = stopped === undefined && schedule.agentic === true;
+        const shaped = shaping ? await this.#shape(schedule, state, runtime, context) : undefined;
 
         // Sent in the commit that reads the schedule again, so an edit or cancel either comes first, and nothing goes
         // out, or after, and the message went out as it was. The request id makes a run again after a crash send once.
         // A Stop under way would withdraw a message that goes in now, and a one-shot would be gone: it waits for the
-        // Stop, and then reads the schedule again.
+        // Stop, and then reads the schedule again. A sending its shaper took past the window's end still goes: the
+        // window was open when it started (checked above), and the writer's minutes do not cost it its sending.
         await afterStops(
-            () => this.#sendNow(id, requestId, conversation, runtime, context, shaped),
+            () => this.#sendNow(id, requestId, conversation, runtime, context, shaped, shaping),
             context,
         );
     }
@@ -456,6 +459,8 @@ export class Schedules {
         runtime: Runtime,
         context: Context,
         shaped?: Shaped,
+        /** A shaper ran for this sending, which started in its window: the window's end does not stop it now. */
+        startedInWindow = false,
     ): Promise<void> {
         const conversationId = runtime.conversationId;
 
@@ -483,6 +488,7 @@ export class Schedules {
             if (refusal === undefined) {
                 // A queue lookup or commit wait can pass the window's end after the first check.
                 if (
+                    !startedInWindow &&
                     item.every !== undefined &&
                     outsideWindow(item.every, runtime.now(), item.zone)
                 ) {
@@ -814,6 +820,18 @@ export class Schedules {
         const agent = await app.agentState(id);
         const providerSession = (await runtime.snapshot(ProviderDoc, id, context))?.sessionId;
         let kept = state.phase === "send" && state.run === schedule.runs ? state.shaped : undefined;
+        // Why this sending may not go on now, asked again at each step: its person can no longer steer here, or is
+        // paused, or the worktree was released, or a spend limit holds it.
+        const stoppedNow = () => this.#stopped(id, schedule)?.why;
+
+        const refuseWhenStopped = () => {
+            const why = stoppedNow();
+
+            if (why !== undefined) {
+                throw new Error(`This schedule may not go on: ${why}.`);
+            }
+        };
+
         const run: ScheduleShapeRun = {
             conversationId: id,
             schedule,
@@ -844,16 +862,7 @@ export class Schedules {
                 kept = value;
             },
             readSession: async (options) => {
-                // As its person: they must still steer here, as `#stopped` found before the shaper ran.
-                const steerer = schedule.by ?? schedule.requestedBy;
-                const who = steerer === undefined ? undefined : app.config.userById(steerer);
-
-                if (
-                    steerer !== undefined &&
-                    (who === undefined || who.role === "viewer" || !app.canSee(who, id))
-                ) {
-                    throw new Error("The person of this schedule can no longer steer the session.");
-                }
+                refuseWhenStopped();
 
                 // Redacted inside, so a bound (`maxChars`) holds for the text as it leaves.
                 return await app.pip.readSession(id, {
@@ -863,6 +872,8 @@ export class Schedules {
                 });
             },
             complete: async (ref, request, options) => {
+                // Nothing goes to a provider once the schedule may not go on: what the writer read stays here.
+                refuseWhenStopped();
                 const model = app.models.getModel(ref.provider, ref.modelId);
 
                 if (model === undefined) {
@@ -888,7 +899,7 @@ export class Schedules {
 
                 return reply;
             },
-            heldBack: () => app.spend.heldBack(id, payer),
+            heldBack: () => stoppedNow() ?? app.spend.heldBack(id, payer),
             redact: (text) => app.hidden.replace(text, id),
         };
         let shape: ScheduleShape | undefined;
