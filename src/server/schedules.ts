@@ -105,8 +105,14 @@ export interface ScheduleShapeRun {
     redact(text: string): string;
 }
 
-/** What a shaper gives: the message to send, and a short note for people on how it was written. */
-export type ScheduleShape = { text: string; note?: string };
+/**
+ * What a shaper gives: the message to send (`text`, cut at `SHAPED_CHARS`), or why it could not write one (`failure`, one
+ * line): then the schedule's whole instruction goes out after that line. `note` says to people how it was written.
+ */
+export type ScheduleShape = ({ text: string } | { failure: string }) & { note?: string };
+
+/** The longest failure line a shaper gives, in characters: more is cut, and never the instruction after it. */
+const FAILURE_CHARS = 500;
 
 /**
  * Shapes what an agentic schedule sends, just before it goes out. Undefined sends the schedule's own message. The
@@ -245,11 +251,22 @@ export class Schedules {
                 : schedule.requestedBy !== undefined
                   ? requestFor(schedule.requestedBy, `schedule-${sending}`)
                   : `schedule:${sending}`;
-        const stopped = this.#stopped(conversationId, schedule);
+        let stopped = this.#stopped(conversationId, schedule);
         const shaped =
             stopped === undefined && schedule.agentic === true
                 ? await this.#shape(schedule, state, runtime, context)
                 : undefined;
+
+        // The writer can take minutes: whether it may go out is asked again, as it is now, just before it does.
+        if (shaped !== undefined) {
+            const now = await stored(runtime, id, context);
+
+            if (now === undefined) {
+                return runtime.commit(() => finished, context);
+            }
+
+            stopped = this.#stopped(conversationId, now);
+        }
 
         if (stopped === undefined) {
             await conversation.submit(
@@ -417,7 +434,17 @@ export class Schedules {
             return undefined;
         }
 
-        const text = shape?.text.trim().slice(0, SHAPED_CHARS) ?? "";
+        const failure =
+            shape !== undefined && "failure" in shape
+                ? snippet(shape.failure, FAILURE_CHARS)
+                : undefined;
+        // A failure sends the whole instruction, as the schedule has it: only the line before it is cut.
+        const text =
+            failure !== undefined
+                ? `(${failure} The schedule's instruction follows as it is.)\n${schedule.text}`
+                : shape !== undefined && "text" in shape
+                  ? shape.text.trim().slice(0, SHAPED_CHARS)
+                  : "";
 
         if (text === "") {
             return undefined;

@@ -4,7 +4,7 @@
  * read: the session's transcript, its folder's files, and git. It never skips a sending: when it fails, the schedule's
  * own text goes out with a line that says why. While this is off, agentic schedules send their text as it is.
  */
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type {
     AssistantMessage,
     Message,
@@ -38,63 +38,192 @@ const FILE_LINES = 800;
 const LIST_NAMES = 500;
 const GIT_TIMEOUT_SECONDS = 30;
 
-/** The git subcommands the writer may run: they only read. */
-const GIT_COMMANDS = new Set([
-    "status",
-    "log",
-    "diff",
-    "show",
-    "branch",
-    "rev-parse",
-    "ls-files",
-    "blame",
-]);
-/** Options that run programs, write files, or reach outside the folder: refused wherever they come. */
-const GIT_REFUSED = [
-    "-c",
-    "-C",
-    "-o",
-    "--output",
-    "--exec-path",
-    "--git-dir",
-    "--work-tree",
-    "--namespace",
-    "--super-prefix",
-    "--ext-diff",
-    "--textconv",
-    "--no-index",
-    "--open-files-in-pager",
-    "--paginate",
-    // They read a file that can be outside the folder.
-    "-O",
-    "--orderfile",
-    "--contents",
-    "--exclude-from",
-    "--ignore-revs-file",
-];
-/** What `git branch` may take: listing only. */
-const BRANCH_OPTIONS = new Set([
-    "--list",
-    "-l",
-    "-a",
-    "--all",
-    "-r",
-    "--remotes",
-    "-v",
-    "-vv",
-    "--verbose",
-    "--show-current",
-    "--merged",
-    "--no-merged",
-    "--contains",
-    "--no-contains",
-    "--points-at",
-    "--sort",
-    "--format",
+/**
+ * What each git command the writer may run takes, by exact name: `flags` alone, `values` with a value (`--name=value`,
+ * `--name value`, or `-xvalue` for a short one), and `equals` alone or as `--name=value` only, as git takes their value
+ * only that way. Anything else that starts with `-` is refused, so no abbreviation (`--outp`) and no option that writes,
+ * runs a program, or reads a file outside the folder gets through. After `--`, everything is a path.
+ */
+type GitSpec = { flags: string[]; values?: string[]; equals?: string[]; counts?: boolean };
+
+/** What log, show, and diff share: how a change shows. */
+const DIFF_FLAGS = [
+    "-p",
+    "--patch",
+    "-s",
+    "--no-patch",
+    "--stat",
+    "--shortstat",
+    "--numstat",
+    "--summary",
+    "--name-only",
+    "--name-status",
+    "--no-renames",
+    "-M",
+    "--find-renames",
+    "-w",
+    "--ignore-all-space",
+    "-b",
+    "--ignore-space-change",
+    "--word-diff",
+    "--minimal",
+    "--patience",
+    "--histogram",
+    "-R",
     "--no-color",
-    "--column",
-    "--no-column",
-]);
+    "--full-index",
+    "--binary",
+];
+const DIFF_VALUES = ["--diff-filter"];
+const DIFF_EQUALS = ["--unified", "--stat", "--word-diff", "--abbrev"];
+const LOG_FLAGS = [
+    ...DIFF_FLAGS,
+    "--oneline",
+    "--abbrev-commit",
+    "--no-abbrev-commit",
+    "--decorate",
+    "--no-decorate",
+    "--graph",
+    "--all",
+    "--branches",
+    "--tags",
+    "--remotes",
+    "--first-parent",
+    "--merges",
+    "--no-merges",
+    "--reverse",
+    "--follow",
+    "--date-order",
+    "--topo-order",
+    "-i",
+    "--regexp-ignore-case",
+    "--left-right",
+    "--cherry-pick",
+    "--source",
+];
+const LOG_VALUES = [
+    ...DIFF_VALUES,
+    "-n",
+    "--max-count",
+    "--skip",
+    "--since",
+    "--after",
+    "--until",
+    "--before",
+    "--author",
+    "--committer",
+    "--grep",
+    "--format",
+    "--date",
+];
+const LOG_EQUALS = [...DIFF_EQUALS, "--pretty", "--decorate"];
+
+export const GIT_SPECS: Record<string, GitSpec> = {
+    status: {
+        flags: [
+            "-s",
+            "--short",
+            "-b",
+            "--branch",
+            "--long",
+            "--porcelain",
+            "--show-stash",
+            "--ignored",
+            "--no-renames",
+            "--ahead-behind",
+            "--no-ahead-behind",
+        ],
+        equals: ["--porcelain", "--untracked-files", "--ignored"],
+    },
+    log: { flags: LOG_FLAGS, values: LOG_VALUES, equals: LOG_EQUALS, counts: true },
+    show: { flags: LOG_FLAGS, values: LOG_VALUES, equals: LOG_EQUALS },
+    diff: {
+        flags: [
+            ...DIFF_FLAGS,
+            "--cached",
+            "--staged",
+            "--merge-base",
+            "--check",
+            "--exit-code",
+            "--quiet",
+        ],
+        values: DIFF_VALUES,
+        equals: DIFF_EQUALS,
+    },
+    branch: {
+        flags: [
+            "--list",
+            "-l",
+            "-a",
+            "--all",
+            "-r",
+            "--remotes",
+            "-v",
+            "-vv",
+            "--verbose",
+            "--show-current",
+            "--merged",
+            "--no-merged",
+            "--contains",
+            "--no-contains",
+            "--no-color",
+            "--no-column",
+        ],
+        values: ["--sort", "--format", "--points-at"],
+        equals: ["--merged", "--no-merged", "--contains", "--no-contains"],
+    },
+    "rev-parse": {
+        flags: [
+            "--short",
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            "--verify",
+            "-q",
+            "--quiet",
+            "--show-toplevel",
+            "--show-prefix",
+            "--is-inside-work-tree",
+            "--all",
+            "--branches",
+            "--tags",
+        ],
+        equals: ["--short"],
+    },
+    "ls-files": {
+        flags: [
+            "-c",
+            "--cached",
+            "-m",
+            "--modified",
+            "-o",
+            "--others",
+            "-d",
+            "--deleted",
+            "-s",
+            "--stage",
+            "--exclude-standard",
+            "--directory",
+            "--full-name",
+            "--error-unmatch",
+        ],
+        values: ["-x", "--exclude"],
+    },
+    blame: {
+        flags: [
+            "-s",
+            "-w",
+            "-M",
+            "-C",
+            "--porcelain",
+            "--line-porcelain",
+            "-l",
+            "-t",
+            "-e",
+            "--show-email",
+        ],
+        values: ["-L"],
+    },
+};
 /** Before every git command: no pager, no lock files, and no program the repository's configuration names. */
 const GIT_PREFIX = [
     "git",
@@ -118,7 +247,7 @@ type Settings = {
 };
 
 /** What one sending keeps in the schedule's task: how often the writer started, and what it gave. */
-type Kept = { attempts: number; result?: { text: string; note: string } };
+type Kept = { attempts: number; result?: ScheduleShape };
 
 const TOOLS: Tool[] = [
     {
@@ -163,66 +292,128 @@ const TOOLS: Tool[] = [
     },
 ];
 
-/** Why a git command may not run, or undefined when it may. */
+/** Why a git command may not run, or undefined when it may: its options are checked by exact name (`GIT_SPECS`). */
 export function gitRefusal(args: readonly string[]): string | undefined {
     const [command, ...rest] = args;
+    const spec = command === undefined ? undefined : GIT_SPECS[command];
 
-    if (command === undefined || !GIT_COMMANDS.has(command)) {
-        return `git ${command ?? ""} is not allowed: use ${[...GIT_COMMANDS].join(", ")}.`;
+    if (command === undefined || spec === undefined) {
+        return `git ${command ?? ""} is not allowed: use ${Object.keys(GIT_SPECS).join(", ")}.`;
     }
 
-    for (const arg of args) {
-        if (arg.includes("\0")) {
-            return "An argument holds a NUL character.";
-        }
-
-        const refused = GIT_REFUSED.find(
-            (option) =>
-                arg === option ||
-                arg.startsWith(`${option}=`) ||
-                (option.length === 2 && !option.startsWith("--") && arg.startsWith(option)),
-        );
-
-        if (refused !== undefined) {
-            return `git ${refused} is not allowed.`;
-        }
+    if (args.some((arg) => arg.includes("\0"))) {
+        return "An argument holds a NUL character.";
     }
 
-    if (command === "branch") {
-        const other = rest.find(
-            (arg) => arg.startsWith("-") && !BRANCH_OPTIONS.has(arg.split("=")[0]!),
-        );
+    const flags = new Set(spec.flags);
+    const values = new Set(spec.values ?? []);
+    const equals = new Set(spec.equals ?? []);
+    const names: string[] = [];
 
-        if (other !== undefined) {
-            return `git branch ${other} is not allowed: it only lists.`;
+    let paths = false;
+
+    for (let at = 0; at < rest.length; at++) {
+        const arg = rest[at]!;
+
+        // Paths from here on: git reads none of them as an option.
+        if (arg === "--" && !paths) {
+            paths = true;
+            continue;
         }
 
-        // A name without --list makes a branch.
+        if (paths || !arg.startsWith("-")) {
+            // A path that leaves the folder: `git diff` with two of them compares files anywhere, without the repository.
+            if (leaves(arg)) {
+                return `${arg} is outside the session's folder: give paths relative to it, without "..".`;
+            }
+
+            names.push(arg);
+            continue;
+        }
+
+        const name =
+            arg.startsWith("--") && arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
+        const short = !arg.startsWith("--") && arg.length > 2 ? arg.slice(0, 2) : undefined;
+
         if (
-            !rest.includes("--list") &&
-            !rest.includes("-l") &&
-            rest.some((arg) => !arg.startsWith("-"))
+            flags.has(arg) ||
+            (spec.counts === true && /^-\d+$/.test(arg)) ||
+            (name !== arg && (values.has(name) || equals.has(name))) ||
+            (short !== undefined && values.has(short))
         ) {
-            return "git branch with a name only lists here: add --list.";
+            continue;
         }
+
+        if (values.has(arg)) {
+            if (at + 1 >= rest.length) {
+                return `git ${command} ${arg} needs a value.`;
+            }
+
+            at += 1;
+            continue;
+        }
+
+        return `git ${command} ${arg} is not allowed: give options by their whole name, from these: ${[...new Set([...flags, ...values, ...equals])].join(" ")}.`;
+    }
+
+    // A name without --list makes a branch.
+    if (
+        command === "branch" &&
+        names.length > 0 &&
+        !rest.includes("--list") &&
+        !rest.includes("-l")
+    ) {
+        return "git branch with a name only lists here: add --list.";
     }
 
     return undefined;
 }
 
+/** Whether a path argument reaches outside the folder git runs in: absolute, from home, or through "..". */
+function leaves(arg: string): boolean {
+    const path = arg.includes(":") ? arg.slice(arg.indexOf(":") + 1) : arg;
+
+    return [arg, path].some(
+        (each) =>
+            each.startsWith("/") || each.startsWith("~") || each.split(/[\\/]/).includes(".."),
+    );
+}
+
 /** `args` with the options that keep diffs from running a program the repository's attributes name. */
-function gitArgs(args: readonly string[]): string[] {
+function gitArgs(args: readonly string[], root: string): string[] {
     const [command, ...rest] = args;
+    // The repository is the folder's own, on the command line, which wins over any GIT_DIR or GIT_WORK_TREE.
+    const prefix = [...GIT_PREFIX, `--git-dir=${join(root, ".git")}`, `--work-tree=${root}`];
 
     if (command === "diff" || command === "show" || command === "log") {
-        return [...GIT_PREFIX, command!, "--no-ext-diff", "--no-textconv", ...rest];
+        return [...prefix, command!, "--no-ext-diff", "--no-textconv", ...rest];
     }
 
     if (command === "blame") {
-        return [...GIT_PREFIX, command, "--no-textconv", ...rest];
+        return [...prefix, command, "--no-textconv", ...rest];
     }
 
-    return [...GIT_PREFIX, ...args];
+    return [...prefix, ...args];
+}
+
+/** The only environment git gets: where programs are, home for its own settings, and no search above the folder. */
+function gitEnv(root: string): Record<string, string> {
+    const kept: Record<string, string> = {};
+
+    for (const name of ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ"]) {
+        const value = process.env[name];
+
+        if (value !== undefined) {
+            kept[name] = value;
+        }
+    }
+
+    return {
+        ...kept,
+        GIT_CEILING_DIRECTORIES: dirname(root),
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_OPTIONAL_LOCKS: "0",
+    };
 }
 
 function cut(text: string, max = RESULT_CHARS): string {
@@ -478,12 +669,24 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
             }
 
             const { root, context } = await inFolder(run, ".", signal);
+            const dotGit = await run.env.fileInfo(join(root, ".git"), context);
+
+            // Git looks for a repository up from where it runs: one above the folder holds what is outside it.
+            if (!dotGit.ok) {
+                throw new Error(
+                    "The session's folder is not the top of a git repository: git reads only a repository that is the folder itself.",
+                );
+            }
+
             let output = "";
             const result = await run.env.exec(
-                gitArgs(given),
+                gitArgs(given, root),
                 {
                     cwd: root,
                     timeout: GIT_TIMEOUT_SECONDS,
+                    // None of the server's environment (GIT_DIR, GIT_CONFIG_*, …): git finds no other repository.
+                    inheritEnv: false,
+                    env: gitEnv(root),
                     onOutput: (text: string) => {
                         if (output.length <= RESULT_CHARS) {
                             output += text;
@@ -522,7 +725,12 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
                 throw new Error(`There is no tool ${toolCall.name}.`);
             }
 
-            text = await tool(run, toolCall.arguments as Record<string, unknown>, signal);
+            signal.throwIfAborted();
+            // A read that does not hear the abort still ends at the deadline.
+            text = await raced(
+                tool(run, toolCall.arguments as Record<string, unknown>, signal),
+                signal,
+            );
         } catch (error) {
             if (signal.aborted) {
                 throw error;
@@ -582,6 +790,7 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
         ];
 
         for (let turn = 0; turn < MAX_TURNS; turn++) {
+            signal.throwIfAborted();
             const held = run.heldBack();
 
             if (held !== undefined) {
@@ -624,9 +833,9 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
         throw new Error(`it did not answer within ${MAX_TURNS} turns`);
     };
 
-    /** The schedule's own text, with a first line that says why the writer did not write it. */
-    const fallback = (run: ScheduleShapeRun, why: string): { text: string; note: string } => ({
-        text: `(The writer of this agentic schedule failed: ${why}. The schedule's instruction follows as it is.)\n${run.schedule.text}`,
+    /** A failure: the core sends the schedule's whole instruction, after a first line that says why. */
+    const fallback = (why: string): ScheduleShape => ({
+        failure: `The writer of this agentic schedule failed: ${why}.`,
         note: `the writer failed (${why}), so it sent the instruction as it is`,
     });
 
@@ -639,14 +848,14 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
 
         const attempts = kept?.attempts ?? 0;
 
-        const settle = async (result: { text: string; note: string }) => {
+        const settle = async (result: ScheduleShape) => {
             await run.save({ attempts: attempts + 1, result } as unknown as JsonValue);
 
             return result;
         };
 
         if (attempts >= MAX_ATTEMPTS) {
-            return settle(fallback(run, "server restarts cut it off twice"));
+            return settle(fallback("server restarts cut it off twice"));
         }
 
         await run.save({ attempts: attempts + 1 });
@@ -654,7 +863,7 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
         const held = run.heldBack();
 
         if (held !== undefined) {
-            return settle(fallback(run, held));
+            return settle(fallback(held));
         }
 
         const seconds = chosen.deadlineSeconds;
@@ -663,8 +872,9 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
         let ref: ModelRef | undefined;
 
         try {
-            ref = await modelFor(run, chosen.model);
-            const text = await write(run, ref, chosen, signal);
+            // The model's check and the writing, all under the one deadline: nothing they wait on outlasts it.
+            ref = await raced(modelFor(run, chosen.model), signal);
+            const text = await raced(write(run, ref, chosen, signal), signal);
 
             return await settle({
                 text,
@@ -681,7 +891,7 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
                   ? error.message
                   : String(error);
 
-            return settle(fallback(run, run.redact(why).slice(0, 300)));
+            return settle(fallback(run.redact(why).slice(0, 300)));
         }
     };
 
