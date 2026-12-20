@@ -15,7 +15,6 @@ import {
     work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -23,7 +22,7 @@ import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { ChatDoc, ScheduleDoc } from "../src/server/docs.ts";
-import { DEFAULT_WRITER_PROMPT, gitRefusal } from "../src/server/extensions/agentic-schedules.ts";
+import { DEFAULT_WRITER_PROMPT } from "../src/server/extensions/agentic-schedules.ts";
 import { Pip } from "../src/server/pip.ts";
 import { Providers } from "../src/server/providers.ts";
 
@@ -87,7 +86,7 @@ const route: FauxResponseStep = async (request, options) => {
         fauxToolCall("session_read", { entries: 20 }),
         fauxToolCall("read_file", { path: "notes.txt" }),
         fauxToolCall("read_file", { path: "outside/secret.txt" }),
-        fauxToolCall("git", { args: ["-c", "core.pager=sh", "log"] }),
+        fauxToolCall("git", { args: ["log"] }),
         fauxToolCall("list_files", {}),
     ];
 
@@ -181,12 +180,12 @@ test("the writer reads the session and the folder, and its answer is the message
 
     assert.match(sent!, /\[scheduled\] WRITTEN: check the build, then report\./);
     assert.doesNotMatch(sent!, /keep the build green/, "the instruction is not what goes out");
-    // It read the session and the file, with the hidden value taken out; nothing outside the folder; no unsafe git.
+    // It read the session and the file, with the hidden value taken out; nothing outside the folder; it has no git.
     assert.match(writerSaw[0]!, /make the build green/);
     assert.match(writerSaw[1]!, /the build is red; token \[secret TOKEN\]/);
     assert.ok(!writerSaw.join("\n").includes(SECRET), "the hidden value never reaches the writer");
     assert.match(writerSaw[2]!, /outside the session's folder/);
-    assert.match(writerSaw[3]!, /git -c is not allowed/);
+    assert.match(writerSaw[3]!, /There is no tool git\./);
     assert.match(writerSaw[4]!, /notes\.txt/);
     await until(async () => (await items(id)).length === 0, "the one-time schedule to finish");
     assert.ok(
@@ -333,53 +332,6 @@ test("a schedule that is not agentic never meets the writer", async () => {
     assert.equal(writerCalls, 0);
 });
 
-test("the writer's git takes only commands that read, and none of the options that run or write", () => {
-    for (const args of [
-        ["status"],
-        ["log", "--oneline", "-5"],
-        ["diff", "HEAD~1"],
-        ["branch", "--list"],
-        ["branch", "-a"],
-        ["rev-parse", "HEAD"],
-        ["blame", "README.md"],
-    ]) {
-        assert.equal(gitRefusal(args), undefined, args.join(" "));
-    }
-
-    for (const args of [
-        ["push"],
-        ["config", "user.name"],
-        ["-c", "x=y", "log"],
-        ["log", "-ccore.pager=sh"],
-        ["diff", "--output=/tmp/x"],
-        ["log", "--exec-path=/tmp"],
-        ["status", "-C", "/"],
-        ["log", "--git-dir=/x"],
-        ["diff", "--ext-diff"],
-        ["show", "--textconv"],
-        ["branch", "new-name"],
-        ["branch", "-D", "main"],
-        ["diff", "--no-index", "/etc/passwd", "x"],
-        // Abbreviations git would take for a refused option: refused, as any option not named whole.
-        ["diff", "--outp=/home/u/.bashrc"],
-        ["log", "-p", "--outpu=../x"],
-        ["diff", "--orderf=/etc/passwd"],
-        ["blame", "--conte=/etc/passwd", "a"],
-        ["blame", "--ignore-revs-f=/etc/passwd", "a"],
-        ["log", "--onel"],
-        ["status", "--porc"],
-        // Paths outside the folder: two make git diff compare files anywhere.
-        ["diff", "--stat", "/etc/hostname", "/etc/os-release"],
-        ["diff", "--", "../outside/a", "b"],
-        ["show", "HEAD:../x"],
-        // A signature check runs the program the configuration names.
-        ["log", "--format=%G?"],
-        ["log", "--pretty=format:%GS"],
-    ]) {
-        assert.notEqual(gitRefusal(args), undefined, args.join(" "));
-    }
-});
-
 test("the writer's prompt is the owner's when set, and the default ships", () => {
     assert.match(DEFAULT_WRITER_PROMPT, /Your final answer is the message itself/);
     const shown = app.extensionSettings(owner(app), MODULE) as {
@@ -418,111 +370,6 @@ test("the writer's session reading pages back through older entries, a bounded p
     assert.match(body(older), /delta/);
     // PiP's own read keeps its old shape: no paging note.
     assert.doesNotMatch(await app.pip.readSession(id, { entries: 4 }), /older entries/);
-});
-
-/** A repository at `path` with one commit, whose message is `subject`. */
-function repository(path: string, subject: string): void {
-    mkdirSync(path, { recursive: true });
-    const git = (...args: string[]) =>
-        execFileSync("git", ["-C", path, "-c", "user.name=t", "-c", "user.email=t@t", ...args], {
-            stdio: "ignore",
-        });
-
-    git("init", "-q");
-    writeFileSync(join(path, "file.txt"), `${subject}\n`);
-    git("add", "file.txt");
-    git("commit", "-q", "-m", subject);
-}
-
-/** Run one agentic sending in a new session at `cwd`, with the writer's tool calls `calls`; what it saw. */
-async function writeOnce(cwd: string, calls: ReturnType<typeof fauxToolCall>[]): Promise<string[]> {
-    behave = "write";
-    script = calls;
-    writerSaw.length = 0;
-
-    try {
-        const id = await newSession(app, cwd);
-
-        await app.commands.schedule(id, owner(app), {
-            when: "in 10m read the history",
-            zone: "UTC",
-            agentic: true,
-        });
-        await restartLater(11);
-        await until(async () => (await scheduled(id)).length === 1, "the written message");
-
-        return [...writerSaw];
-    } finally {
-        script = undefined;
-    }
-}
-
-test("the writer's git reads only a repository that is the session's folder itself", async () => {
-    const outer = join(root, "outer-repo");
-
-    repository(outer, "OUTER-HISTORY");
-    mkdirSync(join(outer, "sub"), { recursive: true });
-    // A session in a folder of a bigger repository: git would find the one above.
-    const [inside] = await writeOnce(join(outer, "sub"), [
-        fauxToolCall("git", { args: ["log", "--oneline"] }),
-    ]);
-
-    assert.ok(inside !== undefined);
-    assert.doesNotMatch(inside, /OUTER-HISTORY/);
-    assert.match(inside, /not the top of a git repository/);
-
-    // A linked worktree of that repository: its .git is a file that points to data outside the folder.
-    const linked = join(work, "linked-worktree");
-
-    execFileSync("git", ["-C", outer, "worktree", "add", "-q", linked], { stdio: "ignore" });
-    const [worktree] = await writeOnce(linked, [
-        fauxToolCall("git", { args: ["log", "--oneline"] }),
-    ]);
-
-    assert.doesNotMatch(worktree!, /OUTER-HISTORY/);
-    assert.match(worktree!, /not a folder of its own in it/);
-
-    // Objects borrowed from another repository, and a link out of .git: both refused.
-    const borrows = join(work, "borrows");
-
-    repository(borrows, "BORROWS");
-    writeFileSync(
-        join(borrows, ".git", "objects", "info", "alternates"),
-        `${outer}/.git/objects\n`,
-    );
-    assert.match(
-        (await writeOnce(borrows, [fauxToolCall("git", { args: ["status"] })]))[0]!,
-        /alternates points to data elsewhere/,
-    );
-    const linksOut = join(work, "links-out");
-
-    repository(linksOut, "LINKS-OUT");
-    symlinkSync(join(outer, ".git", "refs", "heads"), join(linksOut, ".git", "refs", "outer"));
-    assert.match(
-        (await writeOnce(linksOut, [fauxToolCall("git", { args: ["status"] })]))[0]!,
-        /\.git\/refs\/outer is a link/,
-    );
-
-    // The server's own GIT_DIR names another repository: git still reads the folder's.
-    const own = join(work, "own-repo");
-
-    repository(own, "OWN-HISTORY");
-    const before = process.env.GIT_DIR;
-
-    process.env.GIT_DIR = join(outer, ".git");
-
-    try {
-        const [read] = await writeOnce(own, [fauxToolCall("git", { args: ["log", "--oneline"] })]);
-
-        assert.match(read!, /OWN-HISTORY/);
-        assert.doesNotMatch(read!, /OUTER-HISTORY/);
-    } finally {
-        if (before === undefined) {
-            delete process.env.GIT_DIR;
-        } else {
-            process.env.GIT_DIR = before;
-        }
-    }
 });
 
 test("the deadline bounds the model's check and every tool call, not only the model's answers", async () => {
