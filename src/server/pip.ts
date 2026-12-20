@@ -1036,12 +1036,19 @@ export class Pip {
 
     /**
      * A session as `session_read` shows it: its state, what waits and is scheduled there, and its newest entries, or
-     * (`before`) the entries before that one; with `pages`, a note says how to read older ones. It checks no person:
+     * (`before`) the entries before that one; with `pages`, a note says how to read older ones. `maxChars` bounds the
+     * whole text: the oldest entries go first, and the note then reads from the oldest one kept. It checks no person:
      * callers do (`read`, and a schedule's shaper, bound to its own session).
      */
     async readSession(
         id: ConversationId,
-        options: { entries?: number; answerFrom?: number; before?: number; pages?: boolean } = {},
+        options: {
+            entries?: number;
+            answerFrom?: number;
+            before?: number;
+            pages?: boolean;
+            maxChars?: number;
+        } = {},
     ): Promise<string> {
         const from = options.answerFrom ?? 0;
         const answerFrom = Number.isFinite(from) ? Math.max(0, Math.floor(from)) : 0;
@@ -1102,10 +1109,14 @@ export class Pip {
             ),
         );
         const lines: string[] = [];
+        // Where each entry's lines start, oldest first: a bound drops whole entries from the oldest.
+        const starts: { id: number; at: number }[] = [];
         const part = answerPart(answer, answerFrom, id);
         let shown = false;
 
         for (const entry of projected) {
+            starts.push({ id: entry.id, at: lines.length });
+
             if (entry.kind === "user") {
                 lines.push(
                     entry.presentation === undefined
@@ -1176,24 +1187,46 @@ export class Pip {
                   ]),
         ];
 
-        const oldest = page.items.at(-1)?.id;
-        const body =
-            answerFrom > 0
-                ? [`Pi: ${part.text}`]
-                : [...(before === undefined ? pending : []), ...lines];
-        const head = [
-            `#${String(sessionId)} ${quoted(meta.title ?? "New session")} · ${state}${meta.archived === true ? " · archived" : ""}`,
-            `Folder: ${snippet(meta.runner === undefined ? homePath(app.cwdOf(id)) : app.cwdOf(id), 300)}${meta.runner === undefined ? "" : ` on ${snippet(app.computerTitle(meta.runner), 120)}`}${meta.worktree === undefined ? "" : ` (worktree, branch ${snippet(meta.worktree.branch, 120)})`}`,
-            ...(before === undefined ? [] : [`Entries before ${String(before)}:`]),
-            "",
-            body.length === 0 ? "(no messages yet)" : fenced(body.join("\n")),
-            ...(part.note === undefined ? [] : [part.note]),
-            ...(options.pages !== true || page.next === undefined || oldest === undefined
-                ? []
-                : [`[older entries: read them with before ${String(oldest)}]`]),
-        ];
+        // `dropped`: how many of the oldest entries are left out; the note then reads from the oldest one kept.
+        const render = (dropped: number): string => {
+            const kept = dropped === 0 ? lines : lines.slice(starts[dropped]!.at);
+            const oldest = dropped === 0 ? page.items.at(-1)?.id : starts[dropped]!.id;
+            const more = dropped > 0 || page.next !== undefined;
+            const body =
+                answerFrom > 0
+                    ? [`Pi: ${part.text}`]
+                    : [...(before === undefined ? pending : []), ...kept];
+            const head = [
+                `#${String(sessionId)} ${quoted(meta.title ?? "New session")} · ${state}${meta.archived === true ? " · archived" : ""}`,
+                `Folder: ${snippet(meta.runner === undefined ? homePath(app.cwdOf(id)) : app.cwdOf(id), 300)}${meta.runner === undefined ? "" : ` on ${snippet(app.computerTitle(meta.runner), 120)}`}${meta.worktree === undefined ? "" : ` (worktree, branch ${snippet(meta.worktree.branch, 120)})`}`,
+                ...(before === undefined ? [] : [`Entries before ${String(before)}:`]),
+                "",
+                body.length === 0 ? "(no messages yet)" : fenced(body.join("\n")),
+                ...(part.note === undefined ? [] : [part.note]),
+                ...(options.pages !== true || !more || oldest === undefined
+                    ? []
+                    : [`[older entries: read them with before ${String(oldest)}]`]),
+            ];
 
-        return head.join("\n");
+            return head.join("\n");
+        };
+
+        let dropped = 0;
+        let text = render(0);
+
+        // Only the entries count against the bound: a page of Pi's last answer is one part already. The newest entry
+        // always stays.
+        while (
+            options.maxChars !== undefined &&
+            answerFrom === 0 &&
+            text.length > options.maxChars &&
+            dropped < starts.length - 1
+        ) {
+            dropped += 1;
+            text = render(dropped);
+        }
+
+        return text;
     }
 
     /**

@@ -31,6 +31,11 @@ const MAX_ATTEMPTS = 2;
 const MAX_TURNS = 30;
 /** The most characters a tool result gives the writer. */
 const RESULT_CHARS = 30_000;
+/**
+ * The bound of a `session_read` result: room under `RESULT_CHARS` for hidden values that get longer once they are taken
+ * out, so the cut at `RESULT_CHARS` never takes the newest entries or the paging note.
+ */
+const SESSION_CHARS = RESULT_CHARS - 2_000;
 /** The biggest file `read_file` reads. */
 const FILE_BYTES = 2_000_000;
 /** The most lines `read_file` gives at once, and the most names `list_files` gives. */
@@ -249,6 +254,7 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
     const tools = {
         session_read: (run: ScheduleShapeRun, args: Record<string, unknown>) =>
             run.readSession({
+                maxChars: SESSION_CHARS,
                 ...(typeof args.entries === "number" ? { entries: args.entries } : {}),
                 ...(typeof args.answerFrom === "number" ? { answerFrom: args.answerFrom } : {}),
                 ...(typeof args.before === "number" ? { before: args.before } : {}),
@@ -386,7 +392,7 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
             "",
             "The instruction, from whoever set up the schedule:",
             "<instruction>",
-            host.text.defang(schedule.text),
+            host.text.defang(run.redact(schedule.text)),
             "</instruction>",
             "",
             ...(run.lastSent === undefined
@@ -394,7 +400,7 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
                 : [
                       "The message it sent last time:",
                       "<last-message>",
-                      host.text.defang(run.lastSent),
+                      host.text.defang(run.redact(run.lastSent)),
                       "</last-message>",
                   ]),
             "",
@@ -427,6 +433,11 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
 
             if (reply.stopReason === "error" || reply.stopReason === "aborted") {
                 throw new Error(reply.errorMessage ?? `the model stopped (${reply.stopReason})`);
+            }
+
+            // Cut off at its output limit: what it wrote is not whole, so the instruction goes out instead.
+            if (reply.stopReason === "length") {
+                throw new Error("its answer reached the model's output limit");
             }
 
             messages.push(reply);

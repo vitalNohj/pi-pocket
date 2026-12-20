@@ -78,7 +78,13 @@ export const DEFAULT_SCHEDULE_LIMITS: Readonly<ScheduleLimits> = {
 export const SHAPED_CHARS = 12_000;
 
 /** What a shaper's session reading takes: as PiP's `session_read`, and `before` to page back through older entries. */
-export type SessionReadOptions = { entries?: number; answerFrom?: number; before?: number };
+export type SessionReadOptions = {
+    entries?: number;
+    answerFrom?: number;
+    before?: number;
+    /** The longest text: the oldest entries go first, and the paging note reads from the oldest one kept. */
+    maxChars?: number;
+};
 
 /**
  * One sending of an agentic schedule, as a shaper (`shapeMessage`) gets it: all of it bound to the schedule's own

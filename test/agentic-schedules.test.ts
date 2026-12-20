@@ -31,7 +31,7 @@ const MODULE = "agentic-schedules";
 const SECRET = "sk-very-secret-value-123";
 
 /** What the writer does now, by the instruction it gets: each test sets it. */
-let behave: "write" | "fail" | "slow" | "empty" | "hang" = "write";
+let behave: "write" | "fail" | "slow" | "empty" | "hang" | "length" = "write";
 /** How many writer requests began, and the tool results the writer saw. */
 let writerCalls = 0;
 const writerSaw: string[] = [];
@@ -69,6 +69,10 @@ const route: FauxResponseStep = async (request, options) => {
 
     if (behave === "empty") {
         return fauxAssistantMessage([fauxText("   ")]);
+    }
+
+    if (behave === "length") {
+        return fauxAssistantMessage([fauxText("WRITTEN: check the bu")], { stopReason: "length" });
     }
 
     if (behave === "slow") {
@@ -206,6 +210,10 @@ test("a writer that fails, answers nothing, or misses its deadline sends the ins
         ["fail", /The writer of this agentic schedule failed: provider down\./],
         ["empty", /The writer of this agentic schedule failed: it gave no message\./],
         [
+            "length",
+            /The writer of this agentic schedule failed: its answer reached the model's output limit\./,
+        ],
+        [
             "slow",
             /The writer of this agentic schedule failed: it did not finish within 5 seconds\./,
         ],
@@ -225,6 +233,7 @@ test("a writer that fails, answers nothing, or misses its deadline sends the ins
 
         assert.match(sent!, why, mode);
         assert.match(sent!, /watch the deploy/, `${mode}: the instruction goes out`);
+        assert.doesNotMatch(sent!, /WRITTEN/, `${mode}: no part of an answer goes out`);
     }
 
     setDeadline(300);
@@ -371,6 +380,61 @@ test("the writer's session reading pages back through older entries, a bounded p
     assert.match(body(older), /delta/);
     // PiP's own read keeps its old shape: no paging note.
     assert.doesNotMatch(await app.pip.readSession(id, { entries: 4 }), /older entries/);
+
+    // A bound keeps the newest entries and the note, which reads from the oldest entry kept.
+    const whole = await app.pip.readSession(id, { entries: 40, pages: true });
+    const bounded = await app.pip.readSession(id, {
+        entries: 40,
+        pages: true,
+        maxChars: whole.length - 40,
+    });
+
+    assert.ok(bounded.length <= whole.length - 40, "the bound holds");
+    assert.match(body(bounded), /foxtrot/, "the newest entry stays");
+    assert.doesNotMatch(body(bounded), /alpha/, "the oldest entry goes");
+    const from = Number(/\[older entries: read them with before (\d+)\]/.exec(bounded)?.[1]);
+
+    assert.ok(from > 0, "the note stays");
+    assert.match(
+        body(await app.pip.readSession(id, { entries: 40, before: from, pages: true })),
+        /alpha/,
+        "the note reads what the bound left out",
+    );
+});
+
+test("a hidden value in the instruction or the last message never reaches the writer", async () => {
+    behave = "write";
+    script = [];
+    writerPrompts.length = 0;
+    const id = await newSession(app, folder);
+
+    try {
+        await app.commands.schedule(id, owner(app), {
+            when: `every 20m use ${SECRET} to check the build`,
+            zone: "UTC",
+            agentic: true,
+        });
+        // The last message, as a server that wrote it before would keep it.
+        await app.harness.commit(async (tx) => {
+            const doc = await tx.doc(ScheduleDoc, id);
+
+            for (const item of Object.values(doc.items)) {
+                item.lastSent = `last time: ${SECRET}`;
+            }
+        }, context);
+        await restartLater(21);
+        await until(() => writerPrompts.length >= 1, "the writer to start", 20_000);
+        assert.ok(!writerPrompts[0]!.includes(SECRET), "the hidden value is taken out");
+        assert.match(writerPrompts[0]!, /use \[secret TOKEN\] to check the build/);
+        assert.match(writerPrompts[0]!, /last time: \[secret TOKEN\]/);
+        await until(async () => (await scheduled(id)).length === 1, "the written message");
+    } finally {
+        script = undefined;
+
+        for (const item of await items(id)) {
+            await app.schedules.cancel(id, item.id);
+        }
+    }
 });
 
 test("the deadline bounds the model's check and every tool call, not only the model's answers", async () => {
