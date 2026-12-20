@@ -1285,6 +1285,8 @@ export class Room {
                         skipped,
                         skippedAt,
                         compactBefore,
+                        agentic,
+                        lastNote,
                     } = schedule;
                     const held =
                         paused === undefined
@@ -1305,6 +1307,8 @@ export class Room {
                         ...(paused === undefined ? {} : { paused: paused.at, pausedBy: paused.by }),
                         ...(held === undefined ? {} : { held }),
                         ...(compactBefore === true ? { compactBefore } : {}),
+                        ...(agentic === true ? { agentic: true } : {}),
+                        ...(lastNote === undefined ? {} : { lastNote }),
                     };
                 }),
             // What a Stop held: each message's start and who wrote it, as the queue shows them.
