@@ -917,6 +917,17 @@ export class Schedules {
         };
         let shape: ScheduleShape | undefined;
 
+        // Asked again just before it starts, after what was awaited since the first check: a writer starts only in the
+        // window, so its checkpoint can stand for that after a restart. Past the window's end, none starts, and the
+        // commit that sends checks the window, as for any sending.
+        if (
+            kept === undefined &&
+            schedule.every !== undefined &&
+            outsideWindow(schedule.every, runtime.now(), schedule.zone)
+        ) {
+            return { ran: false };
+        }
+
         try {
             shape = await shaper(run);
         } catch (error) {

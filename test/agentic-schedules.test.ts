@@ -372,6 +372,46 @@ test("with the module off, an agentic repeat keeps the last window check, as any
     }
 });
 
+test("a writer never starts once the window closed during its setup, so no checkpoint outlives the window", async () => {
+    behave = "write";
+    script = [];
+    writerCalls = 0;
+    const id = await newSession(app, folder);
+    const hhmm = (at: number) => new Date(at).toISOString().slice(11, 16);
+    const from = Math.ceil((Date.now() + ahead) / 60_000) * 60_000 + 60_000;
+    const agentState = PocketApp.prototype.agentState;
+    let armed = false;
+
+    try {
+        await app.commands.schedule(id, owner(app), {
+            when: `every 10m between ${hhmm(from)} and ${hhmm(from + 20 * 60_000)} check the build`,
+            zone: "UTC",
+            agentic: true,
+        });
+
+        // The shaper's setup reads the agent's state: the window closes while it does.
+        PocketApp.prototype.agentState = function (this: PocketApp, ...args) {
+            if (armed) {
+                armed = false;
+                drift = 30 * 60_000;
+            }
+
+            return agentState.apply(this, args);
+        };
+
+        armed = true;
+        await restartLater((from - (Date.now() + ahead)) / 60_000 + 1);
+        await until(async () => (await items(id))[0]!.next > from + 20 * 60_000, "the next window");
+        assert.equal(writerCalls, 0, "no writer started past the window's end");
+        assert.deepEqual(await scheduled(id), [], "nothing went out after the window");
+    } finally {
+        PocketApp.prototype.agentState = agentState;
+        script = undefined;
+        drift = 0;
+        await app.commands.cancelSchedule(id, owner(app), (await items(id))[0]!.id).catch(() => {});
+    }
+});
+
 test("a schedule that is not agentic never meets the writer", async () => {
     behave = "write";
     writerCalls = 0;
