@@ -376,13 +376,9 @@ export class Schedules {
             state.run === schedule.runs &&
             state.shaped !== undefined;
 
-        // Due in its window but late past its end (the server was down, or PiP held it): it waits for the next run.
-        if (
-            !shapingStarted &&
-            schedule.every !== undefined &&
-            outsideWindow(schedule.every, runtime.now(), schedule.zone)
-        ) {
-            return runtime.commit(async (tx) => {
+        // Wait for the next run, and send nothing now.
+        const waitForNext = () =>
+            runtime.commit(async (tx) => {
                 const item = (await tx.doc(ScheduleDoc, conversationId)).items[id];
 
                 if (!ownedBy(item, runtime)) {
@@ -395,6 +391,14 @@ export class Schedules {
 
                 return { status: "running", checkpoint: { phase: "wait" } } as const;
             }, context);
+
+        // Due in its window but late past its end (the server was down, or PiP held it): it waits for the next run.
+        if (
+            !shapingStarted &&
+            schedule.every !== undefined &&
+            outsideWindow(schedule.every, runtime.now(), schedule.zone)
+        ) {
+            return waitForNext();
         }
 
         const userId = schedule.by ?? schedule.requestedBy;
@@ -451,6 +455,13 @@ export class Schedules {
             stopped === undefined && schedule.agentic === true
                 ? await this.#shape(schedule, state, runtime, context)
                 : { ran: false };
+
+        // The window closed before its writer could start: this time waits for the next run, also when the clock reads
+        // inside the window again by the commit. The instruction never goes out without the writer that would write it.
+        if (shaping.closed === true) {
+            return waitForNext();
+        }
+
         const shaped = shaping.shaped;
 
         // Sent in the commit that reads the schedule again, so an edit or cancel either comes first, and nothing goes
@@ -813,14 +824,15 @@ export class Schedules {
     /**
      * What an agentic schedule sends this time, from the newest shaper: kept in the task's state, so the same sending
      * after a restart finds what the shaper saved. `shaped` undefined sends the schedule's own message: with no shaper,
-     * or one that gives nothing or fails. `ran`: a shaper ran, and the sending started in its window.
+     * or one that gives nothing or fails. `ran`: a shaper ran, and the sending started in its window. `closed`: the
+     * window closed before a shaper could start, so this time sends nothing.
      */
     async #shape(
         schedule: Schedule,
         state: ScheduleState,
         runtime: Runtime,
         context: Context,
-    ): Promise<{ shaped?: Shaped; ran: boolean }> {
+    ): Promise<{ shaped?: Shaped; ran: boolean; closed?: true }> {
         const shaper = this.#shapers.at(-1);
 
         if (shaper === undefined) {
@@ -918,14 +930,14 @@ export class Schedules {
         let shape: ScheduleShape | undefined;
 
         // Asked again just before it starts, after what was awaited since the first check: a writer starts only in the
-        // window, so its checkpoint can stand for that after a restart. Past the window's end, none starts, and the
-        // commit that sends checks the window, as for any sending.
+        // window, so its checkpoint can stand for that after a restart. Past the window's end, none starts, and this
+        // time waits for the next run (`closed`).
         if (
             kept === undefined &&
             schedule.every !== undefined &&
             outsideWindow(schedule.every, runtime.now(), schedule.zone)
         ) {
-            return { ran: false };
+            return { ran: false, closed: true };
         }
 
         try {

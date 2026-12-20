@@ -412,6 +412,61 @@ test("a writer never starts once the window closed during its setup, so no check
     }
 });
 
+test("a window closed before the writer started sends nothing, even when the clock reads inside it again", async () => {
+    behave = "write";
+    script = [];
+    writerCalls = 0;
+    const id = await newSession(app, folder);
+    const hhmm = (at: number) => new Date(at).toISOString().slice(11, 16);
+    const from = Math.ceil((Date.now() + ahead) / 60_000) * 60_000 + 60_000;
+    const agentState = PocketApp.prototype.agentState;
+    const steeringUser = PocketApp.prototype.steeringUser;
+    let phase: "idle" | "setup" | "back" = "idle";
+
+    try {
+        await app.commands.schedule(id, owner(app), {
+            when: `every 10m between ${hhmm(from)} and ${hhmm(from + 20 * 60_000)} check the build`,
+            zone: "UTC",
+            agentic: true,
+        });
+
+        // The window closes while the shaper's setup runs, and the clock is corrected back before the commit.
+        PocketApp.prototype.agentState = function (this: PocketApp, ...args) {
+            if (phase === "setup") {
+                phase = "back";
+                drift = 30 * 60_000;
+            }
+
+            return agentState.apply(this, args);
+        };
+
+        PocketApp.prototype.steeringUser = function (this: PocketApp, ...args) {
+            if (phase === "back" && drift !== 0) {
+                drift = 0;
+            }
+
+            return steeringUser.apply(this, args);
+        };
+
+        phase = "setup";
+        await restartLater((from - (Date.now() + ahead)) / 60_000 + 1);
+        await until(async () => (await items(id))[0]!.next > Date.now() + ahead, "the next time");
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        assert.equal(writerCalls, 0, "no writer started");
+        assert.deepEqual(
+            await scheduled(id),
+            [],
+            "the instruction never went out without its writer",
+        );
+    } finally {
+        PocketApp.prototype.steeringUser = steeringUser;
+        PocketApp.prototype.agentState = agentState;
+        script = undefined;
+        drift = 0;
+        await app.commands.cancelSchedule(id, owner(app), (await items(id))[0]!.id).catch(() => {});
+    }
+});
+
 test("a schedule that is not agentic never meets the writer", async () => {
     behave = "write";
     writerCalls = 0;
