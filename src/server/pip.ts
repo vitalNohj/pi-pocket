@@ -179,6 +179,37 @@ function answerPart(
     size = ANSWER_CHARS,
     redact?: (text: string) => string,
 ): { text: string; note?: string } {
+    // Whether a page can begin or end at `at`: it is inside no hidden value, so each side's redaction takes out every
+    // value whole. A value is at most `MAX_HIDDEN` long, so text that far on each side tells. The text's start and end
+    // always fit.
+    const fits = (at: number) => {
+        if (redact === undefined || at <= 0 || at >= text.length) {
+            return true;
+        }
+
+        const start = Math.max(0, at - MAX_HIDDEN);
+        const stop = Math.min(text.length, at + MAX_HIDDEN);
+
+        return (
+            redact(text.slice(start, at)) + redact(text.slice(at, stop)) ===
+            redact(text.slice(start, stop))
+        );
+    };
+
+    // Never begin inside a hidden value: the start the writer asks for can be any number, not only a note's. It goes
+    // back to before the value.
+    if (!fits(from)) {
+        const asked = from;
+
+        while (from > Math.max(0, asked - MAX_HIDDEN) && !fits(from)) {
+            from -= 1;
+        }
+
+        if (!fits(from)) {
+            from = 0;
+        }
+    }
+
     let end = Math.min(text.length, from + size);
 
     // Never split a surrogate pair.
@@ -186,21 +217,10 @@ function answerPart(
         end -= 1;
     }
 
-    // Never end inside a hidden value: then neither page would take it out, and part of it would show. A value is at
-    // most `MAX_HIDDEN` long, so text that far on each side of the end tells. The end goes back to before the value;
-    // when the page has nothing before it, forward past it: the whole value goes, as its label. The text's end always
-    // fits.
+    // Never end inside a hidden value: then neither page would take it out, and part of it would show. The end goes
+    // back to before the value; when the page has nothing before it, forward past it: the whole value goes, as its
+    // label.
     if (redact !== undefined && end < text.length) {
-        const fits = (at: number) => {
-            const start = Math.max(from, at - MAX_HIDDEN);
-            const stop = Math.min(text.length, at + MAX_HIDDEN);
-
-            return (
-                redact(text.slice(start, at)) + redact(text.slice(at, stop)) ===
-                redact(text.slice(start, stop))
-            );
-        };
-
         let at = end;
 
         while (at > Math.max(from + 1, end - MAX_HIDDEN) && !fits(at)) {

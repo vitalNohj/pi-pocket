@@ -549,6 +549,20 @@ test("an answer page that shrinks below a hidden value's length takes the whole 
 
         assert.match(all, /Pi: \[big\]/, "the first page takes the whole value");
         assert.match(all, /SHRINK-END/);
+
+        // A start the writer makes up, inside the value: the page begins before it, and takes it whole.
+        for (const inside of [7, 1_000, 3_000]) {
+            const shown = await app.pip.readSession(id, {
+                answerFrom: inside,
+                pages: true,
+                maxChars: 3_000,
+                redact: (text) => app.hidden.replace(text, id),
+            });
+            const page = shown.slice(shown.indexOf("<session-output>"));
+
+            assert.ok(!page.includes("BIGSECRET"), `no part from ${inside}`);
+            assert.match(page, /Pi: \[big\]/, `the page from ${inside} takes the whole value`);
+        }
     } finally {
         for (const remove of removes) {
             remove();
