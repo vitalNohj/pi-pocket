@@ -333,6 +333,45 @@ test("with the module off, an agentic schedule sends its own text, as any schedu
     }
 });
 
+test("with the module off, an agentic repeat keeps the last window check, as any schedule does", async () => {
+    writerCalls = 0;
+    await app.setExtensionEnabled(owner(app), "agentic-schedules.ts", false);
+    const id = await newSession(app, folder);
+    const hhmm = (at: number) => new Date(at).toISOString().slice(11, 16);
+    const from = Math.ceil((Date.now() + ahead) / 60_000) * 60_000 + 60_000;
+    const steeringUser = PocketApp.prototype.steeringUser;
+    let armed = false;
+
+    try {
+        await app.commands.schedule(id, owner(app), {
+            when: `every 10m between ${hhmm(from)} and ${hhmm(from + 20 * 60_000)} look at the logs`,
+            zone: "UTC",
+            agentic: true,
+        });
+
+        // The first question after the first window check closes the window: the sending must not go out late.
+        PocketApp.prototype.steeringUser = function (this: PocketApp, ...args) {
+            if (armed) {
+                armed = false;
+                drift = 30 * 60_000;
+            }
+
+            return steeringUser.apply(this, args);
+        };
+
+        armed = true;
+        await restartLater((from - (Date.now() + ahead)) / 60_000 + 1);
+        await until(async () => (await items(id))[0]!.next > from + 20 * 60_000, "the next window");
+        assert.deepEqual(await scheduled(id), [], "nothing went out after the window");
+        assert.equal(writerCalls, 0);
+    } finally {
+        PocketApp.prototype.steeringUser = steeringUser;
+        drift = 0;
+        await app.setExtensionEnabled(owner(app), "agentic-schedules.ts", true);
+        await app.commands.cancelSchedule(id, owner(app), (await items(id))[0]!.id).catch(() => {});
+    }
+});
+
 test("a schedule that is not agentic never meets the writer", async () => {
     behave = "write";
     writerCalls = 0;
@@ -794,6 +833,95 @@ test("a writer reads no file once its person may no longer steer, and passes not
     } finally {
         script = undefined;
         PocketApp.prototype.envFor = envFor;
+    }
+});
+
+test("a writer starts no file operation once its person may no longer steer, also inside one tool", async () => {
+    behave = "write";
+    writerCalls = 0;
+    writerSaw.length = 0;
+    const id = await newSession(app, folder);
+    const gus = (await addPerson(app, "Gus3", "guest", undefined, folder)).user;
+    const reads: string[] = [];
+    const envFor = PocketApp.prototype.envFor;
+
+    // The right goes while read_file looks at the file: the read itself must not start.
+    script = [fauxToolCall("read_file", { path: "notes.txt" })];
+
+    PocketApp.prototype.envFor = function (this: PocketApp, conversationId: ConversationId) {
+        const env = envFor.call(this, conversationId);
+        const config = this.config;
+
+        return new Proxy(env, {
+            get(target, key) {
+                const value = Reflect.get(target, key, target) as unknown;
+
+                if (key === "fileInfo" || key === "readTextFile") {
+                    return async (...args: unknown[]) => {
+                        reads.push(key);
+                        const result = await (value as (...a: unknown[]) => Promise<unknown>).apply(
+                            target,
+                            args,
+                        );
+
+                        if (key === "fileInfo") {
+                            config.giveRole(gus.id, "viewer");
+                        }
+
+                        return result;
+                    };
+                }
+
+                return typeof value === "function"
+                    ? (value as (...a: unknown[]) => unknown).bind(target)
+                    : value;
+            },
+        });
+    };
+
+    try {
+        await app.commands.schedule(id, gus, {
+            when: "in 10m from Gus3",
+            zone: "UTC",
+            agentic: true,
+        });
+        await restartLater(11);
+        await until(async () => (await items(id)).length === 0, "the schedule to end");
+        assert.deepEqual(reads, ["fileInfo"], "the file is not read after the right is gone");
+        assert.equal(writerCalls, 1);
+        assert.deepEqual(writerSaw, []);
+        assert.deepEqual(await scheduled(id), [], "nothing went out");
+    } finally {
+        script = undefined;
+        PocketApp.prototype.envFor = envFor;
+    }
+});
+
+test("a restart after the window closed, while the writer worked, still sends that sending", async () => {
+    behave = "hang";
+    script = [];
+    writerCalls = 0;
+    const id = await newSession(app, folder);
+    const hhmm = (at: number) => new Date(at).toISOString().slice(11, 16);
+    const from = Math.ceil((Date.now() + ahead) / 60_000) * 60_000 + 60_000;
+
+    try {
+        await app.commands.schedule(id, owner(app), {
+            when: `every 10m between ${hhmm(from)} and ${hhmm(from + 20 * 60_000)} check the build`,
+            zone: "UTC",
+            agentic: true,
+        });
+        await restartLater((from - (Date.now() + ahead)) / 60_000 + 1);
+        await until(() => writerCalls === 1, "the writer to start in the window");
+        // The server goes down while the writer works, and comes back after the window closed.
+        behave = "write";
+        release?.();
+        await restartLater(40);
+        await until(async () => (await scheduled(id)).length === 1, "the message to go out");
+        assert.match((await scheduled(id))[0]!, /WRITTEN: check the build/);
+    } finally {
+        script = undefined;
+        await app.commands.cancelSchedule(id, owner(app), (await items(id))[0]!.id).catch(() => {});
     }
 });
 

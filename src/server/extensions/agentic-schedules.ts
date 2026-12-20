@@ -229,16 +229,55 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
         return ref;
     };
 
+    /**
+     * The session's files, each operation asked just before it starts whether the writer may still go on: its person may
+     * still steer, and no limit holds it. A tool's later steps are asked too, not only its first.
+     */
+    const files = (run: ScheduleShapeRun) => {
+        const may = () => {
+            const held = run.heldBack();
+
+            if (held !== undefined) {
+                throw new Error(held);
+            }
+        };
+
+        const env = run.env;
+
+        return {
+            canonicalPath: (...args: Parameters<typeof env.canonicalPath>) => {
+                may();
+
+                return env.canonicalPath(...args);
+            },
+            fileInfo: (...args: Parameters<typeof env.fileInfo>) => {
+                may();
+
+                return env.fileInfo(...args);
+            },
+            readTextFile: (...args: Parameters<typeof env.readTextFile>) => {
+                may();
+
+                return env.readTextFile(...args);
+            },
+            listDir: (...args: Parameters<typeof env.listDir>) => {
+                may();
+
+                return env.listDir(...args);
+            },
+        };
+    };
+
     /** A path in the session's folder, as its real path: refused when it is outside, also through a link. */
     const inFolder = async (run: ScheduleShapeRun, path: string, signal: AbortSignal) => {
         const context = withAbortSignal(signal, BACKGROUND_CONTEXT);
-        const root = await run.env.canonicalPath(run.cwd, context);
+        const root = await files(run).canonicalPath(run.cwd, context);
 
         if (!root.ok) {
             throw new Error(`The session's folder cannot be read: ${root.error.message}`);
         }
 
-        const real = await run.env.canonicalPath(join(root.value, path), context);
+        const real = await files(run).canonicalPath(join(root.value, path), context);
 
         if (!real.ok) {
             throw new Error(real.error.message);
@@ -269,7 +308,7 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
             }
 
             const { path, context } = await inFolder(run, args.path, signal);
-            const info = await run.env.fileInfo(path, context);
+            const info = await files(run).fileInfo(path, context);
 
             if (!info.ok) {
                 throw new Error(info.error.message);
@@ -283,7 +322,7 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
                 throw new Error(`${args.path} is too big to read (${info.value.size} bytes).`);
             }
 
-            const read = await run.env.readTextFile(path, context);
+            const read = await files(run).readTextFile(path, context);
 
             if (!read.ok) {
                 throw new Error(read.error.message);
@@ -311,7 +350,7 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
                 typeof args.path === "string" ? args.path : ".",
                 signal,
             );
-            const listed = await run.env.listDir(path, context);
+            const listed = await files(run).listDir(path, context);
 
             if (!listed.ok) {
                 throw new Error(listed.error.message);

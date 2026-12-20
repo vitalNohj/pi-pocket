@@ -367,8 +367,18 @@ export class Schedules {
             return runtime.commit(() => finished, context);
         }
 
+        // A shaper started on this sending before a restart: it kept something for it (`save`), and it only starts in
+        // the window. The window's end since then does not cost the sending, when a shaper runs for it again (`ran`);
+        // with none now, the commit that sends checks the window, as for any sending.
+        const shapingStarted =
+            schedule.agentic === true &&
+            state.phase === "send" &&
+            state.run === schedule.runs &&
+            state.shaped !== undefined;
+
         // Due in its window but late past its end (the server was down, or PiP held it): it waits for the next run.
         if (
+            !shapingStarted &&
             schedule.every !== undefined &&
             outsideWindow(schedule.every, runtime.now(), schedule.zone)
         ) {
@@ -437,8 +447,11 @@ export class Schedules {
         }
 
         // A shaper can take minutes: the commit that sends reads the schedule again, and asks again whether it may go.
-        const shaping = stopped === undefined && schedule.agentic === true;
-        const shaped = shaping ? await this.#shape(schedule, state, runtime, context) : undefined;
+        const shaping =
+            stopped === undefined && schedule.agentic === true
+                ? await this.#shape(schedule, state, runtime, context)
+                : { ran: false };
+        const shaped = shaping.shaped;
 
         // Sent in the commit that reads the schedule again, so an edit or cancel either comes first, and nothing goes
         // out, or after, and the message went out as it was. The request id makes a run again after a crash send once.
@@ -446,7 +459,7 @@ export class Schedules {
         // Stop, and then reads the schedule again. A sending its shaper took past the window's end still goes: the
         // window was open when it started (checked above), and the writer's minutes do not cost it its sending.
         await afterStops(
-            () => this.#sendNow(id, requestId, conversation, runtime, context, shaped, shaping),
+            () => this.#sendNow(id, requestId, conversation, runtime, context, shaped, shaping.ran),
             context,
         );
     }
@@ -799,19 +812,19 @@ export class Schedules {
 
     /**
      * What an agentic schedule sends this time, from the newest shaper: kept in the task's state, so the same sending
-     * after a restart finds what the shaper saved. Undefined, to send the schedule's own message, with no shaper or one
-     * that gives nothing or fails.
+     * after a restart finds what the shaper saved. `shaped` undefined sends the schedule's own message: with no shaper,
+     * or one that gives nothing or fails. `ran`: a shaper ran, and the sending started in its window.
      */
     async #shape(
         schedule: Schedule,
         state: ScheduleState,
         runtime: Runtime,
         context: Context,
-    ): Promise<Shaped | undefined> {
+    ): Promise<{ shaped?: Shaped; ran: boolean }> {
         const shaper = this.#shapers.at(-1);
 
         if (shaper === undefined) {
-            return undefined;
+            return { ran: false };
         }
 
         const app = this.#app;
@@ -914,7 +927,7 @@ export class Schedules {
 
             app.log(`schedule ${schedule.id}: its shaper failed: ${describe(error)}`);
 
-            return undefined;
+            return { ran: true };
         }
 
         const failure =
@@ -930,7 +943,7 @@ export class Schedules {
                   : "";
 
         if (text === "") {
-            return undefined;
+            return { ran: true };
         }
 
         const by = schedule.by === undefined ? undefined : app.config.userById(schedule.by);
@@ -939,7 +952,14 @@ export class Schedules {
                 ? `${SCHEDULED_PREFIX}${text}`
                 : app.commands.messageText(by, `${SCHEDULED_PREFIX}${text}`);
 
-        return { content, text, note: snippet(shape?.note ?? "a module wrote the message", 300) };
+        return {
+            ran: true,
+            shaped: {
+                content,
+                text,
+                note: snippet(shape?.note ?? "a module wrote the message", 300),
+            },
+        };
     }
 
     /** Whether a conversation is a PiP whose person cannot have it now (its extension is off). */
