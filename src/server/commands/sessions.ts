@@ -929,12 +929,7 @@ export class SessionCommands {
                     "worktrees",
                     remote.scope.id,
                 );
-                const made = await createWorktree(cwd, folder, label, access, {
-                    // The owner can turn new worktrees off while the computer reads the filter settings.
-                    beforeGit: () => this.#requireWorktreeCreationAllowed(),
-                    created: () => undefined,
-                    check: () => undefined,
-                });
+                const made = await createWorktree(cwd, folder, label, access);
 
                 try {
                     return await create(made);
@@ -1156,8 +1151,6 @@ export class SessionCommands {
                     pending = { file: this.#pending(worktree), tree: worktree };
                 },
                 created: (worktree) => storage.recordWorktree(worktree.path),
-                // The owner can turn new worktrees off while the filter settings are read: asked again right before git.
-                beforeGit: () => this.#requireWorktreeCreationAllowed(),
                 check: (worktree) => this.#checkWorktree(worktree),
                 log: (line) => this.#app.log(line),
             });

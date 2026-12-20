@@ -3,19 +3,11 @@
  * it on every update, and the branches it could switch to, for the branch sheet. Switching is `git switch`: changes
  * not yet committed go along to the other branch, and git refuses when the switch would overwrite them.
  */
-import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseStatus } from "./changes.ts";
 import { type FolderAccess, localAccess } from "./folder-access.ts";
-import {
-    FilterRefusedError,
-    GitError,
-    gitWithoutRepoFilters,
-    REPO_FILTERS_OFF_ENV,
-    repoFilterNames,
-    repoFiltersOff,
-} from "./git.ts";
+import { GitError, gitWithoutRepoFilters } from "./git.ts";
 
 /** What a folder has checked out: a branch (one with no commits yet included), or a commit with no branch. */
 export type Head = { branch: string } | { detached: string };
@@ -304,7 +296,6 @@ export async function switchBranch(
     cwd: string,
     target: { name: string; create?: boolean; track?: string },
     access: FolderAccess = localAccess,
-    check?: () => void,
 ): Promise<void> {
     const args =
         target.track !== undefined
@@ -315,20 +306,9 @@ export async function switchBranch(
               : ["switch", "--no-guess", target.name];
 
     try {
-        // Switching writes out only the files that differ between the two branches: `refuseFilteredSwitch` refuses it
-        // when one goes through a filter the repository names. Git still reads the files that stay (to see they did
-        // not change), with those filters off, so no program the repository names runs.
-        await refuseFilteredSwitch(cwd, target, access);
-        // The filter settings are read first; then `check` (who may still switch it), with nothing awaited before git.
-        const off = await repoFiltersOff(access.git, cwd, { timeoutMs: GIT_TIMEOUT_MS });
-
-        check?.();
-        await access.git(cwd, [...off, ...args], {
-            timeoutMs: GIT_TIMEOUT_MS,
-            env: { ...REPO_FILTERS_OFF_ENV },
-        });
+        await gitIn(access)(cwd, args);
     } catch (error) {
-        if (!(error instanceof GitError) || error instanceof FilterRefusedError) {
+        if (!(error instanceof GitError)) {
             throw error;
         }
 
@@ -338,90 +318,6 @@ export async function switchBranch(
         );
     }
 }
-
-/**
- * Refuse a switch that would write out a file that a filter the repository names covers (in the files checked out now
- * or in the branch's): Pocket does not run such a program, and git would stop at that file after it wrote others.
- */
-async function refuseFilteredSwitch(
-    cwd: string,
-    target: { name: string; create?: boolean; track?: string },
-    access: FolderAccess,
-): Promise<void> {
-    const names = await repoFilterNames(access.git, cwd, { timeoutMs: GIT_TIMEOUT_MS });
-
-    // A new branch from what is checked out writes nothing.
-    if (names.size === 0 || (target.create === true && target.track === undefined)) {
-        return;
-    }
-
-    const to =
-        target.track !== undefined ? `refs/remotes/${target.track}` : `refs/heads/${target.name}`;
-    const run = gitIn(access);
-    // `diff --name-only` names paths from the top of the repository, and `check-attr` reads paths from its own folder:
-    // both run at the top, so a session in a subfolder checks the same files. `--no-relative`: a `diff.relative`
-    // setting changes none of them.
-    const top = (await run(cwd, ["rev-parse", "--show-toplevel"])).trim();
-    const changed = (
-        await run(top, [
-            "diff",
-            "--name-only",
-            "--no-relative",
-            "-z",
-            "--no-renames",
-            "HEAD",
-            to,
-            "--",
-        ])
-    )
-        .split("\0")
-        .filter((path) => path !== "");
-
-    if (changed.length === 0) {
-        return;
-    }
-
-    // Each path with its filter, by the attributes of both sides (`.gitattributes` can change with the branch). Each
-    // side is read into an index of Pocket's own, apart from the repository's, and `check-attr --cached` reads it:
-    // `check-attr --source` would do it in one, but git has it only since 2.40 (Debian 12, under the Docker image, has
-    // 2.39). The paths go as arguments, a batch at a time: a computer's folder access passes no input.
-    const gitDir = (await run(top, ["rev-parse", "--absolute-git-dir"])).trim();
-    const index = access.path.join(gitDir, `pocket-attributes-${randomUUID()}.index`);
-    const inIndex = (args: string[]) =>
-        access.git(top, args, { timeoutMs: GIT_TIMEOUT_MS, env: { GIT_INDEX_FILE: index } });
-
-    try {
-        for (const source of ["HEAD", to]) {
-            await inIndex(["read-tree", source]);
-
-            for (let start = 0; start < changed.length; start += ATTR_BATCH) {
-                const attributes = (
-                    await inIndex([
-                        "check-attr",
-                        "--cached",
-                        "-z",
-                        "filter",
-                        "--",
-                        ...changed.slice(start, start + ATTR_BATCH),
-                    ])
-                ).split("\0");
-
-                for (let i = 0; i + 2 < attributes.length; i += 3) {
-                    const filter = attributes[i + 2]!;
-
-                    if (names.has(filter)) {
-                        throw new FilterRefusedError(filter, "switch the branch", undefined);
-                    }
-                }
-            }
-        }
-    } finally {
-        await access.remove(index).catch(() => undefined);
-    }
-}
-
-/** How many paths one `git check-attr` names (`refuseFilteredSwitch`). */
-const ATTR_BATCH = 200;
 
 /** Git's message without its hints and its closing "Aborting": what went wrong, and the files it names. */
 function cleanMessage(message: string): string {

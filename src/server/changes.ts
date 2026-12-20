@@ -9,13 +9,7 @@ import { access as accessFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { type FolderAccess, limitParallel, localAccess, Unreachable } from "./folder-access.ts";
-import {
-    GitError,
-    type GitOptions,
-    REPO_FILTERS_OFF_ENV,
-    repoFilterNames,
-    repoFiltersOff,
-} from "./git.ts";
+import { GitError, type GitOptions, REPO_FILTERS_OFF_ENV, repoFiltersOff } from "./git.ts";
 import type { ClientEntry } from "./projection.ts";
 
 /** How a file changed, as git sees it: `new` is a file git does not track yet. */
@@ -71,7 +65,7 @@ const MAX_FALLBACK_BATCHES = 32;
 const GIT_TIMEOUT_MS = 15_000;
 
 /** The git commands of Changes that read files, where git runs a filter a repository names. */
-const READS_FILES = new Set(["status", "diff", "add", "restore"]);
+const READS_FILES = new Set(["status", "diff", "add"]);
 
 /** The command of a git argument list: its first word after the `-c` settings. */
 function commandOf(args: readonly string[]): string | undefined {
@@ -1187,17 +1181,15 @@ async function diffOfNow(
 /**
  * Put one changed file back as the last commit has it: edits undone, a deleted file back, a new file gone. As with
  * `diffOf`, only a file git lists as changed, so the path cannot point anywhere else; with `onlyHere`, only one in
- * `cwd`. A renamed file is left alone, as undoing it changes two paths. `check` (who may still undo it) runs after
- * the reads, right before the file or the index changes, with nothing awaited between.
+ * `cwd`. A renamed file is left alone, as undoing it changes two paths.
  */
 export function revertFile(
     cwd: string,
     path: string,
     onlyHere = false,
     access: FolderAccess = localAccess,
-    check: () => void = () => {},
 ): Promise<ChangeKind> {
-    return inChangesScan(() => revertFileNow(cwd, path, onlyHere, access, check));
+    return inChangesScan(() => revertFileNow(cwd, path, onlyHere, access));
 }
 
 async function revertFileNow(
@@ -1205,7 +1197,6 @@ async function revertFileNow(
     path: string,
     onlyHere: boolean,
     access: FolderAccess,
-    check: () => void,
 ): Promise<ChangeKind> {
     const git = gitIn(access);
     const { root, change, hasHead } = await changeOf(access, cwd, path, onlyHere);
@@ -1223,7 +1214,6 @@ async function revertFileNow(
     }
 
     if (kind === "new") {
-        check();
         await access.remove(file);
 
         return kind;
@@ -1238,29 +1228,12 @@ async function revertFileNow(
 
     if ((kind === "added" && !inHead) || !hasHead) {
         // Added since the last commit (or there is no commit): out of the index, then gone.
-        check();
         await git(root, ["rm", "--cached", "--quiet", "--force", "--", path]);
         await access.remove(file);
 
         return kind;
     }
 
-    // Putting the file back writes it out through its filter (smudge), which stays off here: a file whose filter the
-    // repository names would come back as git stores it, not as it was. Git, which runs the filter, is the place.
-    const filter = (
-        await git(root, ["check-attr", "-z", "filter", "--", path], { timeoutMs: GIT_TIMEOUT_MS })
-    ).split("\0")[2];
-
-    if (
-        filter !== undefined &&
-        (await repoFilterNames(access.git, root, { timeoutMs: GIT_TIMEOUT_MS })).has(filter)
-    ) {
-        throw new Error(
-            `This file goes through the repository's "${filter}" filter, which Pocket does not run: undo it with git.`,
-        );
-    }
-
-    check();
     await git(root, ["restore", "--source=HEAD", "--staged", "--worktree", "--", path]);
 
     return kind;

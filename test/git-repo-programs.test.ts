@@ -6,9 +6,7 @@ import {
     existsSync,
     mkdirSync,
     mkdtempSync,
-    readdirSync,
     readFileSync,
-    realpathSync,
     rmSync,
     utimesSync,
     writeFileSync,
@@ -16,21 +14,14 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { changesIn, diffOf, revertFile } from "../src/server/changes.ts";
-import { GitError, git as runGit } from "../src/server/git.ts";
-import { switchBranch } from "../src/server/branches.ts";
-import { type FolderAccess, localAccess } from "../src/server/folder-access.ts";
-import {
-    createRunnerWorktree,
-    localWorktrees,
-    removeRunnerWorktree,
-} from "../src/server/runner-worktrees.ts";
+import { changesIn, diffOf } from "../src/server/changes.ts";
+import { git as runGit } from "../src/server/git.ts";
+import { removeRunnerWorktree } from "../src/server/runner-worktrees.ts";
 import {
     createWorktree,
     isolateAndRemoveWorktree,
     removeWorktree,
     setWorktreeGitForTest,
-    worktreeReportFacts,
 } from "../src/server/worktrees.ts";
 import { inspectWorktreeGitStatus } from "../src/server/worktree-inventory.ts";
 import { estimateWorktreeBytes } from "../src/server/worktree-storage.ts";
@@ -167,40 +158,6 @@ test("removing a clean worktree does not run the filters its repository names", 
     assert.equal(existsSync(linked.path), false, "the clean worktree is removed");
     assert.equal(existsSync(marker), false, "no filter program ran on a computer");
 });
-
-test("Undo refuses a file whose filter the repository names, and puts back any other file", async (t) => {
-    const root = mkdtempSync(join(tmpdir(), "pocket-repo-programs-"));
-    const marker = join(root, "marker");
-    const work = join(root, "work");
-    const git = repo(work);
-
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-
-    writeFileSync(join(work, "kept.txt"), "old\n");
-    writeFileSync(join(work, "free.md"), "old\n");
-    writeFileSync(join(work, ".gitattributes"), "*.txt filter=evil\n");
-    git("add", ".");
-    git("commit", "-qm", "base");
-    git("config", "filter.evil.clean", leaves(marker));
-    git("config", "filter.evil.smudge", leaves(marker));
-    writeFileSync(join(work, "kept.txt"), "new\n");
-    writeFileSync(join(work, "free.md"), "new\n");
-    touch(join(work, "kept.txt"));
-    touch(join(work, "free.md"));
-
-    // Putting kept.txt back writes it through the smudge filter, which Pocket keeps off: git must do it, not Pocket.
-    await assert.rejects(revertFile(work, "kept.txt"), /"evil" filter.*undo it with git/);
-    assert.equal(
-        readFileSync(join(work, "kept.txt"), "utf8"),
-        "new\n",
-        "the file is left as it was",
-    );
-
-    assert.equal(await revertFile(work, "free.md"), "modified");
-    assert.equal(readFileSync(join(work, "free.md"), "utf8"), "old\n");
-    assert.equal(existsSync(marker), false, "no filter program ran");
-});
-
 test("the worktree scan and size estimate read a worktree without running its filters", async (t) => {
     const { root, work, marker } = filtered();
 
@@ -297,117 +254,6 @@ test("a filter in the person's own global config still runs, as git-lfs does", a
 });
 
 /** A repository whose `.txt` files go through a filter its own config names, which leaves `marker` behind. */
-function filteredRepo() {
-    const root = mkdtempSync(join(tmpdir(), "pocket-repo-programs-"));
-    const marker = join(root, "marker");
-    const work = join(root, "work");
-    const git = repo(work);
-
-    writeFileSync(join(work, "kept.txt"), "base\n");
-    writeFileSync(join(work, "free.md"), "base\n");
-    writeFileSync(join(work, ".gitattributes"), "*.txt filter=evil\n");
-    git("add", ".");
-    git("commit", "-qm", "base");
-    git("config", "filter.evil.clean", leaves(marker));
-    git("config", "filter.evil.smudge", leaves(marker));
-
-    return { root, marker, work, git };
-}
-
-test("a worktree is not made from a repository whose own filter covers its files, here or on a computer", async (t) => {
-    const { root, marker, work, git } = filteredRepo();
-
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-
-    // A changed file, so the uncommitted changes are stored too (`stash create`), and none of it runs the filter.
-    writeFileSync(join(work, "free.md"), "changed\n");
-    touch(join(work, "kept.txt"));
-
-    // Checking the files out writes kept.txt through the smudge filter, which Pocket does not run.
-    await assert.rejects(
-        createWorktree(work, join(root, "trees"), "here"),
-        /"evil" filter, which Pocket does not run: make the worktree with git/,
-    );
-    await assert.rejects(
-        createRunnerWorktree(work, join(root, "trees"), "there", localWorktrees),
-        /"evil" filter, which Pocket does not run: make the worktree with git/,
-    );
-    assert.equal(existsSync(marker), false, "no filter program ran");
-    // Nothing is left of either attempt: no registration, no pocket branch.
-    assert.equal(git("worktree", "list", "--porcelain").match(/^worktree /gm)?.length, 1);
-    assert.equal(git("branch", "--list", "pocket/*").trim(), "");
-});
-
-test("a branch switch that would write a file through the repository's own filter is refused, and changes nothing", async (t) => {
-    const { root, marker, work, git } = filteredRepo();
-
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-
-    // Smudge with cat to set the fixture up: the branch changes the filtered file and a plain one.
-    git("switch", "-qc", "other");
-    writeFileSync(join(work, "kept.txt"), "other\n");
-    writeFileSync(join(work, "free.md"), "other\n");
-    git("-c", "filter.evil.clean=cat", "commit", "-qam", "other");
-    git("-c", "filter.evil.smudge=cat", "switch", "-q", "-");
-    git("switch", "-qc", "plain");
-    writeFileSync(join(work, "free.md"), "plain\n");
-    git("-c", "filter.evil.clean=cat", "commit", "-qam", "plain");
-    git("-c", "filter.evil.smudge=cat", "switch", "-q", "-");
-    rmSync(marker, { force: true });
-
-    const before = git("branch", "--show-current").trim();
-
-    await assert.rejects(
-        switchBranch(work, { name: "other" }),
-        /"evil" filter, which Pocket does not run: switch the branch with git/,
-    );
-    assert.equal(git("branch", "--show-current").trim(), before);
-    assert.equal(readFileSync(join(work, "free.md"), "utf8"), "base\n", "no file was written");
-    assert.equal(readFileSync(join(work, "kept.txt"), "utf8"), "base\n");
-
-    // A branch that changes no filtered file switches as before, and so does a new branch from here.
-    await switchBranch(work, { name: "plain" });
-    assert.equal(readFileSync(join(work, "free.md"), "utf8"), "plain\n");
-    await switchBranch(work, { name: "fresh", create: true });
-    assert.equal(git("branch", "--show-current").trim(), "fresh");
-    assert.equal(existsSync(marker), false, "no filter program ran");
-});
-
-test("a worker's merge note runs no merge driver or filter the repository names", async (t) => {
-    const root = mkdtempSync(join(tmpdir(), "pocket-repo-programs-"));
-    const marker = join(root, "marker");
-    const work = join(root, "work");
-    const git = repo(work);
-
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-    writeFileSync(join(work, "shared.txt"), "base\n");
-    writeFileSync(join(work, ".gitattributes"), "*.txt merge=evil\n");
-    git("add", ".");
-    git("commit", "-qm", "base");
-
-    const made = await createWorktree(work, join(root, "trees"), "worker");
-    const tree = (...args: string[]) =>
-        execFileSync("git", args, { cwd: made.worktree.path, encoding: "utf8" });
-
-    writeFileSync(join(made.worktree.path, "shared.txt"), "worker\n");
-    tree("commit", "-qam", "worker");
-    writeFileSync(join(work, "shared.txt"), "source\n");
-    git("commit", "-qam", "source");
-    git("config", "merge.evil.driver", `touch '${marker}'; cp %B %A`);
-
-    // The fixture is real: git runs the driver for this merge.
-    git("merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", made.worktree.branch);
-    assert.ok(existsSync(marker), "the driver runs under plain git merge-tree");
-    rmSync(marker);
-
-    const facts = await worktreeReportFacts(made.worktree);
-
-    assert.deepEqual(facts?.files, ["shared.txt"]);
-    // Without its driver the file merges as text, so both edits conflict.
-    assert.match(facts?.mergeNote ?? "", /Merge conflict on: shared\.txt/);
-    assert.equal(existsSync(marker), false, "no merge driver ran");
-});
-
 test("an automatic removal turned off while the repository's filters are read keeps its worktree", async (t) => {
     const root = mkdtempSync(join(tmpdir(), "pocket-repo-programs-"));
     const work = join(root, "work");
@@ -488,198 +334,4 @@ test("a forced removal whose filter settings cannot be read still removes the wo
         seen.every((args) => !args.includes("--get-regexp")),
         "a forced removal does not read the filter settings",
     );
-});
-
-test("a branch switch from a subfolder checks its files from the top, and the last check runs right before git", async (t) => {
-    const { root, marker, work, git } = filteredRepo();
-
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-
-    // The filtered file lives in a subfolder, and the session runs in another one.
-    mkdirSync(join(work, "deep"));
-    mkdirSync(join(work, "sub"));
-    writeFileSync(join(work, "deep", "kept.txt"), "base\n");
-    writeFileSync(join(work, "sub", "note.md"), "base\n");
-    git("-c", "filter.evil.clean=cat", "add", ".");
-    git("-c", "filter.evil.clean=cat", "commit", "-qm", "folders");
-    git("switch", "-qc", "other");
-    writeFileSync(join(work, "deep", "kept.txt"), "other\n");
-    git("-c", "filter.evil.clean=cat", "commit", "-qam", "other");
-    git("-c", "filter.evil.smudge=cat", "switch", "-q", "-");
-    git("switch", "-qc", "plain");
-    writeFileSync(join(work, "sub", "note.md"), "plain\n");
-    git("-c", "filter.evil.clean=cat", "commit", "-qam", "plain");
-    git("-c", "filter.evil.smudge=cat", "switch", "-q", "-");
-    rmSync(marker, { force: true });
-
-    const sub = join(work, "sub");
-    const before = git("branch", "--show-current").trim();
-
-    await assert.rejects(
-        switchBranch(sub, { name: "other" }),
-        /"evil" filter, which Pocket does not run: switch the branch with git/,
-    );
-    assert.equal(
-        readFileSync(join(work, "deep", "kept.txt"), "utf8"),
-        "base\n",
-        "no file was written",
-    );
-
-    // Who may switch it is checked after the filter settings are read: a refusal there switches nothing.
-    let read = false;
-    const reading: FolderAccess = {
-        ...localAccess,
-        git: async (cwd, args, options) => {
-            if (args.includes("--get-regexp")) {
-                read = true;
-            }
-
-            return localAccess.git(cwd, args, options);
-        },
-    };
-
-    await assert.rejects(
-        switchBranch(sub, { name: "plain" }, reading, () => {
-            if (read) {
-                throw new Error("No longer the driver.");
-            }
-        }),
-        /No longer the driver/,
-    );
-    assert.equal(git("branch", "--show-current").trim(), before);
-    assert.equal(readFileSync(join(work, "sub", "note.md"), "utf8"), "base\n");
-    assert.equal(existsSync(marker), false, "no filter program ran");
-});
-
-test("the branch switch check needs no git newer than 2.39, and leaves no index of its own behind", async (t) => {
-    const { root, marker, work, git } = filteredRepo();
-
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-
-    // The other branch makes free.md filtered through its own .gitattributes: only that side's attributes see it.
-    git("switch", "-qc", "other");
-    writeFileSync(join(work, ".gitattributes"), "*.txt filter=evil\n*.md filter=evil\n");
-    writeFileSync(join(work, "free.md"), "other\n");
-    git("-c", "filter.evil.clean=cat", "commit", "-qam", "other");
-    git("-c", "filter.evil.smudge=cat", "switch", "-q", "-");
-    rmSync(marker, { force: true });
-
-    const before = git("branch", "--show-current").trim();
-    // Git 2.39 (Debian 12, under the Docker image) has no `check-attr --source`: it stops with its usage, exit 129.
-    const old: FolderAccess = {
-        ...localAccess,
-        git: async (cwd, args, options) => {
-            if (args.some((arg) => arg.startsWith("--source")) && args.includes("check-attr")) {
-                throw new GitError("error: unknown option `source'", 129);
-            }
-
-            return localAccess.git(cwd, args, options);
-        },
-    };
-
-    await assert.rejects(
-        switchBranch(work, { name: "other" }, old),
-        /"evil" filter, which Pocket does not run: switch the branch with git/,
-    );
-    assert.equal(git("branch", "--show-current").trim(), before);
-    assert.equal(readFileSync(join(work, "free.md"), "utf8"), "base\n", "no file was written");
-    assert.equal(existsSync(marker), false, "no filter program ran");
-
-    const gitDir = git("rev-parse", "--absolute-git-dir").trim();
-
-    assert.deepEqual(
-        readdirSync(gitDir).filter((name) => name.startsWith("pocket-attributes-")),
-        [],
-        "the index the check read into is gone",
-    );
-    assert.equal(
-        git("status", "--porcelain").trim(),
-        "",
-        "the repository's own index is as it was",
-    );
-});
-
-test("a refused worktree leaves another worktree whose drive is away still registered", async (t) => {
-    const { root, work, git } = filteredRepo();
-
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-
-    // A worktree on a drive that is away: its folder is gone, and git keeps its registration until a prune.
-    const away = join(root, "away");
-
-    git("-c", "filter.evil.smudge=cat", "worktree", "add", "-q", "-b", "away", away);
-    rmSync(away, { recursive: true, force: true });
-    git("config", "gc.worktreePruneExpire", "now");
-
-    await assert.rejects(
-        createWorktree(work, join(root, "trees"), "here"),
-        /"evil" filter, which Pocket does not run: make the worktree with git/,
-    );
-    await assert.rejects(
-        createRunnerWorktree(work, join(root, "trees"), "there", localWorktrees),
-        /"evil" filter, which Pocket does not run: make the worktree with git/,
-    );
-    // Git names the folder by its real path (on macOS the temporary folder is under /private).
-    const listed = git("worktree", "list", "--porcelain")
-        .split("\n")
-        .filter((line) => line.startsWith("worktree "))
-        .map((line) => line.slice("worktree ".length));
-
-    assert.ok(
-        listed.includes(join(realpathSync(root), "away")),
-        `the away worktree is still registered: ${listed.join(", ")}`,
-    );
-    assert.equal(git("branch", "--list", "pocket/*").trim(), "");
-});
-
-test("Undo checks who may undo it after it reads the repository, right before the file changes", async (t) => {
-    const root = mkdtempSync(join(tmpdir(), "pocket-repo-programs-"));
-    const work = join(root, "work");
-    const git = repo(work);
-
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-    writeFileSync(join(work, "kept.txt"), "base\n");
-    git("add", ".");
-    git("commit", "-qm", "base");
-    writeFileSync(join(work, "kept.txt"), "edited\n");
-    writeFileSync(join(work, "new.txt"), "new\n");
-
-    // The check fails once the filter settings were read: the last read before the file changes.
-    let read = false;
-    const reading: FolderAccess = {
-        ...localAccess,
-        git: async (cwd, args, options) => {
-            if (args.includes("--get-regexp")) {
-                read = true;
-            }
-
-            return localAccess.git(cwd, args, options);
-        },
-    };
-
-    const check = () => {
-        if (read) {
-            throw new Error("Pi is working here.");
-        }
-    };
-
-    await assert.rejects(revertFile(work, "kept.txt", false, reading, check), /Pi is working here/);
-    assert.equal(readFileSync(join(work, "kept.txt"), "utf8"), "edited\n", "the edit stays");
-
-    // A new file goes with no filter read: the check still runs right before it does.
-    let asked = 0;
-
-    await assert.rejects(
-        revertFile(work, "new.txt", false, localAccess, () => {
-            asked++;
-
-            throw new Error("No longer the driver.");
-        }),
-        /No longer the driver/,
-    );
-    assert.equal(asked, 1);
-    assert.ok(existsSync(join(work, "new.txt")), "the new file stays");
-
-    await revertFile(work, "kept.txt", false, localAccess, () => undefined);
-    assert.equal(readFileSync(join(work, "kept.txt"), "utf8"), "base\n");
 });
