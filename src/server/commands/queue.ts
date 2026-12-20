@@ -199,10 +199,13 @@ export class RunQueue {
      * run has an abort mark (a Stop before a restart, a spend limit's), so the message goes in once the run has ended.
      * A message also waits for each Interrupt under way (`pocket.interrupt`), so it goes in behind the Interrupt's
      * message and the ones it restores. An Interrupt's own admissions (`behindInterrupts: false`) wait for no
-     * Interrupt, and not for the run one stops: that Interrupt sends its message once the run has ended.
+     * Interrupt, and not for the run one stops: that Interrupt sends its message once the run has ended. In a session
+     * its lead fenced (`linked-sessions.ts` `quiesce`) it refuses every admission, from any path, with `FENCED`.
      */
     async gate(tx: Tx, id: ConversationId, behindInterrupts = true): Promise<void> {
         const harness = this.#app.harness;
+
+        await this.#app.requireUnfenced(tx, id);
 
         if (this.#stopping.has(id)) {
             throw new StopUnderway(() => this.stopped(id));

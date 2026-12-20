@@ -104,7 +104,7 @@ import {
     SurfacesDoc,
     TurnsDoc,
 } from "./docs.ts";
-import { describe, HttpError } from "./errors.ts";
+import { describe, FENCED, HttpError } from "./errors.ts";
 import { ExtensionCommands } from "./extension-commands.ts";
 import { ExtensionWebs } from "./extension-web.ts";
 import { FolderFavorites } from "./folder-favorites.ts";
@@ -1778,10 +1778,12 @@ export class PocketApp {
             (file) => this.config.extensionChoice(file),
             {
                 webs: this.webs,
-                hostFor: (file, mayGiveExtraPaths) => ({
+                hostFor: (file, mayGiveExtraPaths, source) => ({
                     ...host,
                     linkedSessions: this.linkedSessions.forExtension(
                         () => mayGiveExtraPaths() && extensionExtraFolders(this, file),
+                        file,
+                        source === "drop-in",
                     ),
                 }),
                 // What a module's load says can name the server's folders, or quote a provider: the owner's to read.
@@ -5468,13 +5470,14 @@ export class PocketApp {
      * until someone renews it, and those two hear it once. A revoke ends it then, so the 7 days count from the revoke. A
      * session with no approval at all (from before approvals) counts as ended when the switch went on, or when it
      * started if that was later. Who is in charge of its computer, and a PiP, never need one. On a blocked computer
-     * (`access.ts` `blocked`) no task runs: they wait until its linker prompts again.
+     * (`access.ts` `blocked`) no task runs: they wait until its linker prompts again. In a fenced session (`fenced`)
+     * none runs either.
      */
     tasksMayRun(id: ConversationId): boolean {
         const root = String(this.rootOf(id));
         const facts = this.policy.session(root);
 
-        if (facts === undefined || this.policy.blocked(facts.computer)) {
+        if (facts === undefined || this.policy.blocked(facts.computer) || this.fenced(id)) {
             return false;
         }
 
@@ -5825,6 +5828,8 @@ export class PocketApp {
             } else {
                 this.#requireLive(id, user);
             }
+        } else if (this.fenced(id)) {
+            throw new HttpError(409, FENCED);
         } else if (!this.tasksMayRun(id)) {
             throw new HttpError(
                 403,
@@ -5963,6 +5968,8 @@ export class PocketApp {
 
         if (task !== true) {
             this.#requireLive(id, user);
+        } else if (this.fenced(id)) {
+            throw new HttpError(409, FENCED);
         } else if (!this.tasksMayRun(id)) {
             throw new HttpError(
                 403,
@@ -7320,6 +7327,30 @@ export class PocketApp {
     /** The catalogue entry of a session; undefined for subagents and other conversations. */
     sessionMeta(id: ConversationId): SessionMeta | undefined {
         return this.#sessions[String(id)];
+    }
+
+    /**
+     * Whether its lead fenced the session `id` belongs to (`SessionMeta.linkedFence`, set by `linked-sessions.ts`
+     * `quiesce`): nothing new may start in it. From the last catalogue this server saw; a save checks `fencedIn`.
+     */
+    fenced(id: ConversationId): boolean {
+        return this.#sessions[String(this.rootOf(id))]?.linkedFence !== undefined;
+    }
+
+    /** `fenced`, read in the save `tx`, so a fence saved before it refuses what the save would start. */
+    async fencedIn(tx: Tx, id: ConversationId): Promise<boolean> {
+        const sessions = this.#scopes.has(tx)
+            ? await this.sessionsIn(tx)
+            : await tx.doc(SessionsDoc);
+
+        return sessions.items[String(this.rootOf(id))]?.linkedFence !== undefined;
+    }
+
+    /** Refuses with `FENCED` when the session `id` belongs to is fenced in the save `tx` (`fencedIn`). */
+    async requireUnfenced(tx: Tx, id: ConversationId): Promise<void> {
+        if (await this.fencedIn(tx, id)) {
+            throw new HttpError(409, FENCED);
+        }
     }
 
     /** Every session's catalogue entry, PiP's included, by id. */

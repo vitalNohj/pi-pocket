@@ -2908,6 +2908,8 @@ test("watch decides at the run's end, with nothing in flight: a lead with its an
         notice: (_level: string, text: string) => notices.push(text),
         spend: { onLimitsChanged: () => () => {} },
         sessions: () => [],
+        // No fence owes a stop here (`#resumeFenceStops`).
+        sessionCatalogue: () => ({}),
         now: () => 0,
         endedBy: () => undefined,
     };

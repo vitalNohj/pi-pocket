@@ -214,9 +214,11 @@ test("8. Only the helpers, new session initializers, and read-only checks take r
     // A raw take that writes would change who sees what unrecorded (`app.ts` `sessionsIn`, `turnsIn`). The ones here
     // write a new session's record, or only read: the wheel inside a caller's save (`app.ts` `requireTurn`), and the
     // record of the fork a message is sent again in (`resend.ts`), for the uploads it inherited; and which sessions
-    // have one permission on a computer (`background.ts` `#shared`), to number their tasks as one series.
+    // have one permission on a computer (`background.ts` `#shared`), to number their tasks as one series; and whether a
+    // session is fenced (`app.ts` `fencedIn`), read inside a caller's save that is not an `app.commit`.
     const expected = new Map([
-        ["app.ts", [1, 2]], // turnsIn and requireTurn; the latter reads the wheel inside a caller's transaction.
+        // sessionsIn, turnsIn and requireTurn; fencedIn reads the catalogue, requireTurn the wheel, inside a caller's save.
+        ["app.ts", [2, 2]],
         ["background.ts", [1, 0]], // Reads the catalogue only; what it writes is each session's task records.
         ["commands/fork.ts", [1, 0]], // New fork initializer.
         ["commands/sessions.ts", [3, 0]], // New session initializers.

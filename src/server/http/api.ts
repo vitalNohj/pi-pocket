@@ -1525,6 +1525,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
             const body = await readJson<{
                 network?: unknown;
+                helpers?: unknown;
                 downloads?: unknown;
                 name?: unknown;
                 shape?: unknown;
@@ -1566,6 +1567,14 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 }
 
                 change.network = body.network;
+            }
+
+            if (second !== THIS_SERVER && body?.helpers !== undefined) {
+                if (typeof body.helpers !== "boolean") {
+                    throw new HttpError(400, "helpers must be true or false.");
+                }
+
+                change.helpers = body.helpers;
             }
 
             if (body?.downloads !== undefined) {

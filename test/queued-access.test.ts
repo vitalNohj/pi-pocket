@@ -94,6 +94,7 @@ test("sending held messages checks the original requester separately from the dr
         requireSee: noop,
         requireSteer: noop,
         requireDriver: noop,
+        requireUnfenced: noop,
         admission: () => BACKGROUND_CONTEXT,
         pip: { ownerOf: () => undefined },
         spend: { check: noop },
@@ -114,7 +115,8 @@ test("sending held messages checks the original requester separately from the dr
 
 test("an interrupt rechecks its sender before stopping and checks each restored input at admission", async () => {
     const sent: string[] = [];
-    const interrupts = { pending: { [ids[1]!]: 10 } };
+    // `items`: the session catalogue the resend reads, with no fence in it.
+    const interrupts = { pending: { [ids[1]!]: 10 }, items: {} };
     const tx = { submissionByRequest: () => undefined, doc: () => interrupts };
     const runtime = {
         conversationId: id,

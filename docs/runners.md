@@ -156,6 +156,7 @@ The state is smoothed, so short requests do not make it flicker. A folder shows 
 Each computer has a page in Menu → **Access** → **Settings**, for who is in charge of it: these settings, its tools, **Link again**, and **Unlink**. Its **Approvals last** group, with each person's approval time, is shown only to someone who manages people. **This server**'s page has who is in charge, its **Name**, its **Downloads folder**, and its tools (whether git and GitHub are ready on this server, checked when the page asks and kept for a minute). Its network is its own machine's, so it has no network switch, and it is never linked, so it has no plain HTTP line, key, **Link again**, or **Unlink**. A runner's page has:
 
 - **Share the network with browsers** (on by default): see [The browser](#the-browser).
+- **Let sessions start helpers here** (off by default): an owner's drop-in extension in a session on another computer may start a linked session on this computer, only for a session whose owner may start sessions here. Built-in extensions do not need it. The server keeps it; the runner is not told.
 - **Downloads folder**: where browser downloads go on the computer.
 - **Plain HTTP**: shown only. It is set on the computer, when it links ([Plain HTTP](#plain-http)).
 
@@ -322,6 +323,8 @@ Offline is offline. While a linked computer is offline, its sessions are offline
 | A tool call, or a message, while the computer is offline | It waits for the computer. Attached files are copied there when it is back. **Stop** ends the wait.                                                                 |
 | The runner quits, or the computer restarts               | Commands and runner-owned background tasks stop. Commands come back as interrupted; task logs and exit codes remain. The session continues when the runner is back. |
 | The server restarts                                      | Running commands return as interrupted. Background tasks keep running on the computer, and the session picks up their output when the runner reconnects.            |
+
+A lead that stops a linked session for good (`quiesce`) while its computer is offline fences it at once: no background command that waits for the computer is sent. The stop of what already runs there is kept, also across a server restart, and lands when the computer is back ([Stop a session for good](extensions/linked-sessions.md#stop-a-session-for-good)).
 
 The quiet limit of commands (a bash command that prints nothing for 15 minutes is stopped) applies on a linked computer too. Time the computer is offline does not count toward it.
 
