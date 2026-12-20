@@ -289,6 +289,13 @@ export function RunnerSettings({ runner }) {
             hint=${`On: sessions' browsers reach what ${runner.name} reaches, such as its local servers and home network.`}
             on=${runner.network}
         />
+        <${Rule}
+            runner=${runner}
+            name="helpers"
+            label="Let sessions start helpers here"
+            hint=${`On: an extension in a session on another computer may start a linked session on ${runner.name}, for someone who may start sessions here.`}
+            on=${runner.helpers === true}
+        />
         <${ComputerShape} computer=${runner} />
         <${Downloads} computer=${runner} />
         <div class="muted small">

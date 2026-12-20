@@ -14,6 +14,7 @@
  * fails when this file and Pi Pocket's code do not agree.
  */
 import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import type {
     Api,
     ClassifierAnswer,
@@ -1350,6 +1351,15 @@ export interface LinkedSessions {
              */
             report?: "all" | "none";
             worktree?: boolean;
+            /**
+             * What this extension gives the session as its role: any JSON value, up to 4096 bytes. It is saved in the
+             * same commit that makes the session, so it is in place before the session takes any input, and it stays
+             * across restarts and reloads. Read it back with `assignment`. An older Pi Pocket ignores it: check for
+             * `assignment`.
+             * @since next
+             * @experimental
+             */
+            assignment?: JsonValue;
         },
         key: string,
     ): Promise<{
@@ -1468,6 +1478,93 @@ export interface LinkedSessions {
      * @experimental
      */
     quota?(source: ConversationId, request?: { model?: string }): Promise<RouteQuota>;
+    /**
+     * Stops the linked session at address `to` for good, as its current lead, and proves it. First it is fenced: from
+     * that commit on nothing new starts there, from any path (a person's message, Pi, a queued or held message, a
+     * schedule, a background command, another extension), until `lift`. Then its run stops, its queued and held
+     * messages go, its schedules (ones that go out once and repeats) are cancelled, and its background commands stop,
+     * here or on its computer. With `archive` (the default) it is archived too. It waits up to `timeoutMs` (default
+     * 10000, at most 60000) for all of that, then returns what it reads now, as `quiescence` does. A stop its
+     * computer could not take yet (offline) is kept, also across a restart, and lands when the computer is back:
+     * until then `stopOwed` is true and `quiet` is false. The same `key` again fences and archives nothing again;
+     * while the fence holds, it stops what is left again and reads anew. It needs the access of `archive` (with
+     * `archive: false`, that of `stop`). An older Pi Pocket has no `quiesce`: check for it.
+     * @since next
+     * @experimental
+     */
+    quiesce?(
+        source: ConversationId,
+        request: { to: string; archive?: boolean; timeoutMs?: number },
+        key: string,
+    ): Promise<LinkedQuiescence>;
+    /**
+     * What runs or waits in the linked session at address `to`, read now. It changes nothing. The person Pi works
+     * for in `source` must see both sessions. An older Pi Pocket has no `quiescence`: check for it.
+     * @since next
+     * @experimental
+     */
+    quiescence?(source: ConversationId, request: { to: string }): Promise<LinkedQuiescence>;
+    /**
+     * Lifts the fence `quiesce` set on the linked session at address `to`, as its current lead: it can take work
+     * again. It stays archived, and what was stopped stays stopped. Bringing it back from the archive does not lift
+     * the fence. It needs the access of `stop`. While the stops `quiesce` began have not all landed (`stopOwed`), it is
+     * refused with 409. A repeat with the same `key` changes nothing again.
+     * @since next
+     * @experimental
+     */
+    lift?(source: ConversationId, request: { to: string }, key: string): Promise<LinkedQuiescence>;
+    /**
+     * The linked session that the call with this `key` from `source` made (a `start`) or acted on, and its address,
+     * without sending anything: for an extension that lost a reply, or reloaded. Undefined when that call made none,
+     * or the session is no longer linked to `source`. Plan mode and spend limits do not stop the read; who may see the
+     * session still applies.
+     * @since next
+     * @experimental
+     */
+    find?(
+        source: ConversationId,
+        key: string,
+    ): Promise<{ session: ConversationId; address: string } | undefined>;
+    /**
+     * What this extension gave session `conversation` as its `assignment` at `start`, read in memory, so a hook can
+     * call it on every turn. A subagent reads its session's. Undefined for a session another extension started, or
+     * one started without an assignment.
+     * @since next
+     * @experimental
+     */
+    assignment?(conversation: ConversationId): JsonValue | undefined;
+}
+
+/**
+ * What still runs or waits in a linked session, read now, as `LinkedSessions.quiescence` and `quiesce` give it.
+ * `quiet` is true only when every part was checked now and nothing is left: a saved receipt is never the proof.
+ * @since next
+ * @experimental
+ */
+export interface LinkedQuiescence {
+    /** Its lead fenced it (`quiesce`): nothing new starts there until the lead lifts the fence. */
+    fenced: boolean;
+    archived: boolean;
+    /** A model run is under way, in it or in one of its subagents. */
+    busy: boolean;
+    /** Messages that wait: queued for Pi, and held after a Stop. */
+    queued: number;
+    /** Its schedules still set, paused ones included. */
+    schedules: { oneShot: number; repeating: number };
+    /** Its background commands that still run, here or on its computer, with what they left running. */
+    background: { running: number };
+    /** Where it runs: `remote` is false on this server. `online`: its computer answers now (always true here). */
+    computer: { remote: boolean; online: boolean; name?: string };
+    /**
+     * Its durable tasks (and its subagents') not ended yet: a run, a watch, an Interrupt's hand-over, a stop under way.
+     */
+    tasks: number;
+    /** A stop is asked but has not landed yet (its computer is offline, or the stop is under way). */
+    stopOwed: boolean;
+    /** Fenced, nothing above runs or waits, no stop is owed, and every part was checked now. */
+    quiet: boolean;
+    /** Why `quiet` could not be shown: a part could not be checked now (an offline computer, a stop that timed out). */
+    unconfirmed?: string;
 }
 
 /**

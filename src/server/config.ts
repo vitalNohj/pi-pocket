@@ -316,7 +316,15 @@ export interface StoredRunner extends ComputerAccess {
      * What its runner does for sessions, sent to it at each connection and on change (`runner-settings`): `network`
      * false, its sessions' browsers do not use its network; `downloads`, an absolute folder there for their downloads.
      */
-    settings?: { network?: false; downloads?: string };
+    settings?: {
+        network?: false;
+        downloads?: string;
+        /**
+         * "Let sessions start helpers here": an extension's linked session on another computer may start one here
+         * (`linked-sessions.ts` `#target`). Off (absent) by default; the server keeps it, the runner is not told.
+         */
+        helpers?: true;
+    };
     /**
      * The shape its sessions are marked with (an id of `web/computer-shapes.js`). Given when it is linked: the first
      * shape no computer has. Absent (linked before shapes): a linked computer's default, the triangle.
@@ -511,7 +519,7 @@ interface PocketConfig {
  * A computer's browser settings. `downloads` null puts its downloads back in its temporary folder. This server keeps
  * only `downloads`.
  */
-export type ComputerSettings = { network?: boolean; downloads?: string | null };
+export type ComputerSettings = { network?: boolean; downloads?: string | null; helpers?: boolean };
 
 /** The longest name a computer keeps. */
 export const COMPUTER_NAME_MAX = 60;
@@ -2628,6 +2636,12 @@ export class ConfigStore {
                 settings.network = false;
             } else if (change.network === true) {
                 delete settings.network;
+            }
+
+            if (change.helpers === true) {
+                settings.helpers = true;
+            } else if (change.helpers === false) {
+                delete settings.helpers;
             }
 
             if (typeof change.downloads === "string") {

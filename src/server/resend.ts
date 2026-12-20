@@ -135,12 +135,15 @@ export const resendTask = (
                             ? []
                             : userContent((await tx.entry(original))?.model?.[0]).images;
 
-                    const fork =
-                        resend.uploadsApproved === true
-                            ? (await tx.doc(SessionsDoc)).items[String(runtime.conversationId)]
-                            : undefined;
+                    // Read only: the fork's record, for the uploads it inherited and its fence.
+                    const record = (await tx.doc(SessionsDoc)).items[
+                        String(runtime.conversationId)
+                    ];
+                    const fork = resend.uploadsApproved === true ? record : undefined;
+                    // A fenced session (`app.ts` `fenced`) starts nothing new: the message stays unsent.
+                    const fenced = record?.linkedFence !== undefined;
 
-                    if (canSteer(runtime.conversationId, resend.by)) {
+                    if (!fenced && canSteer(runtime.conversationId, resend.by)) {
                         await conversation?.admit(tx, resendDraft(resend, images, grants, fork));
 
                         if (!canSteer(runtime.conversationId, resend.by)) {

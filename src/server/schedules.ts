@@ -811,6 +811,7 @@ export class Schedules {
                 : app.commands.messageText(by, `${SCHEDULED_PREFIX}${text}`);
 
         return app.harness.commit(async (tx) => {
+            await app.requireUnfenced(tx, conversationId);
             const doc = await tx.doc(ScheduleDoc, conversationId);
 
             if (app.steeringUser(conversationId, by?.id ?? request.requestedBy) === undefined) {
@@ -913,6 +914,7 @@ export class Schedules {
         let replaced: Schedule["taskId"] | undefined;
 
         const updated = await app.harness.commit(async (tx) => {
+            await app.requireUnfenced(tx, conversationId);
             const doc = await tx.doc(ScheduleDoc, conversationId);
             const item = own(doc.items, scheduleId);
 
@@ -1033,6 +1035,11 @@ export class Schedules {
         let replaced: Schedule["taskId"] | undefined;
 
         const schedule = await app.harness.commit(async (tx) => {
+            // Pausing stops work, so a fenced session may; resuming would start it again.
+            if (!paused) {
+                await app.requireUnfenced(tx, conversationId);
+            }
+
             const doc = await tx.doc(ScheduleDoc, conversationId);
             const item = own(doc.items, scheduleId);
 

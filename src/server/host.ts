@@ -1,4 +1,5 @@
 import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { awaitWithContext } from "@earendil-works/chord/context";
 import type { ProviderConfig, Skill } from "@earendil-works/pi-coding-agent";
 import type { Api, ClassifierAnswer, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
@@ -121,6 +122,38 @@ export interface LinkedHistoryResult {
     reason?: string;
 }
 
+/**
+ * What still runs or waits in a linked session, read now (`LinkedSessionsApi.quiescence`, and what `quiesce` returns).
+ * `quiet` is true only when everything was checked now and nothing is left: a saved receipt is never the proof.
+ * @experimental @since next
+ */
+export interface LinkedQuiescence {
+    /** Its lead fenced it (`quiesce`): nothing new starts there, from any path, until the lead lifts the fence. */
+    fenced: boolean;
+    archived: boolean;
+    /** A model run is under way. */
+    busy: boolean;
+    /** Messages that wait: queued for Pi, and held after a Stop. */
+    queued: number;
+    /** Its schedules still set, paused ones included: ones that go out once, and repeats. */
+    schedules: { oneShot: number; repeating: number };
+    /** Its background commands that still run, here or on its computer, with what they left running. */
+    background: { running: number };
+    /** Where it runs: `remote` false on this server. `online`: its computer answers now (always true here). */
+    computer: { remote: boolean; online: boolean; name?: string };
+    /** Its durable tasks (and its subagents') not ended yet: a run, a watch, an Interrupt's hand-over, a stop under way. */
+    tasks: number;
+    /**
+     * A stop is asked but has not landed yet: its computer is offline, or the stop is under way. It lands later by
+     * itself, also after a restart.
+     */
+    stopOwed: boolean;
+    /** Fenced, nothing above runs or waits, no stop is owed, and every part was checked now. */
+    quiet: boolean;
+    /** Why `quiet` could not be shown: a part could not be checked now (an offline computer, a stop that timed out). */
+    unconfirmed?: string;
+}
+
 /** A linked session at work, as a stall watch sees it (`LinkedSessionsApi.activity`). */
 export interface LinkedActivity {
     address: string;
@@ -202,6 +235,12 @@ export interface LinkedSessionsApi {
             extraFiles?: readonly { path: string; access: "read" | "read-write" }[];
             /** Automatic end-of-run reports to the source: all (default), or none. Kept across restarts. */
             report?: "all" | "none";
+            /**
+             * What this extension gives the session as its role, saved in the same commit that makes it, so it is in
+             * place before the session takes any input and stays across restarts and reloads (`assignment`). Any JSON
+             * value, up to 4096 bytes. @experimental @since next
+             */
+            assignment?: JsonValue;
         },
         key: string,
         /** Ends the wait for an approval on another computer (the person's code, or Allow by who is in charge). */
@@ -358,6 +397,49 @@ export interface LinkedSessionsApi {
      * numbers bound to the route are known. No credential is in the result. @experimental @since next
      */
     quota?(source: ConversationId, request?: { model?: string }): Promise<RouteQuota>;
+    /**
+     * Stop the linked session at address `to` for good, as its current lead, and prove it. First it is fenced: from that
+     * commit on nothing new starts there, from any path (a person's message, Pi, a queued or held message, a schedule,
+     * a background command, another extension), until `lift`. Then its run stops, its queued and held messages go, its
+     * schedules (ones that go out once and repeats) are cancelled, and its background commands stop, here or on its
+     * computer. With `archive` (the default) it is archived too. It waits up to `timeoutMs` (default 10 000, at most
+     * 60 000) for all of that, then returns what it reads now (`quiescence`). A stop its computer could not take yet
+     * (offline) is kept, also across a restart, and lands when the computer is back: until then `stopOwed` is true and
+     * `quiet` false. The same `key` again fences nothing again; while the fence holds it stops what is left again, and
+     * reads anew. The checks of `archive` (with `archive: false`, those of `stop`). @experimental @since next
+     */
+    quiesce?(
+        source: ConversationId,
+        request: { to: string; archive?: boolean; timeoutMs?: number },
+        key: string,
+    ): Promise<LinkedQuiescence>;
+    /**
+     * What runs or waits in the linked session at address `to`, read now. It only reads: the person Pi works for must
+     * see both sessions. @experimental @since next
+     */
+    quiescence?(source: ConversationId, request: { to: string }): Promise<LinkedQuiescence>;
+    /**
+     * Lift the fence `quiesce` set on the linked session at address `to`, as its current lead: it can take work again.
+     * It stays archived, and what was stopped stays stopped. Bringing it back from the archive does not lift the
+     * fence. The checks of `stop`. Refused (409) while the stops `quiesce` began have not all landed (`stopOwed`).
+     * @experimental @since next
+     */
+    lift?(source: ConversationId, request: { to: string }, key: string): Promise<LinkedQuiescence>;
+    /**
+     * The linked session that `start` with this `key` made from `source`, and its address, without sending anything:
+     * for an extension that lost the reply, or reloaded. Undefined when that start made none. Plan mode and spend limits
+     * do not keep it from reading; who may see the session still applies. @experimental @since next
+     */
+    find?(
+        source: ConversationId,
+        key: string,
+    ): Promise<{ session: ConversationId; address: string } | undefined>;
+    /**
+     * What this extension gave session `conversation` as its role at `start` (`assignment`), for its hooks; read in
+     * memory, so a hook may call it on every turn. Its subagents read their session's. Undefined for a session another
+     * extension started, or none. @experimental @since next
+     */
+    assignment?(conversation: ConversationId): JsonValue | undefined;
 }
 
 /**

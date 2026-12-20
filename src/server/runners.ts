@@ -211,6 +211,8 @@ export type RunnerView = {
     mayUse?: false;
     /** Its sessions' browsers use its network (on unless turned off); only in the managers' list. */
     network?: boolean;
+    /** "Let sessions start helpers here" (`StoredRunner.settings.helpers`, off by default); only in the managers' list. */
+    helpers?: boolean;
     /** Stop asking for approval of new sessions in given folders; only in the managers' list. */
     stopAsking?: true;
     /** Where its sessions' browser downloads go, when not its temporary folder; only in the managers' list. */
@@ -311,6 +313,8 @@ export class RunnerLink {
             message: TaskRequest;
             resolve: (result: TaskResult) => void;
             reject: (error: Error) => void;
+            /** Throws when the request must not go (again): run before each send (`taskStart`). */
+            guard?: () => void;
         }
     >();
     /** The network streams of the current connection. Its runner refuses them when its network is not shared. */
@@ -810,7 +814,17 @@ export class RunnerLink {
         void session.ready
             .then(() => {
                 if (this.#socket === socket) {
-                    for (const pending of this.#taskRequests.values()) {
+                    for (const [id, pending] of this.#taskRequests) {
+                        try {
+                            pending.guard?.();
+                        } catch (error) {
+                            // Not sent again. Should the lost connection have started it, the stop that refused it
+                            // ends it (`background.ts` ends a task that is still starting by its marker).
+                            this.#taskRequests.delete(id);
+                            pending.reject(error as Error);
+                            continue;
+                        }
+
                         this.#control(pending.message);
                     }
                 }
@@ -1092,22 +1106,30 @@ export class RunnerLink {
         }
     }
 
-    /** Start a background task for the session `scope` names, in its folder there (`tasks.ts`). */
+    /**
+     * Start a background task for the session `scope` names, in its folder there (`tasks.ts`). `guard` runs before the
+     * request goes, once the computer is online, and before each send again after a lost connection: when it throws,
+     * the start is refused with its error (a session fenced meanwhile: `app.ts` `fenced`).
+     */
     async taskStart(
         scope: SessionScope,
         request: Omit<
             Extract<TaskRequest, { op: "start" }>,
             "type" | "id" | "op" | "permission" | "scope"
         >,
+        guard?: () => void,
     ): Promise<number> {
-        const result = await this.#taskRequest({
-            ...request,
-            type: "task",
-            id: randomUUID(),
-            op: "start",
-            permission: scope.id,
-            scope,
-        });
+        const result = await this.#taskRequest(
+            {
+                ...request,
+                type: "task",
+                id: randomUUID(),
+                op: "start",
+                permission: scope.id,
+                scope,
+            },
+            guard,
+        );
 
         if (result.pid === undefined) {
             throw new Error("The background task did not return its process id.");
@@ -1143,11 +1165,12 @@ export class RunnerLink {
         });
     }
 
-    async #taskRequest(message: TaskRequest): Promise<TaskResult> {
+    async #taskRequest(message: TaskRequest, guard?: () => void): Promise<TaskResult> {
         await this.whenOnline();
+        guard?.();
 
         const result = await new Promise<TaskResult>((resolve, reject) => {
-            this.#taskRequests.set(message.id, { message, resolve, reject });
+            this.#taskRequests.set(message.id, { message, resolve, reject, guard });
             this.#control(message);
         }).finally(() => this.#taskRequests.delete(message.id));
 
@@ -1815,6 +1838,7 @@ export class Runners {
                     ...(manages
                         ? {
                               network: runner.settings?.network !== false,
+                              helpers: runner.settings?.helpers === true,
                               ...(runner.stopAsking === true ? { stopAsking: true as const } : {}),
                               ...(runner.settings?.downloads === undefined
                                   ? {}

@@ -118,6 +118,18 @@ With `report: "none"`, the extension must deliver results, failures, and stops t
 - It needs the same access as `send`, and only the current lead may archive it.
 - Since 0.28.0.
 
+## Stop a session for good
+
+`quiesce(source, { to, archive?, timeoutMs? }, key)` (since next, experimental) stops a linked session for good, and proves it. A plain `stop` and `archive` leave its schedules, and they do not report what still runs. Use `quiesce` to clean up a helper:
+
+1. Call `quiesce`. It fences the session first: from that commit on, nothing new starts there from any path, until `lift`. Then it cancels its schedules, drops its queued and held messages, and stops its run and its background commands, here or on its computer. It archives the session too, unless `archive: false`.
+2. If `quiet` is true, nothing runs or waits there now: release what the helper used.
+3. If not, keep it. Show `unconfirmed` or `stopOwed`, and call `quiescence(source, { to })` again later. Never release on a timeout or an error.
+
+When its computer is offline, the stop is kept, also across a server restart, and lands when the computer is back. Until then `stopOwed` is true and `quiet` is false. `lift(source, { to }, key)` lifts the fence; bringing the session back from the archive does not. See [`linkedSessions.quiesce`](reference/host.md#linkedsessionsquiesce).
+
+A start can give the session its role in the same commit that makes it: `assignment` in `start`, read with `assignment(conversation)`. After a lost reply or a reload, `find(source, key)` gives back the session that a start key made.
+
 ## Accept a finished worktree worker
 
 `accept(source, { to }, key)` explicitly accepts an eligible direct worktree worker's result without archiving or hiding it.
