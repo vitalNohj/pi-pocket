@@ -1106,7 +1106,10 @@ export interface PocketHost {
     /** The conversation's current working folder or workspace URI. @experimental @since 0.28.0 */
     cwdOf(conversationId: ConversationId): string;
     /** Messages to Pi for later: the schedule tool sets up Pi's own. */
-    readonly schedules: Pick<Schedules, "add" | "cancel" | "limits" | "list" | "relevant" | "task">;
+    readonly schedules: Pick<
+        Schedules,
+        "add" | "cancel" | "limits" | "list" | "relevant" | "task" | "shapeMessage"
+    >;
     /** Archived sessions cleaned up and removed from the app. */
     readonly sessionCleanup: Pick<
         SessionCleanup,

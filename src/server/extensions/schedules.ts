@@ -103,6 +103,12 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
                             "add: before each sending, summarize everything before its last message, so each run starts on the last run and what was said since. For a regular job whose state is kept in files",
                     }),
                 ),
+                agentic: opt(
+                    bool({
+                        description:
+                            "add: a model writes each message from this session's state when it goes out; message then says what it must check and aim for",
+                    }),
+                ),
             },
             { open: true },
         ),
@@ -112,7 +118,7 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
         execute: async (args, api, context) => {
             const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
             const line = (item: Schedule) =>
-                `${item.id}: ${item.paused !== undefined ? `paused by a person (only they or another person can resume it) · ${item.every === undefined ? "once" : describeRepeat(item.every)}` : item.every === undefined ? describeMoment(item.next, item.zone) : `${describeRepeat(item.every)}, next ${describeMoment(item.next, item.zone)}`}${item.compactBefore === true ? ", compacts first" : ""}${(item.skipped ?? 0) > 0 ? `, skipped ${String(item.skipped)}× (last ${describeMoment(item.skippedAt ?? item.next, item.zone)}): its last message still waits in the queue` : ""} · ${item.text}`;
+                `${item.id}: ${item.paused !== undefined ? `paused by a person (only they or another person can resume it) · ${item.every === undefined ? "once" : describeRepeat(item.every)}` : item.every === undefined ? describeMoment(item.next, item.zone) : `${describeRepeat(item.every)}, next ${describeMoment(item.next, item.zone)}`}${item.compactBefore === true ? ", compacts first" : ""}${item.agentic === true ? " · agentic" : ""}${(item.skipped ?? 0) > 0 ? `, skipped ${String(item.skipped)}× (last ${describeMoment(item.skippedAt ?? item.next, item.zone)}): its last message still waits in the queue` : ""} · ${item.text}`;
 
             if (args.action === "list") {
                 const items = await host.schedules.list(api.conversationId);
@@ -146,6 +152,7 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
                 key,
                 ...(requestedBy === undefined ? {} : { requestedBy }),
                 ...(args.compact_before === true ? { compactBefore: true } : {}),
+                ...(args.agentic === true ? { agentic: true } : {}),
             };
 
             // A stopped call saves no schedule: checked now, and again by the commit, which takes the call's context.

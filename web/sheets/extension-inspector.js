@@ -188,6 +188,10 @@ function ModuleSettings({ module, onChanged }) {
         setDraft({ ...draft, [name]: next });
     };
 
+    // A text whose default runs long (written instructions, say) gets a box of many lines, not one line.
+    const long = (field) =>
+        field.type === "text" && !field.secret && (field.default ?? "").length > 120;
+
     const undo = (name) => {
         const next = { ...draft };
 
@@ -329,20 +333,32 @@ function ModuleSettings({ module, onChanged }) {
                                 describedBy=${wrong ? errorId : undefined}
                                 onChange=${(event) => set(field.name, event.currentTarget.value)}
                             />`
-                          : html`<input
-                                id=${id}
-                                class="ext-setting-input"
-                                disabled=${busy}
-                                type=${secret ? "password" : "text"}
-                                inputmode=${field.type === "number" ? "decimal" : undefined}
-                                autocomplete="off"
-                                placeholder=${hint}
-                                value=${secret ? (draft[field.name] ?? "") : value(field)}
-                                aria-invalid=${wrong ? "true" : undefined}
-                                aria-describedby=${wrong ? errorId : undefined}
-                                title=${range}
-                                onInput=${(event) => set(field.name, event.currentTarget.value)}
-                            />`
+                          : long(field)
+                            ? html`<textarea
+                                  id=${id}
+                                  class="ext-setting-input ext-setting-long"
+                                  rows="8"
+                                  disabled=${busy}
+                                  placeholder=${hint}
+                                  value=${value(field)}
+                                  aria-invalid=${wrong ? "true" : undefined}
+                                  aria-describedby=${wrong ? errorId : undefined}
+                                  onInput=${(event) => set(field.name, event.currentTarget.value)}
+                              ></textarea>`
+                            : html`<input
+                                  id=${id}
+                                  class="ext-setting-input"
+                                  disabled=${busy}
+                                  type=${secret ? "password" : "text"}
+                                  inputmode=${field.type === "number" ? "decimal" : undefined}
+                                  autocomplete="off"
+                                  placeholder=${hint}
+                                  value=${secret ? (draft[field.name] ?? "") : value(field)}
+                                  aria-invalid=${wrong ? "true" : undefined}
+                                  aria-describedby=${wrong ? errorId : undefined}
+                                  title=${range}
+                                  onInput=${(event) => set(field.name, event.currentTarget.value)}
+                              />`
                 }
                 ${field.type !== "boolean" && reset}
             </div>`;

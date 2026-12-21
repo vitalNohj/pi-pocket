@@ -245,11 +245,15 @@ export const actions = {
         ),
     continuePiSession: (path, runner, signal) =>
         api("pi-sessions/continue", { path, ...(runner ? { runner } : {}) }, { signal }),
-    /** `when` says when, then what Pi gets: `in 2h check the deploy`. Clock times are this device's. */
-    schedule: (when) =>
+    /**
+     * `when` says when, then what Pi gets: `in 2h check the deploy`. Clock times are this device's. `agentic`: a model
+     * writes each message, and the text says what it must aim for.
+     */
+    schedule: (when, agentic = false) =>
         api(`c/${current()}/schedules`, {
             when,
             zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            ...(agentic ? { agentic: true } : {}),
         }),
     /** From the Schedules sheet's editor: `{ text, next?, every? }`, when as data. Clock times are this device's. */
     addSchedule: (schedule) =>

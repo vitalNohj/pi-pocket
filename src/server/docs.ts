@@ -932,6 +932,14 @@ export type Schedule = {
     compactBefore?: true;
     /** While this schedule compacts: another schedule of the session does not compact meanwhile. */
     compacting?: true;
+    /**
+     * A model writes each message from the session's state then, and `text` is what it must aim for. A server without
+     * the Agentic schedules module sends `text` as it is.
+     */
+    agentic?: true;
+    /** For an agentic one: what it sent last time, and how that was written. */
+    lastSent?: string;
+    lastNote?: string;
 };
 
 /** Messages that go to Pi later, or on repeat. A fork starts without them: they belong to who set them up. */

@@ -29,6 +29,7 @@ export class Automations {
             every?: unknown;
             zone?: unknown;
             compactBefore?: unknown;
+            agentic?: unknown;
         },
     ): Promise<Schedule> {
         const app = this.#app;
@@ -37,6 +38,7 @@ export class Automations {
         await app.requireDriver(id, user);
         const zone = optionalText(request.zone, "zone");
         const compactBefore = optionalFlag(request.compactBefore, "compactBefore");
+        const agentic = optionalFlag(request.agentic, "agentic");
 
         if (zone !== undefined && !knownZone(zone)) {
             throw new HttpError(400, `Unknown time zone ${zone}`);
@@ -55,6 +57,7 @@ export class Automations {
                 by: user,
                 ...(zone === undefined ? {} : { zone }),
                 ...(compactBefore === undefined ? {} : { compactBefore }),
+                ...(agentic === true ? { agentic: true } : {}),
             },
             app.admission(id, user),
         );
@@ -63,7 +66,11 @@ export class Automations {
                 ? `for ${describeMoment(schedule.next, schedule.zone)}`
                 : describeRepeat(schedule.every);
 
-        await app.collab.activity(id, user, `scheduled “${snippet(schedule.text, 60)}” ${when}`);
+        await app.collab.activity(
+            id,
+            user,
+            `scheduled “${snippet(schedule.text, 60)}” ${when}${schedule.agentic === true ? " (agentic)" : ""}`,
+        );
 
         return schedule;
     }

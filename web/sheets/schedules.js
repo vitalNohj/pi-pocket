@@ -35,6 +35,20 @@ const pad = (number) => String(number).padStart(2, "0");
 /** The server's time now: schedules hold the server's clock, which each hello gives (`serverClockOffset`). */
 const serverNow = () => Date.now() + serverClockOffset();
 
+/** Whether a schedule here can be agentic: a model writes each message (the Agentic schedules module is on). */
+export const agenticAvailable = () => {
+    const extensions = store.state.server?.extensions ?? [];
+
+    return (
+        store.state.view.conversation?.kind === "session" &&
+        extensions.includes("pocket-schedules") &&
+        extensions.includes("pocket-agentic-schedules")
+    );
+};
+
+/** The line under an Agentic checkbox, and the hint for its text. */
+const AGENTIC_LABEL = "Agentic: a model writes each message from the session's current state";
+
 /** `useSecond` on the server's clock: a countdown to a server time stays right on a device whose clock is off. */
 const useServerSecond = (on) => useSecond(on) + serverClockOffset();
 
@@ -179,6 +193,7 @@ function draftOf(schedule) {
         kind: every === undefined ? "once" : "minutes" in every ? "interval" : "days",
         text: schedule?.text ?? "",
         compactBefore: schedule?.compactBefore === true,
+        agentic: schedule?.agentic === true,
         date: dateValue(next),
         time: timeValue(next),
         amount: String(minutes / UNITS[unit]),
@@ -370,6 +385,10 @@ function ScheduleEditor({ schedule, onDone }) {
                     ...send,
                     // Only a repeat has a run before: one that goes out once has nothing to compact.
                     compactBefore: draft.kind !== "once" && draft.compactBefore,
+                    // Set when it is made: an edit keeps what it is.
+                    ...(schedule === undefined && draft.agentic && agenticAvailable()
+                        ? { agentic: true }
+                        : {}),
                     ...(version === undefined ? {} : { version }),
                 };
 
@@ -589,14 +608,39 @@ function ScheduleEditor({ schedule, onDone }) {
         }
         <div class="sched-fields">
             <label class="field">
-                <span class="label">Message to Pi</span>
+                <span class="label">
+                    ${draft.agentic ? "What the model must check and aim for" : "Message to Pi"}
+                </span>
                 <textarea
                     rows="6"
-                    placeholder="What should Pi do then?"
+                    placeholder=${
+                        draft.agentic
+                            ? "What should each message check and aim for?"
+                            : "What should Pi do then?"
+                    }
                     value=${draft.text}
                     onInput=${(event) => set({ text: event.currentTarget.value })}
                 ></textarea>
             </label>
+            ${
+                schedule === undefined &&
+                agenticAvailable() &&
+                html`<label class="check">
+                    <input
+                        type="checkbox"
+                        data-part="schedule-editor-agentic"
+                        checked=${draft.agentic}
+                        onChange=${(event) => set({ agentic: event.currentTarget.checked })}
+                    />
+                    ${AGENTIC_LABEL}
+                </label>`
+            }
+            ${
+                schedule?.agentic === true &&
+                html`<p class="muted small">
+                    Agentic: a model writes each message from this instruction.
+                </p>`
+            }
             ${when}
         </div>
         <div class=${`sched-preview ${timeWrong ? "wrong" : ""}`} data-part="schedule-preview">
@@ -734,7 +778,9 @@ function ScheduleRow({ schedule, now, setBy, steer, onEdit }) {
                 <${Icon} name=${paused ? "pause" : held ? "shield" : repeat ? "reload" : "clock"} size=${14} />
             </span>
             <span class="sched-main">
-                <span class="sched-text">${schedule.text}</span>
+                <span class="sched-text">
+                    ${schedule.agentic && html`<span class="chip small">agentic</span> `}${schedule.text}
+                </span>
                 <span class="sched-meta" title=${lead + next + by + extra}>
                     ${lead}<span class="sched-aside">${next}</span
                     ><span class=${schedule.by === store.state.me?.id ? "sched-aside" : ""}>${by}</span
@@ -744,6 +790,12 @@ function ScheduleRow({ schedule, now, setBy, steer, onEdit }) {
                     held &&
                     html`<span class="sched-held" data-part="schedule-held">
                         Held: ${schedule.held}. Cancelled at run time unless cleared.
+                    </span>`
+                }
+                ${
+                    schedule.lastNote &&
+                    html`<span class="sched-meta" data-part="schedule-last-note">
+                        Last message: ${schedule.lastNote}
                     </span>`
                 }
                 ${
@@ -792,6 +844,8 @@ export function SchedulesSheet() {
     const { view, users, me } = store.state;
     const schedules = view.schedules ?? [];
     const [quickText, setQuickText] = useState("");
+    const [agentic, setAgentic] = useState(false);
+    const canAgentic = agenticAvailable();
     // The schedule open in the editor: its id, "new", or none.
     const [editing, setEditing] = useState(null);
     const now = useServerSecond(schedules.length > 0);
@@ -811,7 +865,7 @@ export function SchedulesSheet() {
     );
     const add = () =>
         attempt(async () => {
-            await actions.schedule(quickText);
+            await actions.schedule(quickText, canAgentic && agentic);
             setQuickText("");
         });
     const active = schedules.filter((each) => each.paused === undefined);
@@ -887,7 +941,11 @@ export function SchedulesSheet() {
                 </button>
                 <input
                     class="sched-quick"
-                    placeholder="or type: in 2h check the deploy"
+                    placeholder=${
+                        canAgentic && agentic
+                            ? "or type: every 2h keep CI green"
+                            : "or type: in 2h check the deploy"
+                    }
                     aria-label="Quick add: when, then the message"
                     value=${quickText}
                     onInput=${(event) => setQuickText(event.currentTarget.value)}
@@ -904,7 +962,25 @@ export function SchedulesSheet() {
                         Add
                     </button>`
                 }
-            </div>`
+            </div>
+            ${
+                canAgentic &&
+                html`<label class="check">
+                        <input
+                            type="checkbox"
+                            data-part="schedule-agentic"
+                            checked=${agentic}
+                            onChange=${(event) => setAgentic(event.currentTarget.checked)}
+                        />
+                        ${AGENTIC_LABEL}
+                    </label>
+                    ${
+                        agentic &&
+                        html`<p class="muted small">
+                            ${"Start with when: in 30m, every 2h, every weekday 8:00. Then what the model must check and aim for."}
+                        </p>`
+                    }`
+            }`
         }
         ${
             archived &&
