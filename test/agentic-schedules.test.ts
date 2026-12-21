@@ -567,6 +567,114 @@ test("a time a closed window rejected never comes back, also when the clock is s
     }
 });
 
+test("a person who must link an authenticator again during the writer's setup keeps the schedule", async () => {
+    behave = "write";
+    script = [];
+    writerCalls = 0;
+    const id = await newSession(app, folder);
+    const hhmm = (at: number) => new Date(at).toISOString().slice(11, 16);
+    const from = Math.ceil((Date.now() + ahead) / 60_000) * 60_000 + 60_000;
+    const agentState = PocketApp.prototype.agentState;
+    const pausedPerson = PocketApp.prototype.pausedPerson;
+    let paused = false;
+    let armed = false;
+
+    try {
+        await app.commands.schedule(id, owner(app), {
+            when: `every 10m between ${hhmm(from)} and ${hhmm(from + 20 * 60_000)} check the build`,
+            zone: "UTC",
+            agentic: true,
+        });
+
+        // While the shaper's setup runs, the window closes and the person must link an authenticator again.
+        PocketApp.prototype.agentState = function (this: PocketApp, ...args) {
+            if (armed) {
+                armed = false;
+                drift = 30 * 60_000;
+                paused = true;
+            }
+
+            return agentState.apply(this, args);
+        };
+
+        PocketApp.prototype.pausedPerson = function (this: PocketApp, ...args) {
+            return paused || pausedPerson.apply(this, args);
+        };
+
+        armed = true;
+        await restartLater((from - (Date.now() + ahead)) / 60_000 + 1);
+        await until(() => paused, "the pause");
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        assert.equal((await items(id)).length, 1, "the schedule stays");
+        assert.deepEqual(await scheduled(id), []);
+        assert.ok(!(await chat(id)).some((line) => /which was cancelled/.test(line)));
+    } finally {
+        PocketApp.prototype.agentState = agentState;
+        PocketApp.prototype.pausedPerson = pausedPerson;
+        script = undefined;
+        drift = 0;
+        await app.commands.cancelSchedule(id, owner(app), (await items(id))[0]!.id).catch(() => {});
+    }
+});
+
+test("a spend limit after a closed window skips past the rejected time, also when the clock is set back", async () => {
+    behave = "write";
+    script = [];
+    writerCalls = 0;
+    const id = await newSession(app, folder);
+    const hhmm = (at: number) => new Date(at).toISOString().slice(11, 16);
+    const from = Math.ceil((Date.now() + ahead) / 60_000) * 60_000 + 60_000;
+    const agentState = PocketApp.prototype.agentState;
+    const steeringUser = PocketApp.prototype.steeringUser;
+    let phase: "idle" | "setup" | "back" = "idle";
+    let limited = false;
+
+    try {
+        const made = await app.commands.schedule(id, owner(app), {
+            when: `every 10m between ${hhmm(from)} and ${hhmm(from + 20 * 60_000)} check the build`,
+            zone: "UTC",
+            agentic: true,
+        });
+        const due = made.next;
+
+        // The window closes in the setup; then the clock is set back, and a spend limit holds the sending.
+        PocketApp.prototype.agentState = function (this: PocketApp, ...args) {
+            if (phase === "setup") {
+                phase = "back";
+                drift = 30 * 60_000;
+                const heldBack = this.spend.heldBack.bind(this.spend);
+
+                this.spend.heldBack = (...rest: Parameters<typeof heldBack>) =>
+                    limited ? "a test limit" : heldBack(...rest);
+            }
+
+            return agentState.apply(this, args);
+        };
+
+        PocketApp.prototype.steeringUser = function (this: PocketApp, ...args) {
+            if (phase === "back" && drift > 0) {
+                drift = -2 * 60_000;
+                limited = true;
+            }
+
+            return steeringUser.apply(this, args);
+        };
+
+        phase = "setup";
+        await restartLater((from - (Date.now() + ahead)) / 60_000 + 1);
+        await until(async () => (await items(id))[0]!.next !== due, "the schedule to move on");
+        assert.ok((await items(id))[0]!.next > due, "the next time comes after the rejected one");
+        assert.equal(writerCalls, 0);
+    } finally {
+        PocketApp.prototype.agentState = agentState;
+        PocketApp.prototype.steeringUser = steeringUser;
+        limited = false;
+        script = undefined;
+        drift = 0;
+        await app.commands.cancelSchedule(id, owner(app), (await items(id))[0]!.id).catch(() => {});
+    }
+});
+
 test("a schedule that is not agentic never meets the writer", async () => {
     behave = "write";
     writerCalls = 0;

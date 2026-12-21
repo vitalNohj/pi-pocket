@@ -518,6 +518,20 @@ export class Schedules {
                 return { status: "running", checkpoint: { phase: "wait" } };
             }
 
+            const userId = item.by ?? item.requestedBy;
+
+            // A writer can take minutes: its person may have to link an authenticator again meanwhile. That passes, so
+            // the schedule waits, as `#send` has it wait, and is not cancelled.
+            if (item.agentic === true && userId !== undefined && this.#app.pausedPerson(userId)) {
+                item.next = runtime.now() + this.holdMs;
+
+                return { status: "running", checkpoint: { phase: "wait" } };
+            }
+
+            // The time after which the next one comes: past a time a closed window rejected, also when the clock was set
+            // back meanwhile, so it never comes back.
+            const after =
+                window === "closed" ? Math.max(runtime.now(), due ?? item.next) : runtime.now();
             const refusal = this.#stopped(conversationId, item);
 
             if (refusal === undefined) {
@@ -527,14 +541,7 @@ export class Schedules {
                     (window === "closed" ||
                         (window === "check" && outsideWindow(item.every, runtime.now(), item.zone)))
                 ) {
-                    // A time a closed window rejected never comes back, also when the clock was set back meanwhile.
-                    item.next = nextRepeat(
-                        item.every,
-                        window === "closed"
-                            ? Math.max(runtime.now(), due ?? item.next)
-                            : runtime.now(),
-                        item.zone,
-                    );
+                    item.next = nextRepeat(item.every, after, item.zone);
 
                     return { status: "running", checkpoint: { phase: "wait" } };
                 }
@@ -581,7 +588,7 @@ export class Schedules {
             } else if (refusal.transient && item.every !== undefined) {
                 // A repeating schedule survives a transient spend limit: skip this occurrence and keep waiting.
                 item.skipped = (item.skipped ?? 0) + 1;
-                item.next = nextRepeat(item.every, runtime.now(), item.zone);
+                item.next = nextRepeat(item.every, after, item.zone);
                 addActivity(
                     await tx.doc(ChatDoc, conversationId),
                     refusal.who,
