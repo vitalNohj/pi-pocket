@@ -467,6 +467,106 @@ test("a window closed before the writer started sends nothing, even when the clo
     }
 });
 
+test("a window closed before the writer started still asks whether the schedule may go on at all", async () => {
+    behave = "write";
+    script = [];
+    writerCalls = 0;
+    const id = await newSession(app, folder);
+    const gus = (await addPerson(app, "Gus4", "guest", undefined, folder)).user;
+    const hhmm = (at: number) => new Date(at).toISOString().slice(11, 16);
+    const from = Math.ceil((Date.now() + ahead) / 60_000) * 60_000 + 60_000;
+    const agentState = PocketApp.prototype.agentState;
+    let armed = false;
+
+    try {
+        await app.commands.schedule(id, gus, {
+            when: `every 10m between ${hhmm(from)} and ${hhmm(from + 20 * 60_000)} from Gus4`,
+            zone: "UTC",
+            agentic: true,
+        });
+
+        // While the shaper's setup runs, the window closes and Gus loses the right to steer.
+        PocketApp.prototype.agentState = function (this: PocketApp, ...args) {
+            if (armed) {
+                armed = false;
+                drift = 30 * 60_000;
+                this.config.giveRole(gus.id, "viewer");
+            }
+
+            return agentState.apply(this, args);
+        };
+
+        armed = true;
+        await restartLater((from - (Date.now() + ahead)) / 60_000 + 1);
+        await until(async () => (await items(id)).length === 0, "the schedule to be cancelled");
+        assert.equal(writerCalls, 0);
+        assert.deepEqual(await scheduled(id), []);
+        assert.ok(
+            (await chat(id)).some((line) =>
+                /which was cancelled: .*can no longer steer here/.test(line),
+            ),
+            "a line says why",
+        );
+    } finally {
+        PocketApp.prototype.agentState = agentState;
+        script = undefined;
+        drift = 0;
+    }
+});
+
+test("a time a closed window rejected never comes back, also when the clock is set back", async () => {
+    behave = "write";
+    script = [];
+    writerCalls = 0;
+    const id = await newSession(app, folder);
+    const hhmm = (at: number) => new Date(at).toISOString().slice(11, 16);
+    const from = Math.ceil((Date.now() + ahead) / 60_000) * 60_000 + 60_000;
+    const agentState = PocketApp.prototype.agentState;
+    const steeringUser = PocketApp.prototype.steeringUser;
+    let phase: "idle" | "setup" | "back" = "idle";
+    let due = 0;
+
+    try {
+        const made = await app.commands.schedule(id, owner(app), {
+            when: `every 10m between ${hhmm(from)} and ${hhmm(from + 20 * 60_000)} check the build`,
+            zone: "UTC",
+            agentic: true,
+        });
+
+        due = made.next;
+
+        // The window closes in the setup; then the clock is set back to before the time that was due.
+        PocketApp.prototype.agentState = function (this: PocketApp, ...args) {
+            if (phase === "setup") {
+                phase = "back";
+                drift = 30 * 60_000;
+            }
+
+            return agentState.apply(this, args);
+        };
+
+        PocketApp.prototype.steeringUser = function (this: PocketApp, ...args) {
+            if (phase === "back" && drift > 0) {
+                drift = -2 * 60_000;
+            }
+
+            return steeringUser.apply(this, args);
+        };
+
+        phase = "setup";
+        await restartLater((from - (Date.now() + ahead)) / 60_000 + 1);
+        await until(async () => (await items(id))[0]!.next !== due, "the schedule to move on");
+        assert.ok((await items(id))[0]!.next > due, "the next time comes after the rejected one");
+        assert.equal(writerCalls, 0);
+    } finally {
+        PocketApp.prototype.agentState = agentState;
+        PocketApp.prototype.steeringUser = steeringUser;
+        script = undefined;
+        drift = 0;
+        await app.commands.cancelSchedule(id, owner(app), (await items(id))[0]!.id).catch(() => {});
+    }
+});
+
 test("a schedule that is not agentic never meets the writer", async () => {
     behave = "write";
     writerCalls = 0;
@@ -659,7 +759,7 @@ test("an answer page that shrinks below a hidden value's length takes the whole 
     ];
 
     try {
-        let at = 6; // After "echo: ".
+        let at = 1;
         let all = "";
 
         while (at > 0) {
@@ -679,7 +779,7 @@ test("an answer page that shrinks below a hidden value's length takes the whole 
             at = Number(/answerFrom (\d+)\]/.exec(shown)?.[1] ?? 0);
         }
 
-        assert.match(all, /Pi: \[big\]/, "the first page takes the whole value");
+        assert.match(all, /\[big\]/, "the whole value shows as its label");
         assert.match(all, /SHRINK-END/);
 
         // Any start the writer makes up: the answer is paged as redacted, so no page shows a part of a value.

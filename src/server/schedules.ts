@@ -149,6 +149,12 @@ export type ScheduleShaper = (run: ScheduleShapeRun) => Promise<ScheduleShape | 
 type Shaped = { content: string; text: string; note: string };
 
 /**
+ * How the commit that sends treats a repeat's window: `check` it, as for any sending; a writer `started` inside it, so
+ * its end does not stop this sending; or it `closed` before the writer could start, so this time sends nothing.
+ */
+type SendWindow = "check" | "started" | "closed";
+
+/**
  * `last`: given by an edit or a pause that handed the schedule to this task, the request id of the message it sent last
  * (while it has sent `runs` in all), so the check for a message that still waits finds that one too.
  */
@@ -376,9 +382,13 @@ export class Schedules {
             state.run === schedule.runs &&
             state.shaped !== undefined;
 
-        // Wait for the next run, and send nothing now.
-        const waitForNext = () =>
-            runtime.commit(async (tx) => {
+        // Due in its window but late past its end (the server was down, or PiP held it): it waits for the next run.
+        if (
+            !shapingStarted &&
+            schedule.every !== undefined &&
+            outsideWindow(schedule.every, runtime.now(), schedule.zone)
+        ) {
+            return runtime.commit(async (tx) => {
                 const item = (await tx.doc(ScheduleDoc, conversationId)).items[id];
 
                 if (!ownedBy(item, runtime)) {
@@ -391,14 +401,6 @@ export class Schedules {
 
                 return { status: "running", checkpoint: { phase: "wait" } } as const;
             }, context);
-
-        // Due in its window but late past its end (the server was down, or PiP held it): it waits for the next run.
-        if (
-            !shapingStarted &&
-            schedule.every !== undefined &&
-            outsideWindow(schedule.every, runtime.now(), schedule.zone)
-        ) {
-            return waitForNext();
         }
 
         const userId = schedule.by ?? schedule.requestedBy;
@@ -456,13 +458,11 @@ export class Schedules {
                 ? await this.#shape(schedule, state, runtime, context)
                 : { ran: false };
 
-        // The window closed before its writer could start: this time waits for the next run, also when the clock reads
-        // inside the window again by the commit. The instruction never goes out without the writer that would write it.
-        if (shaping.closed === true) {
-            return waitForNext();
-        }
-
         const shaped = shaping.shaped;
+        // `closed`: the window closed before its writer could start, so this time sends nothing, also when the clock
+        // reads inside the window again by the commit; the commit still asks first whether it may go on at all.
+        const window: SendWindow =
+            shaping.closed === true ? "closed" : shaping.ran ? "started" : "check";
 
         // Sent in the commit that reads the schedule again, so an edit or cancel either comes first, and nothing goes
         // out, or after, and the message went out as it was. The request id makes a run again after a crash send once.
@@ -470,7 +470,17 @@ export class Schedules {
         // Stop, and then reads the schedule again. A sending its shaper took past the window's end still goes: the
         // window was open when it started (checked above), and the writer's minutes do not cost it its sending.
         await afterStops(
-            () => this.#sendNow(id, requestId, conversation, runtime, context, shaped, shaping.ran),
+            () =>
+                this.#sendNow(
+                    id,
+                    requestId,
+                    conversation,
+                    runtime,
+                    context,
+                    shaped,
+                    window,
+                    schedule.next,
+                ),
             context,
         );
     }
@@ -483,8 +493,9 @@ export class Schedules {
         runtime: Runtime,
         context: Context,
         shaped?: Shaped,
-        /** A shaper ran for this sending, which started in its window: the window's end does not stop it now. */
-        startedInWindow = false,
+        window: SendWindow = "check",
+        /** When this time was due: a time a closed window rejected never comes again. */
+        due?: number,
     ): Promise<void> {
         const conversationId = runtime.conversationId;
 
@@ -512,11 +523,18 @@ export class Schedules {
             if (refusal === undefined) {
                 // A queue lookup or commit wait can pass the window's end after the first check.
                 if (
-                    !startedInWindow &&
                     item.every !== undefined &&
-                    outsideWindow(item.every, runtime.now(), item.zone)
+                    (window === "closed" ||
+                        (window === "check" && outsideWindow(item.every, runtime.now(), item.zone)))
                 ) {
-                    item.next = nextRepeat(item.every, runtime.now(), item.zone);
+                    // A time a closed window rejected never comes back, also when the clock was set back meanwhile.
+                    item.next = nextRepeat(
+                        item.every,
+                        window === "closed"
+                            ? Math.max(runtime.now(), due ?? item.next)
+                            : runtime.now(),
+                        item.zone,
+                    );
 
                     return { status: "running", checkpoint: { phase: "wait" } };
                 }
@@ -931,7 +949,7 @@ export class Schedules {
 
         // Asked again just before it starts, after what was awaited since the first check: a writer starts only in the
         // window, so its checkpoint can stand for that after a restart. Past the window's end, none starts, and this
-        // time waits for the next run (`closed`).
+        // time sends nothing (`closed`).
         if (
             kept === undefined &&
             schedule.every !== undefined &&
