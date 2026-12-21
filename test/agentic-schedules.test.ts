@@ -576,17 +576,21 @@ test("a person who must link an authenticator again during the writer's setup ke
     const from = Math.ceil((Date.now() + ahead) / 60_000) * 60_000 + 60_000;
     const agentState = PocketApp.prototype.agentState;
     const pausedPerson = PocketApp.prototype.pausedPerson;
+    const steeringUser = PocketApp.prototype.steeringUser;
     let paused = false;
     let armed = false;
 
     try {
-        await app.commands.schedule(id, owner(app), {
+        const made = await app.commands.schedule(id, owner(app), {
             when: `every 10m between ${hhmm(from)} and ${hhmm(from + 20 * 60_000)} check the build`,
             zone: "UTC",
             agentic: true,
         });
 
-        // While the shaper's setup runs, the window closes and the person must link an authenticator again.
+        const due = made.next;
+
+        // While the shaper's setup runs, the window closes and the person must link an authenticator again; then the
+        // clock is set back to before the time that was due.
         PocketApp.prototype.agentState = function (this: PocketApp, ...args) {
             if (armed) {
                 armed = false;
@@ -598,19 +602,24 @@ test("a person who must link an authenticator again during the writer's setup ke
         };
 
         PocketApp.prototype.pausedPerson = function (this: PocketApp, ...args) {
+            if (paused && drift > 0) {
+                drift = -10 * 60_000;
+            }
+
             return paused || pausedPerson.apply(this, args);
         };
 
         armed = true;
         await restartLater((from - (Date.now() + ahead)) / 60_000 + 1);
-        await until(() => paused, "the pause");
-        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        await until(async () => (await items(id))[0]!.next !== due, "the schedule to wait");
         assert.equal((await items(id)).length, 1, "the schedule stays");
+        assert.ok((await items(id))[0]!.next > due, "it waits past the rejected time");
         assert.deepEqual(await scheduled(id), []);
         assert.ok(!(await chat(id)).some((line) => /which was cancelled/.test(line)));
     } finally {
         PocketApp.prototype.agentState = agentState;
         PocketApp.prototype.pausedPerson = pausedPerson;
+        PocketApp.prototype.steeringUser = steeringUser;
         script = undefined;
         drift = 0;
         await app.commands.cancelSchedule(id, owner(app), (await items(id))[0]!.id).catch(() => {});
