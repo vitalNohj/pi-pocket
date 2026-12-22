@@ -220,10 +220,6 @@ export class Workspace {
         { head: Head | undefined; at: number; asking: boolean }
     >();
 
-    /**
-     * How a session's folder is reached: this machine's disk, or its computer's daemon. A computer that is offline is a
-     * 409 that says so: nothing falls back to this machine.
-     */
     /** Refuse when the session moved to another folder (or computer) since `cwd` was read: git would act on the old one. */
     #sameFolder(id: ConversationId, cwd: string, runner: string | undefined, doing: string): void {
         if (this.#app.cwdOf(id) !== cwd || this.#app.runnerOf(id) !== runner) {
@@ -234,6 +230,10 @@ export class Workspace {
         }
     }
 
+    /**
+     * How a session's folder is reached: this machine's disk, or its computer's daemon. A computer that is offline is a
+     * 409 that says so: nothing falls back to this machine.
+     */
     async #access(id: ConversationId): Promise<FolderAccess> {
         const runner = this.#app.runnerOf(id);
 

@@ -220,8 +220,11 @@ export async function repoFiltersOff(
     options: Pick<GitOptions, "timeoutMs" | "signal" | "safeReadOnly"> = {},
     { refuse = false }: { refuse?: boolean } = {},
 ): Promise<string[]> {
-    const names = await repoFilterNames(run, cwd, options);
+    return switchFiltersOff(await repoFilterNames(run, cwd, options), refuse);
+}
 
+/** `repoFiltersOff`'s arguments, for filter names that are read already (`repoFilterNames`). */
+export function switchFiltersOff(names: ReadonlySet<string>, refuse = false): string[] {
     return [...names].flatMap((name) =>
         ["clean", "smudge", "process", "required"].flatMap((setting) => {
             const value = setting !== "required" ? "" : refuse ? "true" : "false";
@@ -280,7 +283,8 @@ export async function repoFilterNames(
 /**
  * Arguments that switch off the merge drivers the repository `cwd` is in names in its own config (local and worktree
  * scope), for a merge Pocket only looks at (`git merge-tree`): a file such a driver covers is merged as a conflict, and
- * no program the repository names runs. Run with `REPO_FILTERS_OFF_ENV` in the environment.
+ * no program the repository names runs. Run with `REPO_FILTERS_OFF_ENV` in the environment. The driver is one that says
+ * "conflict" (`exit 1`, by the shell itself), not an empty one: git 2.39 stops the whole merge at that.
  */
 export async function repoMergeDriversOff(
     run: GitRun,
@@ -305,16 +309,17 @@ export async function repoMergeDriversOff(
 
     return [...names].flatMap((name) =>
         name.includes("=")
-            ? [`--config-env=merge.${name}.driver=POCKET_GIT_OFF`]
-            : ["-c", `merge.${name}.driver=`],
+            ? [`--config-env=merge.${name}.driver=POCKET_GIT_CONFLICT`]
+            : ["-c", `merge.${name}.driver=${REPO_FILTERS_OFF_ENV.POCKET_GIT_CONFLICT}`],
     );
 }
 
-/** What `repoFiltersOff`'s arguments read from the environment. */
+/** What the arguments of `repoFiltersOff` and `repoMergeDriversOff` read from the environment. */
 export const REPO_FILTERS_OFF_ENV = {
     POCKET_GIT_OFF: "",
     POCKET_GIT_NO: "false",
     POCKET_GIT_YES: "true",
+    POCKET_GIT_CONFLICT: "exit 1",
 } as const;
 
 /**

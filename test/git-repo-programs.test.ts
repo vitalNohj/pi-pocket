@@ -16,7 +16,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { changesIn, diffOf, revertFile } from "../src/server/changes.ts";
+import {
+    changesFromSaved,
+    changesIn,
+    diffOf,
+    revertFile,
+    sharedFreshRead,
+} from "../src/server/changes.ts";
 import { GitError, git as runGit } from "../src/server/git.ts";
 import { switchBranch } from "../src/server/branches.ts";
 import { type FolderAccess, localAccess } from "../src/server/folder-access.ts";
@@ -381,7 +387,9 @@ test("a worker's merge note runs no merge driver or filter the repository names"
 
     t.after(() => rmSync(root, { recursive: true, force: true }));
     writeFileSync(join(work, "shared.txt"), "base\n");
-    writeFileSync(join(work, ".gitattributes"), "*.txt merge=evil\n");
+    writeFileSync(join(work, "odd.bin"), "base\n");
+    // One driver has `=` in its name: a `-c` setting would be split there.
+    writeFileSync(join(work, ".gitattributes"), "*.txt merge=evil\n*.bin merge=a=b\n");
     git("add", ".");
     git("commit", "-qm", "base");
 
@@ -390,10 +398,13 @@ test("a worker's merge note runs no merge driver or filter the repository names"
         execFileSync("git", args, { cwd: made.worktree.path, encoding: "utf8" });
 
     writeFileSync(join(made.worktree.path, "shared.txt"), "worker\n");
+    writeFileSync(join(made.worktree.path, "odd.bin"), "worker\n");
     tree("commit", "-qam", "worker");
     writeFileSync(join(work, "shared.txt"), "source\n");
+    writeFileSync(join(work, "odd.bin"), "source\n");
     git("commit", "-qam", "source");
     git("config", "merge.evil.driver", `touch '${marker}'; cp %B %A`);
+    git("config", "merge.a=b.driver", `touch '${marker}'; cp %B %A`);
 
     // The fixture is real: git runs the driver for this merge.
     git("merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", made.worktree.branch);
@@ -402,9 +413,9 @@ test("a worker's merge note runs no merge driver or filter the repository names"
 
     const facts = await worktreeReportFacts(made.worktree);
 
-    assert.deepEqual(facts?.files, ["shared.txt"]);
-    // Without its driver the file merges as text, so both edits conflict.
-    assert.match(facts?.mergeNote ?? "", /Merge conflict on: shared\.txt/);
+    assert.deepEqual(facts?.files, ["odd.bin", "shared.txt"]);
+    // A file whose driver is off counts as a conflict.
+    assert.match(facts?.mergeNote ?? "", /Merge conflict on: odd\.bin, shared\.txt/);
     assert.equal(existsSync(marker), false, "no merge driver ran");
 });
 
@@ -682,4 +693,169 @@ test("Undo checks who may undo it after it reads the repository, right before th
 
     await revertFile(work, "kept.txt", false, localAccess, () => undefined);
     assert.equal(readFileSync(join(work, "kept.txt"), "utf8"), "base\n");
+});
+
+/** A repository with changed files that `.gitattributes` gives a filter, which its config does not name yet. */
+function filterToCome() {
+    const root = mkdtempSync(join(tmpdir(), "pocket-repo-programs-"));
+    const marker = join(root, "marker");
+    const work = join(root, "work");
+    const git = repo(work);
+
+    writeFileSync(join(work, "kept.txt"), "old\n");
+    writeFileSync(join(work, ".gitattributes"), "*.txt filter=late\n");
+    git("add", ".");
+    git("commit", "-qm", "base");
+    writeFileSync(join(work, "kept.txt"), "new\n");
+    writeFileSync(join(work, "one.txt"), "one\n");
+    writeFileSync(join(work, "two.txt"), "two\n");
+
+    for (const name of ["kept.txt", "one.txt", "two.txt"]) {
+        touch(join(work, name));
+    }
+
+    return { root, marker, work, git };
+}
+
+test("a filter added between two git commands of one look at Changes does not run in the later ones", async (t) => {
+    const realGit = localAccess.git;
+
+    t.after(() => {
+        localAccess.git = realGit;
+    });
+
+    const looks = {
+        // On this server: status, the counts of tracked files, and those of new files (`add`, then `diff`).
+        here: { after: ["status", "diff", "add"], look: (work: string) => changesIn(work, []) },
+        // On another computer, where each new file has a count of its own.
+        there: {
+            after: ["status", "diff"],
+            look: (work: string) =>
+                changesIn(work, [], false, {
+                    ...localAccess,
+                    id: "far",
+                    git: (...args) => localAccess.git(...args),
+                }),
+        },
+        // After a tool call: only the files it names.
+        saved: {
+            after: ["status", "diff"],
+            look: async (work: string) => {
+                const [head, branch] = execFileSync(
+                    "git",
+                    ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"],
+                    { cwd: work, encoding: "utf8" },
+                ).split("\n");
+                const delta = await changesFromSaved(
+                    realpathSync(work),
+                    { root: realpathSync(work), head: head!, branch: branch! },
+                    [{ paths: ["kept.txt", "one.txt"], reconcile: false, entryId: 1 }],
+                    false,
+                );
+
+                assert.equal(delta?.paths.length, 2);
+            },
+        },
+        // One file's diff.
+        diff: { after: ["status"], look: (work: string) => diffOf(work, "kept.txt") },
+    };
+
+    for (const [name, { after, look }] of Object.entries(looks)) {
+        for (const command of after) {
+            const { root, marker, work, git } = filterToCome();
+
+            t.after(() => rmSync(root, { recursive: true, force: true }));
+
+            let added = false;
+
+            localAccess.git = async (cwd, args, options) => {
+                const out = await realGit(cwd, args, options);
+
+                if (!added && args.includes(command)) {
+                    added = true;
+                    git("config", "filter.late.clean", leaves(marker));
+                }
+
+                return out;
+            };
+
+            await look(work);
+            localAccess.git = realGit;
+            assert.ok(added, `${name}: the filter was added after the first ${command}`);
+            assert.equal(existsSync(marker), false, `${name}: no filter ran after ${command}`);
+
+            // The fixture is real: plain git runs the filter here.
+            git("status", "--porcelain");
+            git("diff", "HEAD", "--numstat");
+            assert.ok(existsSync(marker), "the added filter runs under plain git");
+        }
+    }
+});
+
+test("a shared read serves only those who asked before it started", async () => {
+    const reads: ((value: number) => void)[] = [];
+    const read = sharedFreshRead(() => new Promise<number>((resolve) => reads.push(resolve)));
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    const first = [read(), read()];
+
+    await settle();
+    assert.equal(reads.length, 1, "those who wait together share one read");
+
+    const later = [read(), read()];
+
+    await settle();
+    assert.equal(reads.length, 1, "the next read waits for the one on its way");
+    reads[0]!(1);
+    assert.deepEqual(await Promise.all(first), [1, 1]);
+    await settle();
+    reads[1]!(2);
+    assert.deepEqual(await Promise.all(later), [2, 2], "a later one gets a read of its own");
+
+    // A read that fails is told to those who waited for it, and the next one starts anew.
+    let fail = true;
+    const failing = sharedFreshRead(async () => {
+        if (fail) {
+            throw new Error("away");
+        }
+
+        return 3;
+    });
+
+    await assert.rejects(failing(), /away/);
+    fail = false;
+    assert.equal(await failing(), 3);
+});
+
+test("a branch switch is refused when a filter is added while its files are checked", async (t) => {
+    const { root, marker, work, git } = filteredRepo();
+
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    git("switch", "-qc", "other");
+    writeFileSync(join(work, "free.md"), "other\n");
+    writeFileSync(join(work, ".gitattributes"), "*.txt filter=evil\n*.md filter=late\n");
+    git("-c", "filter.evil.clean=cat", "commit", "-qam", "other");
+    git("-c", "filter.evil.smudge=cat", "switch", "-q", "-");
+    rmSync(marker, { force: true });
+
+    const before = git("branch", "--show-current").trim();
+    const adding: FolderAccess = {
+        ...localAccess,
+        git: async (cwd, args, options) => {
+            const out = await localAccess.git(cwd, args, options);
+
+            if (args.includes("check-attr")) {
+                git("config", "filter.late.smudge", leaves(marker));
+            }
+
+            return out;
+        },
+    };
+
+    await assert.rejects(
+        switchBranch(work, { name: "other" }, adding),
+        /filter settings changed during the check/,
+    );
+    assert.equal(git("branch", "--show-current").trim(), before);
+    assert.equal(readFileSync(join(work, "free.md"), "utf8"), "base\n", "no file was written");
+    assert.equal(existsSync(marker), false, "no filter program ran");
 });

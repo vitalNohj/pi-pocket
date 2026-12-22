@@ -14,7 +14,7 @@ import {
     gitWithoutRepoFilters,
     REPO_FILTERS_OFF_ENV,
     repoFilterNames,
-    repoFiltersOff,
+    switchFiltersOff,
 } from "./git.ts";
 
 /** What a folder has checked out: a branch (one with no commits yet included), or a commit with no branch. */
@@ -318,12 +318,24 @@ export async function switchBranch(
         // Switching writes out only the files that differ between the two branches: `refuseFilteredSwitch` refuses it
         // when one goes through a filter the repository names. Git still reads the files that stay (to see they did
         // not change), with those filters off, so no program the repository names runs.
-        await refuseFilteredSwitch(cwd, target, access);
-        // The filter settings are read first; then `check` (who may still switch it), with nothing awaited before git.
-        const off = await repoFiltersOff(access.git, cwd, { timeoutMs: GIT_TIMEOUT_MS });
+        const readNames = () => repoFilterNames(access.git, cwd, { timeoutMs: GIT_TIMEOUT_MS });
+        const checked = await readNames();
 
+        await refuseFilteredSwitch(cwd, target, access, checked);
+
+        // The settings are read again last: a filter added since then was not checked against the files.
+        const names = await readNames();
+
+        if ([...names].some((name) => !checked.has(name))) {
+            throw new GitError(
+                "The repository's filter settings changed during the check. Try again.",
+                undefined,
+            );
+        }
+
+        // Then `check` (who may still switch it), with nothing awaited before git.
         check?.();
-        await access.git(cwd, [...off, ...args], {
+        await access.git(cwd, [...switchFiltersOff(names), ...args], {
             timeoutMs: GIT_TIMEOUT_MS,
             env: { ...REPO_FILTERS_OFF_ENV },
         });
@@ -340,16 +352,16 @@ export async function switchBranch(
 }
 
 /**
- * Refuse a switch that would write out a file that a filter the repository names covers (in the files checked out now
- * or in the branch's): Pocket does not run such a program, and git would stop at that file after it wrote others.
+ * Refuse a switch that would write out a file that one of `names`, the filters the repository names, covers (in the
+ * files checked out now or in the branch's): Pocket does not run such a program, and git would stop at that file after
+ * it wrote others.
  */
 async function refuseFilteredSwitch(
     cwd: string,
     target: { name: string; create?: boolean; track?: string },
     access: FolderAccess,
+    names: ReadonlySet<string>,
 ): Promise<void> {
-    const names = await repoFilterNames(access.git, cwd, { timeoutMs: GIT_TIMEOUT_MS });
-
     // A new branch from what is checked out writes nothing.
     if (names.size === 0 || (target.create === true && target.track === undefined)) {
         return;
