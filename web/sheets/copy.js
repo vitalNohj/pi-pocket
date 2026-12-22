@@ -406,12 +406,7 @@ export function PlaceRows({ sessionId, draft, choices, verb }) {
             <${SwitchRow}
                 label="Own git worktree"
                 on=${draft.worktree}
-                disabled=${
-                    !allowed ||
-                    !draft.cwd ||
-                    (!there && !draft.inRepository) ||
-                    (!there && !worktreesEnabled && !draft.worktree)
-                }
+                disabled=${worktreeLocked(draft, { allowed, there, worktreesEnabled })}
                 note=${
                     draft.inRepository === false
                         ? "not a git repository"
@@ -519,6 +514,16 @@ export function useMainKey(type, press) {
         return () => removeEventListener("keydown", onKey);
     }, [type, press]);
 }
+
+/**
+ * Whether the copy's Own git worktree switch cannot be pressed. A folder that is no repository, or the owner's switch
+ * turned off, only stops turning it on: once on, it can always be turned off. Otherwise a folder chosen after it was on
+ * that is no repository would leave it on, and the copy could not start (`copyReady`).
+ */
+export const worktreeLocked = (draft, { allowed, there, worktreesEnabled }) =>
+    !allowed ||
+    !draft.cwd ||
+    (!there && !draft.worktree && (!draft.inRepository || !worktreesEnabled));
 
 /**
  * The main action needs a complete place and the right to start a session on its computer; and, for a new worktree on

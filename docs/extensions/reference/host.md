@@ -706,6 +706,7 @@ start(
         extraFolders?: readonly { path: string; access: "read" | "read-write" }[];
         extraFiles?: readonly { path: string; access: "read" | "read-write" }[];
         report?: "all" | "none";
+        assignment?: JsonValue;
     },
     key: string,
 ): Promise<{
@@ -728,6 +729,8 @@ Makes a session linked to `source` and sends it `message` as its first message. 
 - When Pi cannot use the model now, `start` makes nothing and throws an error.
 - `report` (since 0.29.0) selects automatic end-of-run reports: `"all"` (the default) or `"none"`. `"none"` sends no report or fallback notice for done, failed, or aborted runs. It applies to every run of that session, survives server restarts, and is not changed by replaying a start key. It changes no visibility or access, and explicit messages still work. An extension that opts out owns return delivery, including failures and stops. Older versions ignore the option: check `host.pocketVersion` and set gallery `minPocket` to `0.29.0` when suppression is required.
 - `worktree` (since 0.33.0): the session works in a git worktree of its own, made from its folder, and the result names its `path` and `branch`. A folder outside a git repository, a remote workspace, or a sandbox is refused.
+- `assignment` (since next, experimental) is the session's role from this extension: any JSON value, up to 4096 bytes (else 413). It is saved in the same commit that makes the session, so it is in place before the session takes any input, and it stays across restarts and reloads. Read it with [`linkedSessions.assignment`](#linkedsessionsassignment). Only the extension module that gave it reads it back. An older Pi Pocket ignores it: check for `assignment`.
+- `computer`, from a drop-in module, names another computer than the source's only when whoever is in charge of that computer turned on "Let sessions start helpers here" (off by default), and the source's owner may start sessions there. Each refusal (403) names its rule. Built-in modules keep only the person's "Other computers" switch.
 
 #### `linkedSessions.send`
 
@@ -854,6 +857,94 @@ interface RouteQuotaWindow {
 Since next · Experimental
 
 The quota of the model that a linked session of `source` would start on now, with `model` chosen as `start` chooses it. The numbers come from the last response of that model whose request took the same route: the same base URL and the same set of credentials, or the same sign-in. `held.until` is when the limit gate lets the next request try. It needs the checks of `start` that say who may start a session. It starts nothing and sends nothing. `unknown` says why no numbers bound to the route are known. The result has no credential. An older Pi Pocket has no `quota`: check for it. See [Read the quota of a start](../linked-sessions.md#read-the-quota-of-a-start).
+
+#### `linkedSessions.quiesce`
+
+```ts
+quiesce?(
+    source: ConversationId,
+    request: { to: string; archive?: boolean; timeoutMs?: number },
+    key: string,
+): Promise<LinkedQuiescence>;
+
+interface LinkedQuiescence {
+    fenced: boolean;
+    archived: boolean;
+    busy: boolean;
+    queued: number;
+    schedules: { oneShot: number; repeating: number };
+    background: { running: number };
+    computer: { remote: boolean; online: boolean; name?: string };
+    tasks: number;
+    stopOwed: boolean;
+    quiet: boolean;
+    unconfirmed?: string;
+}
+```
+
+Since next · Experimental
+
+Stops the linked session at the address `to` for good, as its current lead, and proves it.
+
+1. **Fence.** One commit fences the session, archives it (unless `archive: false`), and keeps the call's receipt. From that commit on, nothing new starts there from any path: a person's message, Pi, a queued or held message, a continue, a schedule that fires, a new or changed schedule, a background command (also one that waits for its offline computer), a lead's send, or another extension. Each refusal is a 409 that says the session is fenced.
+2. **Stop.** Its schedules (ones that go out once and repeats) are cancelled, its held messages go, its background commands stop (here or on its computer), its run stops and its queued messages go, and then every task of the session and of its subagents. No background command tells Pi of its end.
+3. **Read.** It waits up to `timeoutMs` (default 10000, from 0 to 60000) for that, then returns what it reads now, as [`quiescence`](#linkedsessionsquiescence) does. The read of another computer also keeps to `timeoutMs`. `quiet` is true only once every stop that it began has ended.
+
+A stop that its computer cannot take yet (it is offline) is kept. It survives a server restart and lands when the computer is back. Until then `stopOwed` is true, `quiet` is false, and `unconfirmed` says why. `quiesce` returns at once when the computer is offline: call `quiescence` later.
+
+It needs the access of [`archive`](#linkedsessionsarchive): only the current lead, the person Pi works for sees and steers both, the turn, no plan mode, and room under the spend limit. With `archive: false`, it needs only the access of [`stop`](#linkedsessionsstop). A repeat with the same `key` fences and archives nothing again. While the fence holds, the repeat stops what is left again and reads anew. After [`lift`](#linkedsessionslift), the repeat only reads. A key that already did something else is refused with 409. An older Pi Pocket has no `quiesce`: check for it. See [Stop a session for good](../linked-sessions.md#stop-a-session-for-good).
+
+#### `linkedSessions.quiescence`
+
+```ts
+quiescence?(source: ConversationId, request: { to: string }): Promise<LinkedQuiescence>;
+```
+
+Since next · Experimental
+
+What runs or waits in the linked session at the address `to`, read now. It changes nothing, and needs no key.
+
+- `busy`: a model run is under way, in the session or in one of its subagents.
+- `queued`: messages queued for Pi, and messages held after a Stop.
+- `schedules`: its schedules that are still set, paused ones included.
+- `background.running`: its background commands that still run, and those that ended but left processes running. On another computer, the computer is asked afresh.
+- `computer`: `remote` is false on this server. `online` says whether its computer answers now.
+- `tasks`: its durable tasks, and those of its subagents, that have not ended yet: a run, a watch, an Interrupt's hand-over, or a stop under way.
+- `stopOwed`: a stop is asked but has not landed yet. It stays true until every stop that `quiesce` began has ended, also across a restart.
+- `quiet` is true only when the session is fenced, nothing above runs or waits, no stop is owed, and every part was checked now. A saved receipt is never the proof. A fence lifted or set again during the read gives `quiet: false`.
+- `unconfirmed` says why `quiet` could not be shown: an offline computer, a computer that did not answer, or a stop that did not finish within `timeoutMs`.
+
+The person Pi works for in `source` must see both sessions. An older Pi Pocket has no `quiescence`: check for it.
+
+#### `linkedSessions.lift`
+
+```ts
+lift?(source: ConversationId, request: { to: string }, key: string): Promise<LinkedQuiescence>;
+```
+
+Since next · Experimental
+
+Lifts the fence of the linked session at the address `to`, as its current lead: it takes work again. It stays archived, and what was stopped stays stopped. Bringing a session back from the archive does not lift its fence. It needs the access of `stop`. While stops that `quiesce` began have not all landed (`stopOwed`, for example while its computer is offline), it is refused with 409: lifted then, they could stop work that started after the lift. A repeat with the same `key` changes nothing again.
+
+#### `linkedSessions.find`
+
+```ts
+find?(source: ConversationId, key: string): Promise<{ session: ConversationId; address: string } | undefined>;
+```
+
+Since next · Experimental
+
+The linked session that the call with this `key` from `source` made (a `start`) or acted on, and its address. It sends nothing. Use it after a lost reply or a reload, to know which session is your own. It is `undefined` when that call made none, or the session is no longer linked to `source`. Plan mode and spend limits do not stop the read. Who may see the session still applies.
+
+#### `linkedSessions.assignment`
+
+```ts
+assignment?(conversation: ConversationId): JsonValue | undefined;
+```
+
+Since next · Experimental
+
+What this extension module gave session `conversation` as its `assignment` at `start`. It is read in memory, so a hook can call it on every turn. A subagent reads the assignment of its session. It is `undefined` for a session that another module started, or one started without an assignment.
 
 #### `LinkedSession`
 
@@ -1178,6 +1269,7 @@ The host has more members, for Pi Pocket's built-in modules only. They are not i
 - `approvals`: the mutable approval service, for the guard and app only. For public, read-only snapshots and events, use [`pendingApprovals`](#pendingapprovals).
 - `guard`: Lancet Guard.
 - `schedules`: scheduled messages, for the schedule tool. `schedules.limits` holds the limits in force (`perSession`, `chars`, `repeatMinutes`, `aheadDays`); the schedules module copies the owner's settings into it, so a module should read it and not change it. A server from before 0.24.0 has no `limits`. `schedules.relevant` checks `ScheduleDoc` in O(1) for active schedules or a prior scheduled delivery.
+    - `schedules.shapeMessage(shaper)` lets a module write what an agentic schedule (`agentic: true`) sends, just before each sending; it returns how to stop, so pass that to `web.onDispose`. The newest shaper shapes. `shaper(run)` gets one sending, bound to the schedule's own session: `schedule`, `run` (1 for the first), `lastSent`, `signal` (aborted when the schedule is cancelled or the server closes), `cwd` and `env` (the session's folder and its execution environment), the session's `model` and `thinkingLevel`, `readSession(options)` (the session as PiP's `session_read` shows it, with `before` to page back; it reads as the schedule's person, who must still steer there), `complete(model, request, options)` (one model request, which counts against the session and its payer), `heldBack()`, `redact(text)`, and `checkpoint()` and `save(value)`, which keep JSON for that sending in the schedule's task, so a restart in the middle finds it. It returns `{ text, note? }` (the message, cut at 12000 characters), `{ failure, note? }` (one line on why it could not write one: the schedule's whole instruction goes out after it, never cut), or undefined to send the schedule's own text; a shaper that throws sends it too, so a sending is never skipped. Whether the schedule may go out (its person still steers there, no spend limit reached, not cancelled) is asked again after the shaper, whatever it gave, just before it goes out. With no shaper (the Agentic schedules module off), an agentic schedule sends its text as any schedule does. A schedule that is not agentic never meets a shaper. A server from before agentic schedules has no `shapeMessage`: check that it is a function.
 - `background`: commands Pi runs in the background, for the background tool: `start`, `read`, `head` (the first whole lines of a task's output, moving nothing), `lines` (since 0.32.0: whole lines from a byte on, for a reader that goes through all of the output in order, and how much a sweep removed before them; moving nothing), `stop`, `list`, and `limits` (`running`, which the background module copies from the owner's setting). A server from before 0.24.0 has none.
 - `goals`: Done when, for the goals module.
 - `browsers`: the built-in browser, for the browser tool.

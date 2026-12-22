@@ -8,11 +8,18 @@
  * chat, so messages do not pile up behind a session that cannot answer. One in PiP's conversation
  * waits while PiP is turned off, and goes out once it is back. The schedules extension
  * (`extensions/schedules.ts`) installs the task and gives Pi a tool to schedule its own follow-ups; while it is off,
- * nothing goes out.
+ * nothing goes out. A module can shape what an agentic schedule sends (`shapeMessage`): its result is kept in the
+ * task's state for that sending, so a restart sends the same text, once.
  */
 import { randomUUID } from "node:crypto";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
+import type {
+    AssistantMessage,
+    Context as ModelContext,
+    ModelThinkingLevel,
+} from "@earendil-works/pi-ai";
 import { estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
     AgentDoc,
@@ -22,16 +29,20 @@ import {
     configure,
     defineTask,
     LiveDoc,
+    type ModelRef,
+    ProviderDoc,
     type Task,
     type TaskId,
     type TaskRuntime,
     type Tx,
 } from "@earendil-works/pi-durable";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { PocketApp } from "./app.ts";
 import { addActivity } from "./collab.ts";
 import { ChatDoc, type ChatMessage, type Schedule, ScheduleDoc, SessionsDoc } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
 import { FROM_PREFIX } from "./entry-format.ts";
+import { noWait } from "./limit-gate.ts";
 import { snippet } from "./projection.ts";
 import { ownRequest, requestFor } from "./requests.ts";
 import { afterStops } from "./resend.ts";
@@ -63,15 +74,98 @@ export const DEFAULT_SCHEDULE_LIMITS: Readonly<ScheduleLimits> = {
     aheadDays: 366,
 };
 
+/** The longest message a shaper may send, in characters: more is cut. */
+export const SHAPED_CHARS = 12_000;
+
+/** What a shaper's session reading takes: as PiP's `session_read`, and `before` to page back through older entries. */
+export type SessionReadOptions = {
+    entries?: number;
+    answerFrom?: number;
+    before?: number;
+    /**
+     * The longest text, with hidden values taken out: the oldest entries go first, and the paging note reads from the
+     * oldest one kept; then the start of the newest entry, never its end or the note.
+     */
+    maxChars?: number;
+};
+
+/**
+ * One sending of an agentic schedule, as a shaper (`shapeMessage`) gets it: all of it bound to the schedule's own
+ * session, and to whoever pays there.
+ */
+export interface ScheduleShapeRun {
+    readonly conversationId: ConversationId;
+    readonly schedule: Readonly<Schedule>;
+    /** Which sending this is: 1 for the first. */
+    readonly run: number;
+    /** What this schedule sent last time, when a shaper wrote it; undefined on its first sending. */
+    readonly lastSent?: string;
+    /** Aborted when the schedule is cancelled or the server closes. */
+    readonly signal: AbortSignal;
+    /** The session's folder, and where its files and commands are (`env`): its own machine's. */
+    readonly cwd: string;
+    readonly env: ExecutionEnv;
+    /** The session's model and thinking level now. */
+    readonly model?: ModelRef;
+    readonly thinkingLevel?: ModelThinkingLevel;
+    /** What `save` kept for this sending, also across a restart; undefined before. */
+    checkpoint(): JsonValue | undefined;
+    /** Keep `value` for this sending, durably; the next sending starts without it. */
+    save(value: JsonValue): Promise<void>;
+    /** The session's transcript, newest last, as PiP's `session_read` gives it; hidden values taken out. */
+    readSession(options?: SessionReadOptions): Promise<string>;
+    /** One model request, without a wait for a limit; its cost counts against the session and its payer. */
+    complete(
+        model: ModelRef,
+        request: ModelContext,
+        options?: { reasoning?: ModelThinkingLevel; maxTokens?: number; signal?: AbortSignal },
+    ): Promise<AssistantMessage>;
+    /**
+     * Why no more work may start now, or undefined: its person can no longer steer the session (or is paused), its
+     * worktree was released, or a spend limit holds it. `readSession` and `complete` refuse then too. A shaper asks it
+     * before each step that reads the session's files, and before it passes what it read on.
+     */
+    heldBack(): string | undefined;
+    /** `text` with the values hidden in the session taken out. */
+    redact(text: string): string;
+}
+
+/**
+ * What a shaper gives: the message to send (`text`, cut at `SHAPED_CHARS`), or why it could not write one (`failure`, one
+ * line): then the schedule's whole instruction goes out after that line. `note` says to people how it was written.
+ */
+export type ScheduleShape = ({ text: string } | { failure: string }) & { note?: string };
+
+/** The longest failure line a shaper gives, in characters: more is cut, and never the instruction after it. */
+const FAILURE_CHARS = 500;
+
+/**
+ * Shapes what an agentic schedule sends, just before it goes out. Undefined sends the schedule's own message. The
+ * schedule goes out either way: a shaper that throws sends its own message too.
+ */
+export type ScheduleShaper = (run: ScheduleShapeRun) => Promise<ScheduleShape | undefined>;
+
+/** What a shaper wrote for one sending, as `#sendNow` sends it. */
+type Shaped = { content: string; text: string; note: string };
+
+/**
+ * How the commit that sends treats a repeat's window: `check` it, as for any sending; a writer `started` inside it, so
+ * its end does not stop this sending; or it `closed` before the writer could start, so this time sends nothing.
+ */
+type SendWindow = "check" | "started" | "closed";
+
 /**
  * `last`: given by an edit or a pause that handed the schedule to this task, the request id of the message it sent last
  * (while it has sent `runs` in all), so the check for a message that still waits finds that one too.
  */
 type ScheduleInput = { scheduleId: string; last?: { runs: number; request: string } };
-/** `restore`: the conversation's own compaction settings from before, null for none. */
+/**
+ * `restore`: the conversation's own compaction settings from before, null for none. `send` keeps a shaper's checkpoint
+ * for the sending `run` (the schedule's `runs` then).
+ */
 type ScheduleState =
     | { phase: "wait" }
-    | { phase: "send"; compacted?: true }
+    | { phase: "send"; compacted?: true; run?: number; shaped?: JsonValue }
     | {
           phase: "compact";
           restore: CompactionSettings | null;
@@ -178,6 +272,8 @@ export type ScheduleRequest = {
     /** The same key sets up the same schedule once: a tool call replayed after a restart finds the one it made. */
     key?: string;
     compactBefore?: boolean;
+    /** The text is an instruction to a shaper, which writes each message (`shapeMessage`). */
+    agentic?: boolean;
 };
 
 export class Schedules {
@@ -188,6 +284,8 @@ export class Schedules {
     readonly limits: ScheduleLimits = { ...DEFAULT_SCHEDULE_LIMITS };
     /** The durable task behind each schedule; the schedules extension installs it. */
     readonly task: Task<ScheduleInput, ScheduleState, null, object>;
+    /** The shapers registered, newest last: the newest shapes. */
+    readonly #shapers: ScheduleShaper[] = [];
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -215,13 +313,7 @@ export class Schedules {
                     return runtime.sleepUntil(schedule.next, { phase: "send" }, context);
                 },
                 send: (task, runtime, context) =>
-                    this.#send(
-                        task.input,
-                        runtime,
-                        context,
-                        task.state.checkpoint.phase === "send" &&
-                            task.state.checkpoint.compacted === true,
-                    ),
+                    this.#send(task.input, task.state.checkpoint, runtime, context),
                 compact: (task, runtime, context) =>
                     this.#compact(task.input.scheduleId, task.state.checkpoint, runtime, context),
             },
@@ -248,13 +340,30 @@ export class Schedules {
         });
     }
 
+    /**
+     * Shape the message of agentic schedules: `shaper` writes each one as it goes out. Returns how to stop. With none,
+     * an agentic schedule sends its own text, as any other does.
+     */
+    shapeMessage(shaper: ScheduleShaper): () => void {
+        this.#shapers.push(shaper);
+
+        return () => {
+            const at = this.#shapers.lastIndexOf(shaper);
+
+            if (at >= 0) {
+                this.#shapers.splice(at, 1);
+            }
+        };
+    }
+
     /** Send a schedule's message, unless it may not go out anymore; then wait for the next time, or finish. */
     async #send(
         input: ScheduleInput,
+        state: ScheduleState,
         runtime: Runtime,
         context: Context,
-        compacted = false,
     ): Promise<void> {
+        const compacted = state.phase === "send" && state.compacted === true;
         const id = input.scheduleId;
         const conversationId = runtime.conversationId;
         const schedule = await stored(runtime, id, context);
@@ -264,8 +373,18 @@ export class Schedules {
             return runtime.commit(() => finished, context);
         }
 
+        // A shaper started on this sending before a restart: it kept something for it (`save`), and it only starts in
+        // the window. The window's end since then does not cost the sending, when a shaper runs for it again (`ran`);
+        // with none now, the commit that sends checks the window, as for any sending.
+        const shapingStarted =
+            schedule.agentic === true &&
+            state.phase === "send" &&
+            state.run === schedule.runs &&
+            state.shaped !== undefined;
+
         // Due in its window but late past its end (the server was down, or PiP held it): it waits for the next run.
         if (
+            !shapingStarted &&
             schedule.every !== undefined &&
             outsideWindow(schedule.every, runtime.now(), schedule.zone)
         ) {
@@ -333,12 +452,35 @@ export class Schedules {
             return;
         }
 
+        // A shaper can take minutes: the commit that sends reads the schedule again, and asks again whether it may go.
+        const shaping =
+            stopped === undefined && schedule.agentic === true
+                ? await this.#shape(schedule, state, runtime, context)
+                : { ran: false };
+
+        const shaped = shaping.shaped;
+        // `closed`: the window closed before its writer could start, so this time sends nothing, also when the clock
+        // reads inside the window again by the commit; the commit still asks first whether it may go on at all.
+        const window: SendWindow =
+            shaping.closed === true ? "closed" : shaping.ran ? "started" : "check";
+
         // Sent in the commit that reads the schedule again, so an edit or cancel either comes first, and nothing goes
         // out, or after, and the message went out as it was. The request id makes a run again after a crash send once.
         // A Stop under way would withdraw a message that goes in now, and a one-shot would be gone: it waits for the
-        // Stop, and then reads the schedule again.
+        // Stop, and then reads the schedule again. A sending its shaper took past the window's end still goes: the
+        // window was open when it started (checked above), and the writer's minutes do not cost it its sending.
         await afterStops(
-            () => this.#sendNow(id, requestId, conversation, runtime, context),
+            () =>
+                this.#sendNow(
+                    id,
+                    requestId,
+                    conversation,
+                    runtime,
+                    context,
+                    shaped,
+                    window,
+                    schedule.next,
+                ),
             context,
         );
     }
@@ -350,6 +492,10 @@ export class Schedules {
         conversation: NonNullable<Awaited<ReturnType<Runtime["conversation"]>>>,
         runtime: Runtime,
         context: Context,
+        shaped?: Shaped,
+        window: SendWindow = "check",
+        /** When this time was due: a time a closed window rejected never comes again. */
+        due?: number,
     ): Promise<void> {
         const conversationId = runtime.conversationId;
 
@@ -365,9 +511,30 @@ export class Schedules {
                 return { status: "running", checkpoint: { phase: "wait" } };
             }
 
+            // The time after which the next one comes: past a time a closed window rejected, also when the clock was set
+            // back meanwhile, so it never comes back.
+            const after =
+                window === "closed" ? Math.max(runtime.now(), due ?? item.next) : runtime.now();
+            // A wait that passes: after a closed window, until the next time after the rejected one, which `#send` holds
+            // again while the wait lasts; else for a while, as `#send` waits.
+            const hold = () =>
+                window === "closed" && item.every !== undefined
+                    ? nextRepeat(item.every, after, item.zone)
+                    : runtime.now() + this.holdMs;
+
             // Asked again here: PiP can be turned off while this sending waited for a Stop or a compaction.
             if (this.#waitsForPip(conversationId)) {
-                item.next = runtime.now() + this.holdMs;
+                item.next = hold();
+
+                return { status: "running", checkpoint: { phase: "wait" } };
+            }
+
+            const userId = item.by ?? item.requestedBy;
+
+            // A writer can take minutes: its person may have to link an authenticator again meanwhile. That passes, so
+            // the schedule waits, as `#send` has it wait, and is not cancelled.
+            if (item.agentic === true && userId !== undefined && this.#app.pausedPerson(userId)) {
+                item.next = hold();
 
                 return { status: "running", checkpoint: { phase: "wait" } };
             }
@@ -378,9 +545,10 @@ export class Schedules {
                 // A queue lookup or commit wait can pass the window's end after the first check.
                 if (
                     item.every !== undefined &&
-                    outsideWindow(item.every, runtime.now(), item.zone)
+                    (window === "closed" ||
+                        (window === "check" && outsideWindow(item.every, runtime.now(), item.zone)))
                 ) {
-                    item.next = nextRepeat(item.every, runtime.now(), item.zone);
+                    item.next = nextRepeat(item.every, after, item.zone);
 
                     return { status: "running", checkpoint: { phase: "wait" } };
                 }
@@ -419,7 +587,7 @@ export class Schedules {
                 await this.#app.commands.gate(tx, conversationId);
                 await conversation.admit(tx, {
                     type: "input",
-                    content: item.content,
+                    content: shaped?.content ?? item.content,
                     whenBusy: "followUp",
                     requestId,
                 });
@@ -427,7 +595,7 @@ export class Schedules {
             } else if (refusal.transient && item.every !== undefined) {
                 // A repeating schedule survives a transient spend limit: skip this occurrence and keep waiting.
                 item.skipped = (item.skipped ?? 0) + 1;
-                item.next = nextRepeat(item.every, runtime.now(), item.zone);
+                item.next = nextRepeat(item.every, after, item.zone);
                 addActivity(
                     await tx.doc(ChatDoc, conversationId),
                     refusal.who,
@@ -446,6 +614,17 @@ export class Schedules {
                 );
 
                 return finished;
+            }
+
+            if (shaped !== undefined) {
+                addActivity(
+                    await tx.doc(ChatDoc, conversationId),
+                    { id: "pi", name: "Pi" },
+                    `sent the agentic schedule “${snippet(item.text, 60)}”: ${shaped.note}`,
+                    runtime.now(),
+                );
+                item.lastSent = shaped.text;
+                item.lastNote = shaped.note;
             }
 
             if (item.every === undefined) {
@@ -674,6 +853,170 @@ export class Schedules {
         );
     }
 
+    /**
+     * What an agentic schedule sends this time, from the newest shaper: kept in the task's state, so the same sending
+     * after a restart finds what the shaper saved. `shaped` undefined sends the schedule's own message: with no shaper,
+     * or one that gives nothing or fails. `ran`: a shaper ran, and the sending started in its window. `closed`: the
+     * window closed before a shaper could start, so this time sends nothing.
+     */
+    async #shape(
+        schedule: Schedule,
+        state: ScheduleState,
+        runtime: Runtime,
+        context: Context,
+    ): Promise<{ shaped?: Shaped; ran: boolean; closed?: true }> {
+        const shaper = this.#shapers.at(-1);
+
+        if (shaper === undefined) {
+            return { ran: false };
+        }
+
+        const app = this.#app;
+        const id = runtime.conversationId;
+        const payer = schedule.by ?? schedule.requestedBy ?? app.spend.payer(id);
+        const agent = await app.agentState(id);
+        const providerSession = (await runtime.snapshot(ProviderDoc, id, context))?.sessionId;
+        let kept = state.phase === "send" && state.run === schedule.runs ? state.shaped : undefined;
+        // Why this sending may not go on now, asked again at each step: its person can no longer steer here, or is
+        // paused, or the worktree was released, or a spend limit holds it.
+        const stoppedNow = () => this.#stopped(id, schedule)?.why;
+
+        const refuseWhenStopped = () => {
+            const why = stoppedNow();
+
+            if (why !== undefined) {
+                throw new Error(`This schedule may not go on: ${why}.`);
+            }
+        };
+
+        const run: ScheduleShapeRun = {
+            conversationId: id,
+            schedule,
+            run: schedule.runs + 1,
+            ...(schedule.lastSent === undefined ? {} : { lastSent: schedule.lastSent }),
+            signal: runtime.signal,
+            cwd: app.cwdOf(id),
+            env: app.envFor(id),
+            ...(agent?.model === undefined ? {} : { model: agent.model }),
+            ...(agent?.thinkingLevel === undefined ? {} : { thinkingLevel: agent.thinkingLevel }),
+            checkpoint: () => kept,
+            save: async (value) => {
+                await runtime.commit(
+                    () => ({
+                        status: "running",
+                        // A compaction before this sending is done: a restart does not start another.
+                        checkpoint: {
+                            phase: "send",
+                            ...(state.phase === "send" && state.compacted === true
+                                ? { compacted: true }
+                                : {}),
+                            run: schedule.runs,
+                            shaped: value,
+                        },
+                    }),
+                    context,
+                );
+                kept = value;
+            },
+            readSession: async (options) => {
+                refuseWhenStopped();
+
+                // Redacted inside, so a bound (`maxChars`) holds for the text as it leaves.
+                return await app.pip.readSession(id, {
+                    ...options,
+                    pages: true,
+                    redact: (text) => app.hidden.replace(text, id),
+                });
+            },
+            complete: async (ref, request, options) => {
+                // Nothing goes to a provider once the schedule may not go on: what the writer read stays here.
+                refuseWhenStopped();
+                const model = app.models.getModel(ref.provider, ref.modelId);
+
+                if (model === undefined) {
+                    throw new Error(`${ref.provider}/${ref.modelId} is not a known model.`);
+                }
+
+                const reply = await app.models.completeSimple(
+                    model,
+                    request,
+                    noWait({
+                        signal: options?.signal ?? runtime.signal,
+                        ...(options?.reasoning === undefined || options.reasoning === "off"
+                            ? {}
+                            : { reasoning: options.reasoning }),
+                        ...(options?.maxTokens === undefined
+                            ? {}
+                            : { maxTokens: options.maxTokens }),
+                        ...(providerSession === undefined ? {} : { sessionId: providerSession }),
+                    }),
+                );
+
+                await app.spend.recordModelUsage(id, payer, reply);
+
+                return reply;
+            },
+            heldBack: () => stoppedNow() ?? app.spend.heldBack(id, payer),
+            redact: (text) => app.hidden.replace(text, id),
+        };
+        let shape: ScheduleShape | undefined;
+
+        // Asked again just before it starts, after what was awaited since the first check: a writer starts only in the
+        // window, so its checkpoint can stand for that after a restart. Past the window's end, none starts, and this
+        // time sends nothing (`closed`).
+        if (
+            kept === undefined &&
+            schedule.every !== undefined &&
+            outsideWindow(schedule.every, runtime.now(), schedule.zone)
+        ) {
+            return { ran: false, closed: true };
+        }
+
+        try {
+            shape = await shaper(run);
+        } catch (error) {
+            // Cancelled meanwhile: the task ends with it, and sends nothing.
+            if (runtime.signal.aborted) {
+                throw error;
+            }
+
+            app.log(`schedule ${schedule.id}: its shaper failed: ${describe(error)}`);
+
+            return { ran: true };
+        }
+
+        const failure =
+            shape !== undefined && "failure" in shape
+                ? snippet(shape.failure, FAILURE_CHARS)
+                : undefined;
+        // A failure sends the whole instruction, as the schedule has it: only the line before it is cut.
+        const text =
+            failure !== undefined
+                ? `(${failure} The schedule's instruction follows as it is.)\n${schedule.text}`
+                : shape !== undefined && "text" in shape
+                  ? shape.text.trim().slice(0, SHAPED_CHARS)
+                  : "";
+
+        if (text === "") {
+            return { ran: true };
+        }
+
+        const by = schedule.by === undefined ? undefined : app.config.userById(schedule.by);
+        const content =
+            by === undefined
+                ? `${SCHEDULED_PREFIX}${text}`
+                : app.commands.messageText(by, `${SCHEDULED_PREFIX}${text}`);
+
+        return {
+            ran: true,
+            shaped: {
+                content,
+                text,
+                note: snippet(shape?.note ?? "a module wrote the message", 300),
+            },
+        };
+    }
+
     /** Whether a conversation is a PiP whose person cannot have it now (its extension is off). */
     #waitsForPip(conversationId: ConversationId): boolean {
         const app = this.#app;
@@ -768,6 +1111,11 @@ export class Schedules {
 
         app.requireWorktreeNotReleased(conversationId);
 
+        // Its writer reads the session it is in: PiP's own conversation is not one to read.
+        if (request.agentic === true && app.sessionMeta(conversationId)?.pip !== undefined) {
+            throw new HttpError(400, "Only sessions can have agentic schedules.");
+        }
+
         const limits = this.limits;
         const zone = request.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
         let parsed: ReturnType<typeof parseWhen>;
@@ -811,6 +1159,7 @@ export class Schedules {
                 : app.commands.messageText(by, `${SCHEDULED_PREFIX}${text}`);
 
         return app.harness.commit(async (tx) => {
+            await app.requireUnfenced(tx, conversationId);
             const doc = await tx.doc(ScheduleDoc, conversationId);
 
             if (app.steeringUser(conversationId, by?.id ?? request.requestedBy) === undefined) {
@@ -850,6 +1199,7 @@ export class Schedules {
                 content,
                 next: parsed.next,
                 ...(parsed.every === undefined ? {} : { every: parsed.every }),
+                ...(request.agentic === true ? { agentic: true } : {}),
                 zone,
                 ...(by === undefined ? {} : { by: by.id }),
                 ...(by !== undefined || request.requestedBy === undefined
@@ -913,6 +1263,7 @@ export class Schedules {
         let replaced: Schedule["taskId"] | undefined;
 
         const updated = await app.harness.commit(async (tx) => {
+            await app.requireUnfenced(tx, conversationId);
             const doc = await tx.doc(ScheduleDoc, conversationId);
             const item = own(doc.items, scheduleId);
 
@@ -1033,6 +1384,11 @@ export class Schedules {
         let replaced: Schedule["taskId"] | undefined;
 
         const schedule = await app.harness.commit(async (tx) => {
+            // Pausing stops work, so a fenced session may; resuming would start it again.
+            if (!paused) {
+                await app.requireUnfenced(tx, conversationId);
+            }
+
             const doc = await tx.doc(ScheduleDoc, conversationId);
             const item = own(doc.items, scheduleId);
 

@@ -1605,6 +1605,8 @@ export class Commands {
                 throw new HttpError(409, "There is no unfinished turn to continue.");
             }
 
+            await app.requireUnfenced(tx, id);
+
             // Native continue would place Durable's inbox first. Check it and the held queue on the same commit.
             if (
                 (await tx.doc(InboxDoc, id)).items.length > 0 ||

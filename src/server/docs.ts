@@ -114,6 +114,19 @@ export type SessionMeta = {
         /** Automatic end-of-run reports to the lead. Omission keeps all reports. */
         report?: "all" | "none";
     };
+    /**
+     * Its lead fenced it (`linked-sessions.ts` `quiesce`): nothing new starts in it, from any path, until the lead lifts
+     * the fence. When, and the id of the person Pi worked for in the lead. `stopping`: the stops it asked for have not
+     * all landed yet; saved with the fence, so a restart before they land carries them out (`#resumeFenceStops`), and
+     * cleared once they did. `id` names this fence, saved in the receipt of the call that made it: a repeat of that
+     * call resumes the stops only while this same fence holds. Kept across restarts; an older Pi Pocket ignores it.
+     */
+    linkedFence?: { id: string; at: number; by: string; stopping?: true };
+    /**
+     * What the extension that started it gave it at its start (`linked-sessions.ts` `assignment`), saved in the commit
+     * that made it: the extension's file, and its value. Never changed after.
+     */
+    linkedAssignment?: { by: string; value: import("@earendil-works/chord/json").JsonValue };
     /** Set on a move: who moved it. */
     linkedMove?: { by: string };
     /** When Undo replaces a worker, the inherited runs belong to the original, not the replacement. */
@@ -388,6 +401,8 @@ export const LinkedSessionCallsDoc = defineDoc<{
                       jobs?: { id: string; command: string }[];
                   }
                 | { archived: boolean; repeating: number }
+                | { quiesce: { archive: boolean; fence: string } }
+                | { lift: true }
                 | {
                       adopted:
                           | { from: number; address: string }
@@ -917,6 +932,14 @@ export type Schedule = {
     compactBefore?: true;
     /** While this schedule compacts: another schedule of the session does not compact meanwhile. */
     compacting?: true;
+    /**
+     * A model writes each message from the session's state then, and `text` is what it must aim for. A server without
+     * the Agentic schedules module sends `text` as it is.
+     */
+    agentic?: true;
+    /** For an agentic one: what it sent last time, and how that was written. */
+    lastSent?: string;
+    lastNote?: string;
 };
 
 /** Messages that go to Pi later, or on repeat. A fork starts without them: they belong to who set them up. */

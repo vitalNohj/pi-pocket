@@ -210,7 +210,7 @@ async function describeTask(
             return {
                 label:
                     schedule.paused === undefined
-                        ? `scheduled for ${describeMoment(schedule.next, schedule.zone)}: ${schedule.text}`
+                        ? `${schedule.agentic === true ? "agentic, " : ""}scheduled for ${describeMoment(schedule.next, schedule.zone)}: ${schedule.text}`
                         : `paused: ${schedule.text}`,
                 scheduleId: schedule.id,
             };

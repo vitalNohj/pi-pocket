@@ -515,6 +515,8 @@ for (const annotated of [false, true]) {
             requireWorktreeNotReleased: () => {},
             requireWorktreeNotReleasedInTx: async () => {},
             sessionCleanup: { autoWorktreeCleanup: { cancelCompletionRelease: () => {} } },
+            requireUnfenced: async () => {},
+            fenced: () => false,
             sessionMeta: () => ({}),
             agentState: async () => ({ model: { provider: "fixture", modelId: "fixture" } }),
             models: { getModel: () => ({ input: ["text"] }) },

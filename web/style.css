@@ -31910,6 +31910,12 @@ button.ft-row:active {
     border-color: var(--err-line);
 }
 
+.ext-setting-long {
+    flex: 1 1 100%;
+    max-width: none;
+    resize: vertical;
+}
+
 .ext-step-actions {
     display: flex;
     flex-wrap: wrap;

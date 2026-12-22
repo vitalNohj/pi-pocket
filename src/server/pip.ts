@@ -28,6 +28,7 @@ import {
     type Cursor,
     DEFAULT_COMPACTION_POLICY,
     defineTask,
+    type EntryId,
     InboxDoc,
     LiveDoc,
     ResetEntry,
@@ -174,8 +175,9 @@ function answerPart(
     text: string,
     from: number,
     session: ConversationId,
+    size = ANSWER_CHARS,
 ): { text: string; note?: string } {
-    let end = Math.min(text.length, from + ANSWER_CHARS);
+    let end = Math.min(text.length, from + size);
 
     // Never split a surrogate pair.
     if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) {
@@ -1024,14 +1026,53 @@ export class Pip {
     }
 
     async read(pipId: ConversationId, sessionId: number, entries = 40, from = 0): Promise<string> {
-        const answerFrom = Number.isFinite(from) ? Math.max(0, Math.floor(from)) : 0;
-        const app = this.#app;
         const user = this.#person(pipId);
         const id = this.#session(pipId, user, sessionId);
-        const meta = app.sessionMeta(id)!;
+        const text = await this.readSession(id, { entries, answerFrom: from });
+
+        this.#looked(pipId, id);
+
+        return text;
+    }
+
+    /**
+     * A session as `session_read` shows it: its state, what waits and is scheduled there, and its newest entries, or
+     * (`before`) the entries before that one; with `pages`, a note says how to read older ones. `redact` takes hidden
+     * values out of the whole text. `maxChars` bounds the whole text as redacted: the oldest entries go first, and the
+     * note then reads from the oldest one kept; when the newest entry alone is too long, the start of what is left goes
+     * too, never the newest lines or the note. It checks no person: callers do (`read`, and a schedule's shaper, bound to
+     * its own session).
+     */
+    async readSession(
+        id: ConversationId,
+        options: {
+            entries?: number;
+            answerFrom?: number;
+            before?: number;
+            pages?: boolean;
+            maxChars?: number;
+            redact?: (text: string) => string;
+        } = {},
+    ): Promise<string> {
+        const redact = options.redact ?? ((text: string) => text);
+        const from = options.answerFrom ?? 0;
+        const answerFrom = Number.isFinite(from) ? Math.max(0, Math.floor(from)) : 0;
+        const entries = Number.isFinite(options.entries) ? options.entries! : 40;
+        const before =
+            options.before !== undefined && Number.isFinite(options.before)
+                ? Math.max(1, Math.floor(options.before))
+                : undefined;
+        const app = this.#app;
+        const meta = app.sessionMeta(id);
+
+        if (meta === undefined) {
+            throw new Error(`There is no session ${String(id)}.`);
+        }
+
+        const sessionId = Number(id);
         const conversation = await app.conversation(id);
         const page = await conversation.entries(
-            {},
+            before === undefined ? {} : { maxEntryId: (before - 1) as unknown as EntryId },
             Math.max(4, Math.min(entries, 200)),
             undefined,
             context,
@@ -1053,7 +1094,9 @@ export class Pip {
                 entry.kind === "assistant" && entry.blocks.some((block) => block.type === "text"),
         );
         const lastAnswer = last?.id;
-        const answer =
+        // With `redact`, the answer is redacted whole before it is paged, and `answerFrom` counts its characters as
+        // redacted: a page's start or end can then never fall inside a hidden value.
+        const answer = redact(
             last?.kind === "assistant"
                 ? last.blocks
                       .flatMap((block) =>
@@ -1061,7 +1104,8 @@ export class Pip {
                       )
                       .join("\n")
                       .trim()
-                : "";
+                : "",
+        );
 
         if (answerFrom > answer.length) {
             throw new Error(`The last answer has only ${answer.length} characters.`);
@@ -1073,10 +1117,14 @@ export class Pip {
             ),
         );
         const lines: string[] = [];
-        const part = answerPart(answer, answerFrom, id);
+        // Where each entry's lines start, oldest first: a bound drops whole entries from the oldest.
+        const starts: { id: number; at: number }[] = [];
+        let part = answerPart(answer, answerFrom, id);
         let shown = false;
 
         for (const entry of projected) {
+            starts.push({ id: entry.id, at: lines.length });
+
             if (entry.kind === "user") {
                 lines.push(
                     entry.presentation === undefined
@@ -1147,17 +1195,87 @@ export class Pip {
                   ]),
         ];
 
-        this.#looked(pipId, id);
-        const body = answerFrom > 0 ? [`Pi: ${part.text}`] : [...pending, ...lines];
-        const head = [
-            `#${String(sessionId)} ${quoted(meta.title ?? "New session")} · ${state}${meta.archived === true ? " · archived" : ""}`,
-            `Folder: ${snippet(meta.runner === undefined ? homePath(app.cwdOf(id)) : app.cwdOf(id), 300)}${meta.runner === undefined ? "" : ` on ${snippet(app.computerTitle(meta.runner), 120)}`}${meta.worktree === undefined ? "" : ` (worktree, branch ${snippet(meta.worktree.branch, 120)})`}`,
-            "",
-            body.length === 0 ? "(no messages yet)" : fenced(body.join("\n")),
-            ...(part.note === undefined ? [] : [part.note]),
-        ];
+        // `dropped`: how many of the oldest entries are left out; the note then reads from the oldest one kept. `trim`:
+        // how many characters of the redacted body's start are left out too. The body is redacted before it is cut, so
+        // a cut never leaves part of a hidden value. `size`: how long the redacted body is before its cut.
+        const render = (dropped: number, trim = 0): { text: string; size: number } => {
+            const kept = dropped === 0 ? lines : lines.slice(starts[dropped]!.at);
+            const oldest = dropped === 0 ? page.items.at(-1)?.id : starts[dropped]!.id;
+            const more = dropped > 0 || page.next !== undefined;
+            const whole = redact(
+                (answerFrom > 0
+                    ? [`Pi: ${part.text}`]
+                    : [...(before === undefined ? pending : []), ...kept]
+                ).join("\n"),
+            );
+            // Never split a surrogate pair.
+            const from = trim > 0 && /[\uDC00-\uDFFF]/.test(whole.charAt(trim)) ? trim + 1 : trim;
+            const body =
+                from === 0
+                    ? whole
+                    : `[… ${String(from)} earlier characters left out]\n${whole.slice(from)}`;
+            const head = [
+                redact(
+                    `#${String(sessionId)} ${quoted(meta.title ?? "New session")} · ${state}${meta.archived === true ? " · archived" : ""}`,
+                ),
+                redact(
+                    `Folder: ${snippet(meta.runner === undefined ? homePath(app.cwdOf(id)) : app.cwdOf(id), 300)}${meta.runner === undefined ? "" : ` on ${snippet(app.computerTitle(meta.runner), 120)}`}${meta.worktree === undefined ? "" : ` (worktree, branch ${snippet(meta.worktree.branch, 120)})`}`,
+                ),
+                ...(before === undefined ? [] : [`Entries before ${String(before)}:`]),
+                "",
+                body.length === 0 ? "(no messages yet)" : fenced(body),
+                ...(part.note === undefined ? [] : [part.note]),
+                ...(options.pages !== true || !more || oldest === undefined
+                    ? []
+                    : [`[older entries: read them with before ${String(oldest)}]`]),
+            ];
 
-        return head.join("\n");
+            return { text: head.join("\n"), size: whole.length };
+        };
+
+        const max = options.maxChars;
+
+        if (max === undefined) {
+            return render(0).text;
+        }
+
+        let shownNow = render(0);
+
+        // A page of Pi's last answer: a shorter page, until it fits as redacted. Its note reads on from where it ends.
+        if (answerFrom > 0) {
+            let size = ANSWER_CHARS;
+
+            while (shownNow.text.length > max && size > 1) {
+                size = Math.max(
+                    1,
+                    Math.min(size - 1, Math.floor((size * max) / shownNow.text.length)),
+                );
+                part = answerPart(answer, answerFrom, id, size);
+                shownNow = render(0);
+            }
+
+            return shownNow.text;
+        }
+
+        // The oldest entries go first. The newest entry always stays.
+        let dropped = 0;
+
+        while (shownNow.text.length > max && dropped < starts.length - 1) {
+            dropped += 1;
+            shownNow = render(dropped);
+        }
+
+        // The newest entry alone is too long: its start goes, and what waits before it, so its end and the note stay.
+        // Each step cuts at least one more character, until it fits or nothing of the body is left.
+        const size = shownNow.size;
+        let trim = 0;
+
+        while (shownNow.text.length > max && trim < size) {
+            trim = Math.min(size, trim + Math.max(1, shownNow.text.length - max));
+            shownNow = render(dropped, trim);
+        }
+
+        return shownNow.text;
     }
 
     /**

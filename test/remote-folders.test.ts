@@ -17,6 +17,7 @@ import { Runner, type RunnerOptions } from "../packages/runner/src/runner.ts";
 import { RunnerLinkSocket } from "../packages/runner/src/secure-link.ts";
 import type { LinkedSessionsApi, PocketHost } from "../src/server/host.ts";
 import { HttpError } from "../src/server/errors.ts";
+import { RunnerEnv } from "../src/server/runners.ts";
 import {
     addPerson,
     type App,
@@ -371,6 +372,44 @@ describe("a session's folder on another computer", () => {
         assert.equal(
             (await failure(app.workspace.changeDiff(id, owner(app), "sub/b.txt"))).status,
             404,
+        );
+    });
+
+    it("shares a look at Changes there only with sessions of the same permission", async (t) => {
+        // A second session in the same folder there, with a permission of its own: its own grant.
+        const other = (
+            await app.commands.createSession(owner(app), { cwd: there, runner: app.runnerOf(id)! })
+        ).id;
+
+        assert.notEqual(app.runnerPermission(other), app.runnerPermission(id));
+
+        // The permission each git command there ran under.
+        const ran = new Set<string>();
+        const exec = RunnerEnv.prototype.exec;
+
+        t.mock.method(
+            RunnerEnv.prototype,
+            "exec",
+            function (this: RunnerEnv, ...args: Parameters<typeof exec>) {
+                ran.add(this.id);
+
+                return exec.apply(this, args);
+            },
+        );
+
+        const [mine, theirs] = await Promise.all([
+            app.workspace.changes(id, owner(app)),
+            app.workspace.changes(other, owner(app)),
+        ]);
+
+        assert.deepEqual(mine.files, theirs.files);
+        // Each read with its own grant, not the first one's.
+        assert.deepEqual(
+            [...ran].sort(),
+            [
+                `runner:${app.runnerOf(id)}:${app.runnerPermission(id)}`,
+                `runner:${app.runnerOf(id)}:${app.runnerPermission(other)}`,
+            ].sort(),
         );
     });
 
