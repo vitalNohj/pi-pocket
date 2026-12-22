@@ -15,7 +15,7 @@ import {
     offerSubagents,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import childProcess, { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import {
     chmodSync,
     existsSync,
@@ -31,6 +31,7 @@ import {
     utimesSync,
     writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { basename, join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, before, test } from "node:test";
@@ -1851,6 +1852,38 @@ test("a Remove worktree that a restart cut off goes on at the next start", async
     } finally {
         await next.close();
     }
+});
+
+test("a stop waits for the git that looks up a new session's repository in its worktree", async () => {
+    const dataDir = join(root, "stop-in-lookup-data");
+    const app = await openApp(scriptedModel(route), dataDir);
+    const real = childProcess.execFile;
+    let lookup: ChildProcess | undefined;
+
+    // The lookup's git, slowed down: a process that works in the same folder for a second. Windows keeps a folder in
+    // use until such a process ends, so whoever stopped the server could not move or remove the worktree.
+    childProcess.execFile = ((file: string, args: string[], options: object, done: () => void) => {
+        if (!args.includes("get-url")) {
+            return real(file, args, options, done);
+        }
+
+        lookup = real(process.execPath, ["-e", "setTimeout(() => {}, 1000)"], options, done);
+
+        return lookup;
+    }) as typeof real;
+    syncBuiltinESMExports();
+
+    try {
+        await app.commands.createSession(owner(app), { cwd: join(repo, "app"), worktree: true });
+        assert.ok(lookup, "the lookup runs git");
+        assert.equal(lookup.exitCode, null, "git still runs as the stop begins");
+    } finally {
+        childProcess.execFile = real;
+        syncBuiltinESMExports();
+        await app.close();
+    }
+
+    assert.equal(lookup.exitCode, 0, "git ended before the stop did");
 });
 
 test("startup keeps a missing worktree that Git still registers", async () => {
