@@ -1181,16 +1181,25 @@ async function nearFixture(withLateContent = false, conversation?: ConversationI
     return { id, ids, word, last: word(ids.length - 1), lesson };
 }
 
+/** Where the reader is, from the layout: the pane scales up as it opens, which moves every painted position for a while. */
 const scrollerState = () =>
     inPage<{ gap: number; count: number; spacer: boolean; row: string; offset: number }>(`
     const box = document.querySelector('.pane > .scroller');
     const rows = [...box.querySelectorAll('.transcript > [id^="entry-"]')];
-    const top = box.getBoundingClientRect().top;
-    const first = rows.find((row) => row.getBoundingClientRect().bottom > top + 2);
+    const offset = (row) => {
+        let top = -box.scrollTop;
+
+        for (let each = row; each !== box; each = each.offsetParent) {
+            top += each.offsetTop;
+        }
+
+        return top;
+    };
+    const first = rows.find((row) => row.offsetParent && offset(row) + row.offsetHeight > 2);
     return JSON.stringify({
         gap: box.scrollHeight - box.clientHeight - box.scrollTop,
         count: rows.length, spacer: !!box.querySelector('.near-gap[aria-hidden="true"]'),
-        row: first?.id ?? '', offset: first?.getBoundingClientRect().top - top
+        row: first?.id ?? '', offset: first && offset(first)
     });
 `);
 
