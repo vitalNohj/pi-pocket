@@ -859,3 +859,83 @@ test("a branch switch is refused when a filter is added while its files are chec
     assert.equal(readFileSync(join(work, "free.md"), "utf8"), "base\n", "no file was written");
     assert.equal(existsSync(marker), false, "no filter program ran");
 });
+
+test("a branch switch sees a filter that only uncommitted attributes give a file", async (t) => {
+    const attributes = "*.txt filter=evil\n";
+    const places: Record<string, (work: string, git: ReturnType<typeof repo>) => void> = {
+        "an untracked .gitattributes": (work) =>
+            writeFileSync(join(work, ".gitattributes"), attributes),
+        "an untracked .gitattributes in a subfolder": (work) =>
+            writeFileSync(join(work, "deep", ".gitattributes"), attributes),
+        "a staged .gitattributes that is gone from the folder": (work, git) => {
+            writeFileSync(join(work, ".gitattributes"), attributes);
+            git("add", ".gitattributes");
+            rmSync(join(work, ".gitattributes"));
+        },
+        ".git/info/attributes": (work) => {
+            mkdirSync(join(work, ".git", "info"), { recursive: true });
+            writeFileSync(join(work, ".git", "info", "attributes"), attributes);
+        },
+    };
+
+    for (const [place, put] of Object.entries(places)) {
+        const root = mkdtempSync(join(tmpdir(), "pocket-repo-programs-"));
+        const marker = join(root, "marker");
+        const work = join(root, "work");
+        const git = repo(work);
+        const files = [join(work, "free.md"), join(work, "deep", "kept.txt")];
+
+        t.after(() => rmSync(root, { recursive: true, force: true }));
+        mkdirSync(join(work, "deep"));
+        files.forEach((file) => writeFileSync(file, "base\n"));
+        git("add", ".");
+        git("commit", "-qm", "base");
+        git("switch", "-qc", "other");
+        files.forEach((file) => writeFileSync(file, "other\n"));
+        git("commit", "-qam", "other");
+        git("switch", "-q", "-");
+        git("config", "filter.evil.smudge", leaves(marker));
+        put(work, git);
+
+        await assert.rejects(
+            switchBranch(work, { name: "other" }),
+            /"evil" filter, which Pocket does not run: switch the branch with git/,
+            place,
+        );
+        files.forEach((file) => assert.equal(readFileSync(file, "utf8"), "base\n", place));
+        assert.equal(existsSync(marker), false, `${place}: no filter program ran`);
+
+        // The fixture is real: git runs the filter for this switch.
+        git("switch", "-q", "other");
+        assert.ok(existsSync(marker), `${place}: the filter runs under plain git switch`);
+    }
+});
+
+test("a repository without a first commit switches to a branch, unless its own filter covers a file there", async (t) => {
+    const { root, marker, work: source, git: from } = filteredRepo();
+
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    from("branch", "filtered");
+    from("switch", "-qc", "plain");
+    from("rm", "-q", "--cached", "kept.txt");
+    from("commit", "-qm", "no filtered file");
+
+    const work = join(root, "unborn");
+    const git = repo(work);
+
+    git("remote", "add", "origin", source);
+    git("fetch", "-q", "origin");
+    git("config", "filter.evil.smudge", leaves(marker));
+    rmSync(marker, { force: true });
+
+    await assert.rejects(
+        switchBranch(work, { name: "filtered", track: "origin/filtered" }),
+        /"evil" filter, which Pocket does not run: switch the branch with git/,
+    );
+    assert.deepEqual(readdirSync(work), [".git"], "no file was written");
+
+    await switchBranch(work, { name: "plain", track: "origin/plain" });
+    assert.equal(git("branch", "--show-current").trim(), "plain");
+    assert.equal(readFileSync(join(work, "free.md"), "utf8"), "base\n");
+    assert.equal(existsSync(marker), false, "no filter program ran");
+});

@@ -374,17 +374,24 @@ async function refuseFilteredSwitch(
     // both run at the top, so a session in a subfolder checks the same files. `--no-relative`: a `diff.relative`
     // setting changes none of them.
     const top = (await run(cwd, ["rev-parse", "--show-toplevel"])).trim();
+    // Before the first commit there is no `HEAD` to compare with: the switch writes every file of the branch.
+    const hasHead = await run(top, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).then(
+        () => true,
+        (error: unknown) => {
+            if (error instanceof GitError && error.exitCode === 1) {
+                return false;
+            }
+
+            throw error;
+        },
+    );
     const changed = (
-        await run(top, [
-            "diff",
-            "--name-only",
-            "--no-relative",
-            "-z",
-            "--no-renames",
-            "HEAD",
-            to,
-            "--",
-        ])
+        await run(
+            top,
+            hasHead
+                ? ["diff", "--name-only", "--no-relative", "-z", "--no-renames", "HEAD", to, "--"]
+                : ["ls-tree", "-r", "-z", "--name-only", "--full-tree", to],
+        )
     )
         .split("\0")
         .filter((path) => path !== "");
@@ -393,29 +400,31 @@ async function refuseFilteredSwitch(
         return;
     }
 
-    // Each path with its filter, by the attributes of both sides (`.gitattributes` can change with the branch). Each
-    // side is read into an index of Pocket's own, apart from the repository's, and `check-attr --cached` reads it:
-    // `check-attr --source` would do it in one, but git has it only since 2.40 (Debian 12, under the Docker image, has
-    // 2.39). The paths go as arguments, a batch at a time: a computer's folder access passes no input.
+    // Each path with its filter, by every place git can take its attributes from while it switches: the index now (a
+    // staged `.gitattributes` goes along), the branch's files, and the folder's own (one that is not committed counts
+    // where the branch has none). `.git/info/attributes` counts in each. All of it is asked before git starts: told to
+    // refuse the filter in the switch itself, git stops with some files written and the filtered one gone.
+    // The branch's side is read into an index of Pocket's own, apart from the repository's: `check-attr --source` would
+    // do it in one, but git has it only since 2.40 (Debian 12, under the Docker image, has 2.39). The paths go as
+    // arguments, a batch at a time: a computer's folder access passes no input.
     const gitDir = (await run(top, ["rev-parse", "--absolute-git-dir"])).trim();
     const index = access.path.join(gitDir, `pocket-attributes-${randomUUID()}.index`);
-    const inIndex = (args: string[]) =>
-        access.git(top, args, { timeoutMs: GIT_TIMEOUT_MS, env: { GIT_INDEX_FILE: index } });
+    const inBranch = { GIT_INDEX_FILE: index };
+    const inGit = (args: string[], env: Record<string, string>) =>
+        access.git(top, args, { timeoutMs: GIT_TIMEOUT_MS, env });
 
     try {
-        for (const source of ["HEAD", to]) {
-            await inIndex(["read-tree", source]);
+        await inGit(["read-tree", to], inBranch);
 
+        for (const { env, from } of [
+            { env: {}, from: ["--cached"] },
+            { env: inBranch, from: ["--cached"] },
+            { env: inBranch, from: [] },
+        ]) {
             for (let start = 0; start < changed.length; start += ATTR_BATCH) {
+                const paths = changed.slice(start, start + ATTR_BATCH);
                 const attributes = (
-                    await inIndex([
-                        "check-attr",
-                        "--cached",
-                        "-z",
-                        "filter",
-                        "--",
-                        ...changed.slice(start, start + ATTR_BATCH),
-                    ])
+                    await inGit(["check-attr", ...from, "-z", "filter", "--", ...paths], env)
                 ).split("\0");
 
                 for (let i = 0; i + 2 < attributes.length; i += 3) {
