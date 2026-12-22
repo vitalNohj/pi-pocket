@@ -2465,12 +2465,18 @@ test("a viewer's own page shows only their account essentials on a phone", real,
             assert.deepEqual([detail.width, detail.height], [390, 844]);
             assert.deepEqual(detail.wider, [], "nothing on the page is wider than the phone");
 
+            // Signing out goes on after the cookie is gone: the app loads its sign-in page (without this mark), which
+            // then goes back past the closed sheet's history entry, a load too. Either would cancel the next pass's
+            // login link, so wait for both.
+            await inPage(`window.beforeSignOut = true; return JSON.stringify(true);`);
             await tap("Sign out");
             await until(
                 () =>
-                    inPage<boolean>(
-                        `return JSON.stringify((await fetch("/api/me")).status === 401)`,
-                    ).catch(() => false),
+                    inPage<boolean>(`return JSON.stringify(window.beforeSignOut === undefined &&
+                        document.readyState === "complete" &&
+                        history.state?.pocket?.layers === 0 &&
+                        (await import("/store.js")).store.state.me === null &&
+                        (await fetch("/api/me")).status === 401)`).catch(() => false),
                 `${user.name} signed out`,
             );
         }
