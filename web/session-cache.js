@@ -18,38 +18,69 @@ let opening = false;
 let connection;
 let waiting;
 
+/** Open the database; settles once the open is answered. */
 function openDatabase() {
-    const request = indexedDB.open(NAME, 1);
+    return new Promise((answered, failed) => {
+        const request = indexedDB.open(NAME, 1);
+
+        request.onupgradeneeded = () => {
+            request.result.createObjectStore("views");
+            request.result.createObjectStore("info");
+        };
+
+        request.onsuccess = () => {
+            const db = request.result;
+
+            opening = false;
+            connection = db;
+
+            db.onversionchange = () => {
+                db.close();
+                connection = undefined;
+            };
+
+            waiting?.finish();
+            answered();
+        };
+
+        request.onerror = () => failed(request.error);
+
+        // The same request can still succeed when the other tab closes.
+        request.onblocked = () =>
+            waiting?.finish(new Error("The session cache is open in an older tab"));
+    });
+}
+
+/**
+ * Open the database under a lock, held until the open is answered. Chrome can keep a page that was left, frozen, for
+ * Back. If its first open was not finished, no page of this browser can open the database until that page is gone.
+ * Chrome drops a frozen page when another page asks for a lock it holds, so the next page's request frees the database.
+ * That needs every open to have the lock first. Browsers have no locks on a plain http address: open without one there.
+ */
+function startOpening() {
+    const locks = globalThis.navigator?.locks;
+    let granted = false;
+
+    const failed = (error) => {
+        opening = false;
+        waiting?.finish(error);
+    };
 
     opening = true;
 
-    request.onupgradeneeded = () => {
-        request.result.createObjectStore("views");
-        request.result.createObjectStore("info");
-    };
+    if (!locks) {
+        openDatabase().catch(failed);
 
-    request.onsuccess = () => {
-        const db = request.result;
+        return;
+    }
 
-        opening = false;
-        connection = db;
+    locks
+        .request(`${NAME}.opening`, () => {
+            granted = true;
 
-        db.onversionchange = () => {
-            db.close();
-            connection = undefined;
-        };
-
-        waiting?.finish();
-    };
-
-    request.onerror = () => {
-        opening = false;
-        waiting?.finish(request.error);
-    };
-
-    // The same request can still succeed when the other tab closes.
-    request.onblocked = () =>
-        waiting?.finish(new Error("The session cache is open in an older tab"));
+            return openDatabase();
+        })
+        .catch((error) => (granted ? failed(error) : openDatabase().catch(failed)));
 }
 
 async function database() {
@@ -60,7 +91,7 @@ async function database() {
     // A caller can stop waiting, but IndexedDB cannot cancel an open. Keep its answer for later instead of
     // queueing more opens and throwing their answers away. Only the current callers wait on the request.
     if (!opening) {
-        openDatabase();
+        startOpening();
     }
 
     if (waiting === undefined) {
