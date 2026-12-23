@@ -51,6 +51,12 @@ const hooks = async (): Promise<HookView[]> => (await (await request("hooks")).j
 async function openHooks(id: ConversationId): Promise<void> {
     await page.navigate(`${base}/s/${id}`);
     assert.ok(await page.waitFor({ selector: '.topbar [aria-label="Menu"]' }));
+    // The pane scales up as it opens, which moves the button away from the point that the click aims at.
+    await page.evaluate(`
+        await Promise.allSettled(document.querySelector(".pane").getAnimations()
+            .filter((each) => Number.isFinite(each.effect.getComputedTiming().endTime))
+            .map((each) => each.finished));
+    `);
     await page.click({ selector: '.topbar [aria-label="Menu"]' });
     assert.ok(await page.waitFor({ selector: ".nav-menu" }), "the session menu");
     await clickNavigation(page, { label: "App settings" });
