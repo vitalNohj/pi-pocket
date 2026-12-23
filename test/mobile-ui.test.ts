@@ -4325,6 +4325,21 @@ const top = (run: Run, selector: string, title: string) =>
         };
     `);
 
+/** Whether the page still draws, for a failure message: motion that never ends can be a page that draws no frames. */
+const drawing = (run: Run) =>
+    run<string>(`
+        const clocks = () => "page " + Math.round(performance.now()) + " ms, motion " +
+            Math.round(document.timeline.currentTime) + " ms";
+        const before = clocks();
+        const frame = await Promise.race([
+            new Promise((resolve) => requestAnimationFrame(() => resolve("a frame came"))),
+            new Promise((resolve) => setTimeout(() => resolve("no frame in 2 s"), 2000)),
+        ]);
+
+        return [frame, document.visibilityState, before + " -> " + clocks(),
+            document.getAnimations().length + " animations left"].join("; ");
+    `).catch((error: unknown) => `the page does not answer: ${String(error)}`);
+
 /** The session list, then the conversation, in each theme: the bars start their text `room` px down. */
 async function checkTops(
     run: Run,
@@ -4368,8 +4383,10 @@ async function checkTops(
                 `);
 
                 return waiting === "";
-            }, "the conversation").catch(() => {
-                assert.fail(`${where}: the conversation did not settle: ${waiting}`);
+            }, "the conversation").catch(async () => {
+                assert.fail(
+                    `${where}: the conversation did not settle: ${waiting} (${await drawing(run)})`,
+                );
             });
 
             const session = await top(run, ".topbar", ".title-main");
