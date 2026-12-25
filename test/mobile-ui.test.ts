@@ -4275,6 +4275,18 @@ test(
 /** Evaluate a function body in the page and read back what it returns. */
 type Run = <T>(body: string) => Promise<T>;
 
+/**
+ * Draw the next pages without shadows. WebKit here has no GPU: the first time it draws a kind of shadow, it compiles
+ * shaders on the CPU, and the page draws no frame until that is done. On a busy machine this took over 10 s, and the
+ * transitions that the test waits for stood still. No check here reads a shadow, and none of them moves the text.
+ */
+const NO_SHADOWS = `{
+    const sheet = new CSSStyleSheet();
+
+    sheet.replaceSync("*, *::before, *::after { box-shadow: none !important; }");
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+}`;
+
 /** Make the next pages a Home Screen app, as iOS does: before any of the page's own scripts. */
 const HOME_SCREEN = `Object.defineProperty(Navigator.prototype, "standalone", { get: () => true, configurable: true });`;
 
@@ -4526,6 +4538,8 @@ test(
                 viewport: { width: 390, height: 844 },
                 deviceScaleFactor: 3,
             });
+
+            await context.addInitScript(NO_SHADOWS);
 
             if (homeScreen) {
                 await context.addInitScript(HOME_SCREEN);
