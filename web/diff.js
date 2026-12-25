@@ -951,6 +951,13 @@ function writeViewed(id, viewed) {
     personStorage.set(`${VIEWED_KEY}.${id}`, JSON.stringify(viewed));
 }
 
+/** The mark of a file viewed before its diff arrived: it takes that diff's print when it comes. */
+const NEXT_DIFF = "?";
+
+/** Whether `mark` still holds for a file whose last diff read has `print` (undefined: none read yet). */
+const markHolds = (mark, print) =>
+    mark !== undefined && (mark === NEXT_DIFF || print === undefined || mark === print);
+
 export { reloadChanges };
 
 /** Badges read one shared count. Only the review keeps the folder under regular watch. */
@@ -1211,6 +1218,7 @@ function ReviewFile({
     open,
     current,
     viewedAs,
+    lastPrint,
     expanded = null,
     onExpand = null,
     onToggle,
@@ -1304,8 +1312,9 @@ function ReviewFile({
     // Restore prior gaps across a filter remount only while their cached text can still draw them
     // synchronously; evicted files wait for an explicit tap instead of evicting mounted ones.
     const restorable = useRef(expanded?.key === key && Array.isArray(fileTexts.get(textId)));
-    const viewed = viewedAs !== undefined && (!entry || viewedAs === entry.print);
-    const stale = viewedAs !== undefined && entry && viewedAs !== entry.print;
+    // While the next diff loads, the last one read still says whether the file changed since it was viewed.
+    const viewed = markHolds(viewedAs, entry?.print ?? lastPrint(file.path));
+    const stale = viewedAs !== undefined && !viewed;
 
     // Undoing a file that is new since the last commit deletes it: the buttons say so.
     const fresh = file.kind === "new" || file.kind === "added";
@@ -1395,7 +1404,7 @@ function ReviewFile({
             expand=${true}
             tools=${tools}
             viewed=${viewed}
-            onViewed=${(on) => onViewed(file.path, on ? (entry?.print ?? "?") : undefined)}
+            onViewed=${(on) => onViewed(file.path, on ? (entry?.print ?? NEXT_DIFF) : undefined)}
             open=${open && !viewed}
             onToggle=${onToggle}
             note=${html`${file.byPi && html`<span class="chip dv-chip">Pi</span>`}${stale && html`<span class="chip dv-chip warn" title="It changed after you marked it viewed">changed</span>`}`}
@@ -1413,6 +1422,7 @@ function ReviewFiles({
     folded,
     current,
     viewed,
+    lastPrint,
     expandedGaps,
     onExpand,
     onReflow,
@@ -1436,6 +1446,7 @@ function ReviewFiles({
                 open=${!folded[file.path]}
                 current=${current === file.path}
                 viewedAs=${viewed[file.path]}
+                lastPrint=${lastPrint}
                 expanded=${expandedGaps[file.path]}
                 onExpand=${onExpand}
                 onReflow=${onReflow}
@@ -1637,11 +1648,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
         [changes, filter, onlyPi],
     );
 
-    const isViewed = (file) => {
-        const mark = viewed[file.path];
-
-        return mark !== undefined && (prints.current[file.path] ?? mark) === mark;
-    };
+    const isViewed = (file) => markHolds(viewed[file.path], prints.current[file.path]);
 
     const seen = files.filter(isViewed).length;
     const added = files.reduce((sum, file) => sum + (file.added ?? 0), 0);
@@ -1910,7 +1917,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                 return;
             }
 
-            setViewed(path, isViewed({ path }) ? undefined : (prints.current[path] ?? "?"));
+            setViewed(path, isViewed({ path }) ? undefined : (prints.current[path] ?? NEXT_DIFF));
         } else if (key === "s") {
             const next = nextLayout(diffPrefs.layout);
 
@@ -1952,6 +1959,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                       folded=${folded}
                       current=${current}
                       viewed=${viewed}
+                      lastPrint=${(path) => prints.current[path]}
                       expandedGaps=${expandedGaps}
                       onExpand=${expandGap}
                       onReflow=${reflow}
@@ -1974,16 +1982,15 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                           prints.current[path] = print;
 
                           if (
-                              mark !== undefined &&
-                              mark !== "?" &&
-                              ((previous ?? mark) === mark) !== (print === mark)
+                              mark !== NEXT_DIFF &&
+                              markHolds(mark, previous) !== markHolds(mark, print)
                           ) {
                               setViewedTick((count) => count + 1);
                           }
 
                           // Marked viewed before its diff arrived: as of this one.
                           setViewedState((before) => {
-                              if (before[path] !== "?") {
+                              if (before[path] !== NEXT_DIFF) {
                                   return before;
                               }
 
