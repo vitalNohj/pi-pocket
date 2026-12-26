@@ -7,7 +7,12 @@ import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { RemoteInfo } from "@earendil-works/pi-env";
 import { describe, HttpError } from "./errors.ts";
 import { type FolderAccess, localAccess, remoteAccess } from "./folder-access.ts";
-import { GitError, removeWithoutRepoFilters } from "./git.ts";
+import {
+    FilterRefusedError,
+    GitError,
+    gitRefusingRepoFilters,
+    removeWithoutRepoFilters,
+} from "./git.ts";
 import { workspaceScheme } from "./paths.ts";
 
 import type { Worktree } from "./worktrees.ts";
@@ -150,7 +155,12 @@ export async function createRunnerWorktree(
     folder: string,
     label: string,
     access: WorktreeAccess = localWorktrees,
-    guard?: { root?(): void; created(tree: Worktree): void; check(tree: Worktree): void },
+    guard?: {
+        root?(): void;
+        beforeGit?(): void;
+        created(tree: Worktree): void;
+        check(tree: Worktree): void;
+    },
 ): Promise<{ worktree: Worktree; cwd: string; skipped: string[] }> {
     if (workspaceScheme(cwd) !== undefined) {
         throw new HttpError(400, "Remote workspaces do not support worktrees.");
@@ -204,21 +214,48 @@ export async function createRunnerWorktree(
         source: cwd,
     };
 
-    if (guard === undefined) {
+    // A guard that checks the folder it goes in (`root`) has made it; otherwise it is made here.
+    if (guard?.root === undefined) {
         await access.mkdir(folder);
     } else {
-        guard.root?.();
+        guard.root();
     }
 
-    await access.git(root, ["worktree", "add", "-b", worktree.branch, worktree.path, "HEAD"]);
+    // Checking the files out runs no filter the repository names (`gitRefusingRepoFilters`): a file one covers stops
+    // the add. Git takes back the folder and its registration itself; the branch it made, new here, goes. No
+    // `git worktree prune`: it would also drop other worktrees whose drive is away.
+    try {
+        await gitRefusingRepoFilters(
+            access.git,
+            root,
+            ["worktree", "add", "-b", worktree.branch, worktree.path, "HEAD"],
+            "make the worktree",
+            { beforeRun: () => guard?.beforeGit?.() },
+        );
+    } catch (error) {
+        if (error instanceof FilterRefusedError) {
+            await access.git(root, ["branch", "-D", worktree.branch]).catch(() => undefined);
+        }
+
+        throw error;
+    }
+
     guard?.created(worktree);
 
     try {
         // Uncommitted changes to tracked files, as a commit object that changes nothing here; empty when there are none.
-        const changes = (await access.git(root, ["stash", "create"])).trim();
+        // A changed file that a filter the repository names covers cannot be stored or put back without it.
+        const changes = (
+            await gitRefusingRepoFilters(access.git, root, ["stash", "create"], "make the worktree")
+        ).trim();
 
         if (changes !== "") {
-            await access.git(worktree.path, ["stash", "apply", changes]);
+            await gitRefusingRepoFilters(
+                access.git,
+                worktree.path,
+                ["stash", "apply", changes],
+                "make the worktree",
+            );
         }
 
         const skipped = await copyNewFiles(root, worktree.path, access);

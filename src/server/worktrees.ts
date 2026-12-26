@@ -19,7 +19,16 @@ import { copyFile, lstat, mkdir, opendir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { inflateSync } from "node:zlib";
 import { describe, HttpError } from "./errors.ts";
-import { git as runGit, GitError, gitWithoutRepoFilters, removeWithoutRepoFilters } from "./git.ts";
+import {
+    git as runGit,
+    GitError,
+    gitRefusingRepoFilters,
+    gitWithoutRepoFilters,
+    REPO_FILTERS_OFF_ENV,
+    removeWithoutRepoFilters,
+    repoFiltersOff,
+    repoMergeDriversOff,
+} from "./git.ts";
 import { localAccess, type FolderAccess } from "./folder-access.ts";
 import { openNoFollow } from "./no-follow.ts";
 import { copyWorktreeFile } from "./runner-worktree-copy.ts";
@@ -165,7 +174,9 @@ const sourceSnapshots = new Map<string, Promise<SourceSnapshot>>();
 async function readTrackedChanges(root: string): Promise<string> {
     // Only skip `stash create` when no-lock porcelain status positively confirms tracked files and submodules
     // are clean, avoiding a Git 2.56.1 false exit 1 on stale index stat entries with unchanged bytes.
-    const tracked = await git(root, [
+    // Both read the repository's files: its own filters do not run (`gitWithoutRepoFilters`), and a changed file one
+    // covers cannot be stored as it is, so the worktree is not made (`gitRefusingRepoFilters`).
+    const tracked = await gitWithoutRepoFilters(git, root, [
         "status",
         "--porcelain=v1",
         "-z",
@@ -177,7 +188,9 @@ async function readTrackedChanges(root: string): Promise<string> {
         return "";
     }
 
-    return (await git(root, ["stash", "create"])).trim();
+    return (
+        await gitRefusingRepoFilters(git, root, ["stash", "create"], "make the worktree")
+    ).trim();
 }
 
 async function readSourceSnapshot(
@@ -794,6 +807,8 @@ type WorktreeGuard = {
         | { folder: string; release?: () => void };
     /** Before git makes it: a record that a crash in between leaves for the next start. */
     adding?(tree: Worktree): void;
+    /** Right before `git worktree add`, after the filter settings are read: may it still be made? Throws when not. */
+    beforeGit?(): void;
     created(tree: Worktree): void;
     check(tree: Worktree): void;
     /** Why a failed setup could not be undone. */
@@ -902,7 +917,18 @@ export async function createWorktree(
         }
 
         addAttempted = true;
-        await git(root, ["worktree", "add", "-b", worktree.branch, worktree.path, head]);
+
+        // Checking the files out runs no filter the repository names: a file one covers stops the add. Git then takes
+        // back the folder and its registration itself; the branch it made goes below, as after any failed add. No
+        // `git worktree prune`: it would also drop other worktrees whose drive is away.
+        await gitRefusingRepoFilters(
+            git,
+            root,
+            ["worktree", "add", "-b", worktree.branch, worktree.path, head],
+            "make the worktree",
+            { beforeRun: () => guard?.beforeGit?.() },
+        );
+
         added = true;
         guard?.created(worktree);
     };
@@ -925,7 +951,14 @@ export async function createWorktree(
         }
 
         if (changes !== "") {
-            await withRepoRead(gitDir, () => git(worktree.path, ["stash", "apply", changes]));
+            await withRepoRead(gitDir, () =>
+                gitRefusingRepoFilters(
+                    git,
+                    worktree.path,
+                    ["stash", "apply", changes],
+                    "make the worktree",
+                ),
+            );
         }
 
         const skipped = await copyNewFiles(root, worktree.path, untracked);
@@ -1568,11 +1601,32 @@ export async function worktreeReportFacts(
         fastForwardClean
             ? Promise.resolve("Clean merge.")
             : sourceHead !== "" && sourceHead !== tip
-              ? git(
-                    worktree.path,
-                    ["merge-tree", "--write-tree", "--name-only", "--no-messages", sourceHead, tip],
-                    { allowExit: [1], timeoutMs: 10_000 },
-                )
+              ? // A look, run as Pocket when a worker reports: the merge drivers and filters the repository names stay
+                // off (a file one covers counts as a conflict), and when they cannot be read there is no note.
+                Promise.all([
+                    repoFiltersOff(git, worktree.path, { timeoutMs: 10_000 }),
+                    repoMergeDriversOff(git, worktree.path, { timeoutMs: 10_000 }),
+                ])
+                    .then(([filtersOff, driversOff]) =>
+                        git(
+                            worktree.path,
+                            [
+                                ...filtersOff,
+                                ...driversOff,
+                                "merge-tree",
+                                "--write-tree",
+                                "--name-only",
+                                "--no-messages",
+                                sourceHead,
+                                tip,
+                            ],
+                            {
+                                allowExit: [1],
+                                timeoutMs: 10_000,
+                                env: { ...REPO_FILTERS_OFF_ENV },
+                            },
+                        ),
+                    )
                     .then((out) => {
                         const conflicts = [
                             ...new Set(

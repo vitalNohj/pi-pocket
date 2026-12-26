@@ -13,9 +13,10 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { localAccess } from "../src/server/folder-access.ts";
 
 let app: App;
 const upstream = join(root, "upstream");
@@ -119,4 +120,84 @@ test("switching waits for git's say, a good name, and the right person", async (
     });
     await assert.rejects(app.workspace.branches(id, viewer), { status: 403 });
     assert.equal((await app.workspace.branches(id, invited)).head !== undefined, true);
+});
+
+test("a branch switch or Undo refuses when Pi starts working while the repository is read", async () => {
+    const id = await newSession(app, repo);
+    const me = owner(app);
+    const real = app.isBusy.bind(app);
+    let reads = 0;
+
+    git(repo, "switch", "-q", "main");
+    // Busy from the third time it is asked: the first checks pass, the last ones run after git read the repository.
+    app.isBusy = (asked) => (asked === id ? ++reads > 1 : real(asked));
+
+    try {
+        await assert.rejects(app.workspace.switchBranch(id, me, { name: "old-idea" }), {
+            status: 409,
+            message: /Pi is working here/,
+        });
+        assert.equal(git(repo, "branch", "--show-current"), "main");
+        assert.equal(reads, 2, "asked before the reads, and again right before git");
+
+        writeFileSync(join(repo, "a.txt"), "undo me\n");
+        reads = 0;
+        await assert.rejects(app.workspace.revertChange(id, me, "a.txt"), {
+            status: 409,
+            message: /Pi is working here/,
+        });
+        assert.equal(readFileSync(join(repo, "a.txt"), "utf8"), "undo me\n", "the edit stays");
+        assert.equal(reads, 2, "asked before the reads, and again right before git");
+    } finally {
+        app.isBusy = real;
+        git(repo, "checkout", "-q", "--", "a.txt");
+    }
+});
+
+test("a branch switch or Undo refuses when the session moved to another folder while the repository is read", async () => {
+    const id = await newSession(app, repo);
+    const me = owner(app);
+    const realGit = localAccess.git;
+    const realRunner = app.runnerOf.bind(app);
+    let moved = false;
+
+    git(repo, "switch", "-q", "main");
+
+    // While git reads the repository's filter settings, the session moves to another computer at the same folder path,
+    // as a move there leaves it.
+    localAccess.git = async (cwd, args, options) => {
+        const out = await realGit(cwd, args, options);
+
+        if (args.includes("--get-regexp")) {
+            moved = true;
+        }
+
+        return out;
+    };
+
+    app.runnerOf = (of) => (of === id && moved ? "elsewhere" : realRunner(of));
+
+    try {
+        await assert.rejects(app.workspace.switchBranch(id, me, { name: "old-idea" }), {
+            status: 409,
+            message: /moved to another folder/,
+        });
+        assert.equal(
+            git(repo, "branch", "--show-current"),
+            "main",
+            "the old folder kept its branch",
+        );
+
+        writeFileSync(join(repo, "a.txt"), "undo me\n");
+        moved = false;
+        await assert.rejects(app.workspace.revertChange(id, me, "a.txt"), {
+            status: 409,
+            message: /moved to another folder/,
+        });
+        assert.equal(readFileSync(join(repo, "a.txt"), "utf8"), "undo me\n", "the edit stays");
+    } finally {
+        localAccess.git = realGit;
+        app.runnerOf = realRunner;
+        git(repo, "checkout", "-q", "--", "a.txt");
+    }
 });

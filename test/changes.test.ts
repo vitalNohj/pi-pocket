@@ -658,7 +658,9 @@ test("untracked counts stay O(1) git processes and preserve Git semantics across
         const { result, spawns } = await countSpawns(() => changesIn(folder, []));
         const byPath = new Map(result.files.map((file) => [file.path, file]));
 
-        assert.ok(spawns <= 8, `expected O(1) git spawns, got ${spawns}`);
+        // The repository, its head, and status, two diffs, and `add`, each of these four after two that read the
+        // repository's filters right before it.
+        assert.equal(spawns, 14, "git processes of one look");
         assert.equal(byPath.get("tracked.txt")?.added, 2);
         assert.equal(byPath.get("tracked.txt")?.removed, 1);
         assert.equal(byPath.get("u-00.txt")?.added, 3);
@@ -704,10 +706,8 @@ test("untracked counts stay O(1) git processes and preserve Git semantics across
     const unbornRun = await countSpawns(() => changesIn(unborn, []));
     const unbornByPath = new Map(unbornRun.result.files.map((file) => [file.path, file]));
 
-    assert.ok(
-        unbornRun.spawns <= 8,
-        `expected O(1) git spawns for unborn repo, got ${unbornRun.spawns}`,
-    );
+    // No diff against a commit there.
+    assert.equal(unbornRun.spawns, 11, "git processes of one look before the first commit");
     assert.equal(unbornByPath.get("staged.txt")?.added, 2);
     assert.equal(unbornByPath.get("fresh.txt")?.added, 1);
 
@@ -752,7 +752,7 @@ test("concurrent sessions in one folder coalesce repo git scans without crossing
         ]),
     );
 
-    assert.ok(spawns <= 8, `expected coalesced O(1) git spawns across 3 sessions, got ${spawns}`);
+    assert.equal(spawns, 14, "git processes of one look, shared by the 3 sessions");
     assert.equal(c1.files.find((file) => file.path === "public/keep.txt")?.byPi, true);
     assert.equal(c2.files.find((file) => file.path === "public/keep.txt")?.byPi, false);
     assert.equal(c3.files.find((file) => file.path === "public/u-0.txt")?.added, 2);

@@ -3,13 +3,21 @@
  * its tool calls, so nothing new is stored), and, when the folder is in a git repository, every uncommitted change
  * there, with each file's diff on request.
  */
-import { AsyncLocalStorage } from "node:async_hooks";
 import { constants, realpathSync } from "node:fs";
 import { access as accessFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { describe, HttpError } from "./errors.ts";
 import { type FolderAccess, limitParallel, localAccess, Unreachable } from "./folder-access.ts";
-import { GitError, type GitOptions, REPO_FILTERS_OFF_ENV, repoFiltersOff } from "./git.ts";
+import {
+    GitError,
+    type GitOptions,
+    gitWithoutRepoFilters,
+    REPO_FILTERS_OFF_ENV,
+    repoFilterNames,
+    repoFiltersOff,
+    switchFiltersOff,
+} from "./git.ts";
 import type { ClientEntry } from "./projection.ts";
 
 /** How a file changed, as git sees it: `new` is a file git does not track yet. */
@@ -79,40 +87,19 @@ function commandOf(args: readonly string[]): string | undefined {
 }
 
 /**
- * One look at Changes (`inChangesScan`): each repository's filters are read once in it, not once for each command.
- * Keyed by the computer and the folder asked about.
- */
-const changesScan = new AsyncLocalStorage<Map<string, Promise<string[]>>>();
-
-const inChangesScan = <T>(work: () => Promise<T>): Promise<T> =>
-    changesScan.getStore() === undefined ? changesScan.run(new Map(), work) : work();
-
-/**
  * Git for Changes, in the folder's machine: quick, with room for a long diff. A command that reads files runs without
- * the filter programs the repository's own config names (`repoFiltersOff`): Changes reads a session's files as Pocket.
+ * the filter programs the repository's own config names (`gitWithoutRepoFilters`): Changes reads a session's files as
+ * Pocket. The config is read again right before each such command, not once for a look: a filter can be added to it
+ * between two commands of one look.
  */
 const gitIn =
     (access: FolderAccess) =>
-    async (cwd: string, args: string[], options: GitOptions = {}): Promise<string> => {
+    (cwd: string, args: string[], options: GitOptions = {}): Promise<string> => {
         const run = { timeoutMs: GIT_TIMEOUT_MS, maxBuffer: MAX_DIFF * 4, ...options };
 
-        if (!READS_FILES.has(commandOf(args) ?? "")) {
-            return access.git(cwd, args, run);
-        }
-
-        const scan = changesScan.getStore();
-        const key = `${access.id}\0${cwd}`;
-        let off = scan?.get(key);
-
-        if (off === undefined) {
-            off = repoFiltersOff(access.git, cwd, { timeoutMs: run.timeoutMs });
-            scan?.set(key, off);
-        }
-
-        return access.git(cwd, [...(await off), ...args], {
-            ...run,
-            env: { ...REPO_FILTERS_OFF_ENV, ...run.env },
-        });
+        return READS_FILES.has(commandOf(args) ?? "")
+            ? gitWithoutRepoFilters(access.git, cwd, args, run)
+            : access.git(cwd, args, run);
     };
 
 /**
@@ -562,19 +549,45 @@ async function countUntrackedHere(
 }
 
 /**
+ * `read` for commands that run many at once: those that wait share one read, which starts after each of them asked. A
+ * read already on its way serves none that asks later, so each command still starts on settings read right before it.
+ */
+export function sharedFreshRead<T>(read: () => Promise<T>): () => Promise<T> {
+    let running: Promise<unknown> = Promise.resolve();
+    let next: Promise<T> | undefined;
+
+    return () => {
+        next ??= running.then(() => {
+            next = undefined;
+
+            const started = read();
+
+            running = started.catch(() => undefined);
+
+            return started;
+        });
+
+        return next;
+    };
+}
+
+/**
  * Count one untracked file on another computer with `git diff --no-index`: the batch above needs a temporary folder on
- * the machine the repository is on. No index or files are changed. Undefined when it cannot be counted.
+ * the machine the repository is on. No index or files are changed. Undefined when it cannot be counted. `filtersOff`
+ * reads what keeps the repository's own filters off (`repoFiltersOff`), right before git.
  */
 async function countUntrackedThere(
     access: FolderAccess,
     root: string,
     path: string,
+    filtersOff: () => Promise<string[]>,
 ): Promise<{ added?: number; removed?: number } | undefined> {
     try {
         return parseNumstat(
-            await gitIn(access)(
+            await access.git(
                 root,
                 [
+                    ...(await filtersOff()),
                     "diff",
                     "--no-index",
                     "--numstat",
@@ -584,7 +597,12 @@ async function countUntrackedThere(
                     access.devNull,
                     path,
                 ],
-                { allowExit: [1] },
+                {
+                    timeoutMs: GIT_TIMEOUT_MS,
+                    maxBuffer: MAX_DIFF * 4,
+                    allowExit: [1],
+                    env: { ...REPO_FILTERS_OFF_ENV },
+                },
             ),
         ).get(path);
     } catch {
@@ -592,6 +610,10 @@ async function countUntrackedThere(
         return undefined;
     }
 }
+
+/** The `filtersOff` of `countUntrackedThere`, one for all the counts of a look. */
+const countFiltersOff = (access: FolderAccess, root: string) =>
+    sharedFreshRead(() => repoFiltersOff(access.git, root, { timeoutMs: GIT_TIMEOUT_MS }));
 
 export type RepoChangedFile = Omit<ChangedFile, "byPi">;
 
@@ -609,20 +631,11 @@ export type RepoChanges = {
  * exact same `(cwd, onlyHere)` on the same computer. `access` is how the folder's machine is reached: this one, or the
  * computer a session runs on.
  */
-export function repoChangesIn(
+export async function repoChangesIn(
     cwd: string,
     onlyHere = false,
     beforeSnapshot?: () => void,
     access: FolderAccess = localAccess,
-): Promise<RepoChanges | undefined> {
-    return inChangesScan(() => repoChangesInNow(cwd, onlyHere, beforeSnapshot, access));
-}
-
-async function repoChangesInNow(
-    cwd: string,
-    onlyHere: boolean,
-    beforeSnapshot: (() => void) | undefined,
-    access: FolderAccess,
 ): Promise<RepoChanges | undefined> {
     const git = gitIn(access);
     const paths = access.path;
@@ -678,6 +691,7 @@ async function repoChangesInNow(
     const here = access.id === localAccess.id;
     // Another computer is far: more counts at once there, where each waits mostly on the link.
     const diff = limitParallel(COUNTS_AT_ONCE * 4);
+    const filtersOff = countFiltersOff(access, root);
     const countable = (
         code: string,
         version: Awaited<ReturnType<typeof versionOf>>,
@@ -692,7 +706,7 @@ async function repoChangesInNow(
 
             // There, a count needs this file's size, not the sizes of the other files: it starts at once.
             if (!here && countable(code, version)) {
-                const count = await diff(() => countUntrackedThere(access, root, path));
+                const count = await diff(() => countUntrackedThere(access, root, path, filtersOff));
 
                 if (count !== undefined) {
                     counts.set(path, count);
@@ -811,11 +825,12 @@ async function listedFile(
     access: FolderAccess,
     stat: ReturnType<typeof limitParallel>,
     diff: ReturnType<typeof limitParallel>,
+    filtersOff: () => Promise<string[]>,
 ): Promise<Omit<ChangedFile, "byPi">> {
     const version = await stat(() => versionOf(access, access.path.join(root, path)));
     const fresh =
         (code === "??" || head === undefined) && version && version.size <= MAX_COUNTED_BYTES
-            ? await diff(() => countUntrackedThere(access, root, path))
+            ? await diff(() => countUntrackedThere(access, root, path, filtersOff))
             : undefined;
 
     return {
@@ -924,16 +939,7 @@ async function scopedRepo(cwd: string, base: ChangesBase) {
 }
 
 /** Refresh only paths from completed tool calls. Null means the caller needs a fresh full snapshot. */
-export function changesFromSaved(
-    cwd: string,
-    base: ChangesBase,
-    edits: readonly (SavedChange & { entryId: number })[],
-    onlyHere: boolean,
-): Promise<ChangesDelta | null> {
-    return inChangesScan(() => changesFromSavedNow(cwd, base, edits, onlyHere));
-}
-
-async function changesFromSavedNow(
+export async function changesFromSaved(
     cwd: string,
     base: ChangesBase,
     edits: readonly (SavedChange & { entryId: number })[],
@@ -1021,6 +1027,7 @@ async function changesFromSavedNow(
                       ]),
                   );
         const diff = limitParallel(COUNTS_AT_ONCE);
+        const filtersOff = countFiltersOff(localAccess, repo.root);
         const files = new Map(
             await Promise.all(
                 status.map(
@@ -1036,6 +1043,7 @@ async function changesFromSavedNow(
                                     localAccess,
                                     check,
                                     diff,
+                                    filtersOff,
                                 )),
                                 byPi: true,
                             },
@@ -1140,20 +1148,11 @@ async function patchChangeOf(cwd: string, path: string, onlyHere: boolean) {
  * The diff of one changed file of the repository `cwd` is in, against the last commit; a new file's whole content.
  * Only files that git lists as changed: the path cannot point anywhere else. With `onlyHere`, only files in `cwd`.
  */
-export function diffOf(
+export async function diffOf(
     cwd: string,
     path: string,
     onlyHere = false,
     access: FolderAccess = localAccess,
-): Promise<string> {
-    return inChangesScan(() => diffOfNow(cwd, path, onlyHere, access));
-}
-
-async function diffOfNow(
-    cwd: string,
-    path: string,
-    onlyHere: boolean,
-    access: FolderAccess,
 ): Promise<string> {
     const git = gitIn(access);
     const { root, change, hasHead } = await (access.id === localAccess.id
@@ -1181,22 +1180,16 @@ async function diffOfNow(
 /**
  * Put one changed file back as the last commit has it: edits undone, a deleted file back, a new file gone. As with
  * `diffOf`, only a file git lists as changed, so the path cannot point anywhere else; with `onlyHere`, only one in
- * `cwd`. A renamed file is left alone, as undoing it changes two paths.
+ * `cwd`. A renamed file is left alone, as undoing it changes two paths. `check` (who may still undo it) runs after
+ * the reads, right before the file or the index changes, with nothing awaited between: for a staged new file, before
+ * each of the two.
  */
-export function revertFile(
+export async function revertFile(
     cwd: string,
     path: string,
     onlyHere = false,
     access: FolderAccess = localAccess,
-): Promise<ChangeKind> {
-    return inChangesScan(() => revertFileNow(cwd, path, onlyHere, access));
-}
-
-async function revertFileNow(
-    cwd: string,
-    path: string,
-    onlyHere: boolean,
-    access: FolderAccess,
+    check: () => void = () => {},
 ): Promise<ChangeKind> {
     const git = gitIn(access);
     const { root, change, hasHead } = await changeOf(access, cwd, path, onlyHere);
@@ -1214,6 +1207,7 @@ async function revertFileNow(
     }
 
     if (kind === "new") {
+        check();
         await access.remove(file);
 
         return kind;
@@ -1228,13 +1222,51 @@ async function revertFileNow(
 
     if ((kind === "added" && !inHead) || !hasHead) {
         // Added since the last commit (or there is no commit): out of the index, then gone.
+        check();
         await git(root, ["rm", "--cached", "--quiet", "--force", "--", path]);
+
+        try {
+            check();
+        } catch (error) {
+            // Not "the file is still there": one deleted by hand after it was staged is listed as added too.
+            const said = `${describe(error)} The file is no longer staged, but Pocket did not delete it.`;
+
+            throw error instanceof HttpError
+                ? new HttpError(error.status, said)
+                : new Error(said, { cause: error });
+        }
+
         await access.remove(file);
 
         return kind;
     }
 
-    await git(root, ["restore", "--source=HEAD", "--staged", "--worktree", "--", path]);
+    // Putting the file back writes it out through its filter (smudge), which stays off here: a file whose filter the
+    // repository names would come back as git stores it, not as it was. Git, which runs the filter, is the place.
+    // The filters are read last, once, both to refuse the file and to keep them off in git.
+    const filter = (await git(root, ["check-attr", "-z", "filter", "--", path])).split("\0")[2];
+    const names = await repoFilterNames(access.git, root, { timeoutMs: GIT_TIMEOUT_MS });
+
+    if (filter !== undefined && names.has(filter)) {
+        throw new Error(
+            `This file goes through the repository's "${filter}" filter, which Pocket does not run: undo it with git.`,
+        );
+    }
+
+    check();
+    await access.git(
+        root,
+        [
+            ...switchFiltersOff(names),
+            "restore",
+            "--source=HEAD",
+            "--staged",
+            "--worktree",
+            "--",
+            path,
+        ],
+        { timeoutMs: GIT_TIMEOUT_MS, env: { ...REPO_FILTERS_OFF_ENV } },
+    );
 
     return kind;
 }
