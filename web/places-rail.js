@@ -6,19 +6,11 @@ import { filesAvailable } from "./files-panel.js";
 import { PeeksRailButton } from "./peeks.js";
 import { pipAvailable, PipRailButton } from "./pip.js";
 import { PinButton } from "./rail-pins.js";
-import { prefetchRunning } from "./running-board.js";
-import { subagentTotals, toggleBoard } from "./sessions.js";
+import { prefetchRunning } from "./running-fetch.js";
+import { subagentTotals, toggleBoard, workCounts, workWords } from "./sessions.js";
 import { menuGroup, menuRow, MenuFrame } from "./sheets/menu.js";
 import { slotItems } from "./slots.js";
-import {
-    closeSheet,
-    collab,
-    directUnreadTotal,
-    openSheet,
-    runnersOffered,
-    signOut,
-} from "./store.js";
-import { store } from "./store.js";
+import { closeSheet, collab, directUnreadTotal, openSheet, signOut, store } from "./store.js";
 import { html } from "./ui.js";
 
 // Boards and extension pages replace the conversation but leave its view in the store.
@@ -31,21 +23,43 @@ const sessionShown = () => {
 const sheetRow = (label, icon, type, hint) =>
     menuRow(label, () => openSheet({ type }), { icon, hint, next: true });
 
+const accessRow = (label, icon, at, hint) =>
+    menuRow(label, () => openSheet({ type: "access", ...at }), { icon, hint, next: true });
+
 const menuSection = (label, icon, section) =>
     menuRow(label, () => openSheet({ type: "menu", section }), { icon, next: true });
 
+const PIN_ROW = "pinnable-row";
+
 const pinnable = (id, label, row, onPointerDown = undefined) => html`<div
     key=${id}
-    class="pinnable-row"
+    class=${PIN_ROW}
     onPointerDown=${onPointerDown}
 >
     ${row}
     <${PinButton} id=${id} label=${label} />
 </div>`;
 
+function group(title, rows) {
+    return menuGroup(
+        title,
+        [rows]
+            .flat(Infinity)
+            .filter(Boolean)
+            .map((row) =>
+                row.props?.class === PIN_ROW
+                    ? row
+                    : html`<div key=${row.key} class=${PIN_ROW}>
+                          ${row}
+                          <span class="rail-pin-spacer" aria-hidden="true"></span>
+                      </div>`,
+            ),
+    );
+}
+
 function Activity() {
     const { sessions, board } = store.state;
-    const busy = sessions.filter((session) => session.busy || session.background > 0).length;
+    const work = workWords(workCounts(sessions));
     const agents = subagentTotals(sessions);
     const failed = agents.failed - agents.dealt;
     const summary = [
@@ -62,13 +76,13 @@ function Activity() {
     };
 
     return [
-        menuGroup("Across sessions", [
+        group("Across sessions", [
             pinnable(
                 "core:running",
                 "Running now",
                 menuRow("Running now", () => select("running"), {
                     icon: "pulse",
-                    hint: busy ? `${busy} ${busy === 1 ? "session" : "sessions"} at work` : null,
+                    hint: work || null,
                     next: true,
                 }),
                 () => board !== "running" && prefetchRunning().catch(() => undefined),
@@ -84,7 +98,7 @@ function Activity() {
             ),
         ]),
         sessionShown() &&
-            menuGroup("This session", [
+            group("This session", [
                 sheetRow("Background", "terminal", "background"),
                 schedulesAvailable() && sheetRow("Scheduled messages", "clock", "schedules"),
             ]),
@@ -114,13 +128,13 @@ function ToolGroups({ changes = null }) {
     const showPeeks = store.state.server?.peeks === true;
 
     return [
-        conversation && menuGroup("Session results", [rows((id) => id === "core:changes")]),
+        conversation && group("Session results", [rows((id) => id === "core:changes")]),
         conversation &&
-            menuGroup("Session panels", [
+            group("Session panels", [
                 rows((id) => quick.has(id) || id.startsWith("ext:")),
                 menuSection("All places", "grid", "all"),
             ]),
-        menuGroup("Application", [
+        group("Application", [
             touch &&
                 menuRow(
                     "Launcher",
@@ -132,7 +146,7 @@ function ToolGroups({ changes = null }) {
                 ),
             pinnable("core:extensions", "Extensions", sheetRow("Extensions", "grid", "extensions")),
         ]),
-        menuGroup("Across sessions", [
+        group("Across sessions", [
             showPip && pinnable("core:pip", "PiP", html`<${PipRailButton} />`),
             showPeeks && pinnable("core:peeks", "Peek tiles", html`<${PeeksRailButton} />`),
             rail
@@ -156,26 +170,26 @@ function Tools() {
 }
 
 function Account() {
+    const { me } = store.state;
+    // What this person has not read of their chats with one person: those are on the pages of Access → People.
     const unread = directUnreadTotal();
 
     return [
+        // Ours has no `name`, `people`, or `notifications` sheet: all three are in the Access sheet. Your name is your
+        // own page there; the row upstream calls People opens that sheet, so it has the sheet's name, Access, as in the
+        // menu and the launcher; Notifications is a page of Access → Settings.
         menuGroup("Your account", [
-            menuRow(
-                "Access",
-                () =>
-                    openSheet({
-                        type: "access",
-                        view: !collab() && runnersOffered() ? "computer" : "person",
-                    }),
-                { icon: "users", hint: unread > 0 ? `${unread} new` : null, next: true },
-            ),
-            !collab() && sheetRow("Sign in another device", "phone", "invite"),
+            accessRow("Your name", "users", { view: "person" }, me?.name),
+            collab()
+                ? accessRow(
+                      "Access",
+                      "users",
+                      { view: "person" },
+                      unread > 0 ? `${unread} new` : undefined,
+                  )
+                : sheetRow("Sign in another device", "phone", "invite"),
             collab() &&
-                menuRow(
-                    "Notifications",
-                    () => openSheet({ type: "access", view: "settings", page: "notifications" }),
-                    { icon: "unread", next: true },
-                ),
+                accessRow("Notifications", "unread", { view: "settings", page: "notifications" }),
             menuRow("Sign out", signOut, { icon: "logout" }),
         ]),
         menuGroup("Preferences", [

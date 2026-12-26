@@ -2,11 +2,11 @@
  * Opt-in Gondolin micro-VM sandboxes: run isolated coding sessions in disposable local Linux VMs with controlled
  * egress and reviewable patch export. Off by default.
  */
-import { isOwner } from "../roles.ts";
 import { join } from "node:path";
 import { bool, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { AgentDoc, defineExtension, defineTool, section } from "@earendil-works/pi-durable";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
+import { isOwner } from "../roles.ts";
 import { literal } from "../tool-schema.ts";
 import { DEFAULT_IMAGE, GondolinDriver } from "./gondolin/driver.ts";
 import {
@@ -128,8 +128,7 @@ export default function createGondolin(
             {
                 name: "allowedHosts",
                 label: "Allowed hosts (allowlist mode)",
-                description:
-                    "Comma- or newline-separated hostnames. Loopback and private IPs are ignored.",
+                description: "Comma-separated hostnames. Loopback and private IPs are ignored.",
                 type: "text",
                 default: DEFAULT_ALLOWED_HOSTS.join(", "),
             },
@@ -915,6 +914,8 @@ export default function createGondolin(
                     };
                 }
 
+                // A stopped call makes no sandbox.
+                context.abortSignal?.throwIfAborted();
                 record = manager.create({
                     ...(title === undefined ? {} : { name: title }),
                     source,
@@ -946,6 +947,8 @@ export default function createGondolin(
             }
 
             try {
+                // Stopped meanwhile: no linked session, and the catch below removes the sandbox made for it.
+                context.abortSignal?.throwIfAborted();
                 const started = await host.linkedSessions.start(
                     api.conversationId,
                     {

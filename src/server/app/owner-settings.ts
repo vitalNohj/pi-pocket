@@ -1,14 +1,21 @@
 /**
- * The owner's settings endpoints of `PocketApp`: extension modules on and off, Lancet Guard and Pulse Nano setup, the
+ * The server settings endpoints of `PocketApp`: extension modules on and off, Lancet Guard and Pulse Nano setup, the
  * approval rule, limit waits, module settings, PiP compaction, the default theme and model, the classifier model, and the
- * models subagents may use. `PocketApp` keeps each as a method that calls the function here.
+ * models subagents may use. `PocketApp` keeps each as a method that calls the function here. Who may change them is the
+ * access policy's to say (`access.ts` `managesServer`): the owner, and the users the owner lets. A few are the owner's
+ * alone, and say so.
  */
 import { join } from "node:path";
 import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { PocketApp } from "../app.ts";
-import type { User } from "../config.ts";
+import { maxAutoCompactThreshold, minAutoCompactThreshold } from "../compaction.ts";
+import {
+    isValidWorktreeCleanupDelayHours,
+    type User,
+    WORKTREE_CLEANUP_DELAY_CHOICES,
+} from "../config.ts";
 import { describe, HttpError } from "../errors.ts";
-import { changeSettings, shownSettings } from "../extension-settings.ts";
+import { changeSettings, EXTRA_FOLDERS_PERMISSION, shownSettings } from "../extension-settings.ts";
 import type { GuardStatus } from "../lancet.ts";
 import { LOCAL_CLASSIFIER_SPEC, type LocalClassifierStatus } from "../local-classifier.ts";
 import { isThinkingLevel, THINKING_LEVELS } from "../models.ts";
@@ -16,6 +23,7 @@ import { PIP_COMPACT_CHOICES } from "../pip-compact.ts";
 import type { ExtensionInfo } from "../reload.ts";
 import { BASE_THEME, DEFAULT_COLORS } from "../themes.ts";
 import { THEME_ID } from "../themes/format.ts";
+import { TRANSCRIPT_RECALL_FILE } from "../transcript-recall.ts";
 
 /** The extension module that runs Lancet Guard on tool calls. */
 export const GUARD_FILE = "guard.ts";
@@ -25,10 +33,20 @@ const BROWSER_FILE = "browser.ts";
 const PIP_FILE = "pip.ts";
 /** The extension module with the subagent tool, rebuilt when the models subagents may use change. */
 const SUBAGENTS_FILE = "subagents.ts";
+const SESSION_CLEANUP_FILE = "session-cleanup.ts";
 /** The hours a run may wait for a provider's limit, as the owner may choose them (0: not at all). */
 const LIMIT_WAIT_CHOICES = [0, 1, 6, 12, 24];
 /** The most models the owner may allow subagents. */
 const MAX_SUBAGENT_MODELS = 50;
+
+// New 0.31 modules keep upstream's owner-only controls, even on servers with delegated managers.
+const OWNER_MANAGED_EXTENSIONS = new Set([
+    "classifier-hub",
+    "gondolin",
+    "relay-triage",
+    "run-outcomes",
+    "surfaces",
+]);
 
 /** What these endpoints need of the app's private state, which `PocketApp` passes in. */
 export type OwnerSettingsAccess = {
@@ -54,24 +72,94 @@ export async function guardStatus(app: PocketApp): Promise<GuardStatus> {
     };
 }
 
-/** The extension modules, as this person may see them: where the server keeps files is for the owner only. */
+/** May `user` change extension module `name`: who manages this server, or for a few modules the owner alone. */
+function managesExtension(app: PocketApp, user: User, name: string): boolean {
+    return OWNER_MANAGED_EXTENSIONS.has(name.replace(/\.ts$/, ""))
+        ? app.policy.isOwner(user)
+        : app.policy.managesServer(user);
+}
+
+/** Refuse who may not change extension module `name` (`managesExtension`). */
+function requireManagesExtension(app: PocketApp, user: User, name: string): void {
+    app.policy.requireManagesServer(user);
+
+    if (!managesExtension(app, user, name)) {
+        throw new HttpError(403, "Only the owner can change this extension.");
+    }
+}
+
+/** Whether the owner lets extension module `file` give extra folders. */
+export function extensionExtraFolders(app: PocketApp, file: string): boolean {
+    return (
+        app.config.extensionSettings(file.replace(/\.ts$/, ""))[EXTRA_FOLDERS_PERMISSION.key] ===
+        true
+    );
+}
+
+/** Only the owner can authorize a module to give folder grants. */
+export function setExtensionExtraFolders(
+    app: PocketApp,
+    user: User,
+    file: string,
+    enabled: unknown,
+): void {
+    if (!app.policy.isOwner(user)) {
+        throw new HttpError(403, "Only the owner can allow an extension to give extra folders.");
+    }
+
+    if (typeof enabled !== "boolean") {
+        throw new HttpError(400, "enabled must be true or false");
+    }
+
+    const entry = app.loader.list().find((module) => module.file === file);
+
+    if (entry === undefined) {
+        throw new HttpError(404, `There is no extension module ${file}`);
+    }
+
+    if (enabled && !entry.declaresExtraPaths) {
+        throw new HttpError(403, "This extension does not declare @pocketExtraPaths.");
+    }
+
+    const module = file.replace(/\.ts$/, "");
+    const settings = app.config.extensionSettings(module);
+
+    if (enabled) {
+        settings[EXTRA_FOLDERS_PERMISSION.key] = true;
+    } else {
+        delete settings[EXTRA_FOLDERS_PERMISSION.key];
+    }
+
+    app.config.setExtensionSettings(module, settings);
+}
+
+/** The extension modules, as this person may see them: only server managers see where the files are. */
 export async function extensions(
     app: PocketApp,
     user: User,
-): Promise<{ modules: ExtensionInfo[]; guard: GuardStatus; dropIns?: string }> {
-    const owner = app.policy.isOwner(user);
+): Promise<{
+    modules: (ExtensionInfo & { canManage: boolean; extraFolders?: boolean })[];
+    guard: GuardStatus;
+    dropIns?: string;
+}> {
+    const managesServer = app.policy.managesServer(user);
     // A load error can name the server's folders too.
-    // Modules' routes are the owner's to know: others see only whose tabs load a browser module.
-    const modules = app.loader.list().map(({ path, error, web, ...module }) =>
-        owner
+    // Only server managers see modules' routes; others see only whose tabs load a browser module.
+    const modules = app.loader.list().map(({ path, error, web, declaresExtraPaths, ...module }) =>
+        managesServer
             ? {
                   ...module,
+                  canManage: managesExtension(app, user, module.file),
+                  ...(declaresExtraPaths && app.policy.isOwner(user)
+                      ? { extraFolders: extensionExtraFolders(app, module.file) }
+                      : {}),
                   ...(path === undefined ? {} : { path }),
                   ...(web === undefined ? {} : { web }),
                   ...(error === undefined ? {} : { error }),
               }
             : {
                   ...module,
+                  canManage: false,
                   ...(web?.client === undefined ||
                   !app.webs.mayUseClient(module.file.replace(/\.ts$/, ""), user)
                       ? {}
@@ -84,7 +172,7 @@ export async function extensions(
     return {
         modules,
         guard: await app.guard.status({ verifyClassifier: app.guardOn() }),
-        ...(owner ? { dropIns: join(app.dataDir, "extensions") } : {}),
+        ...(managesServer ? { dropIns: join(app.dataDir, "extensions") } : {}),
     };
 }
 
@@ -96,6 +184,7 @@ export async function setExtensionEnabled(
     file: string,
     enabled: boolean,
 ): Promise<void> {
+    requireManagesExtension(app, user, file);
     const module = app.loader.list().find((each) => each.file === file);
 
     if (module === undefined) {
@@ -111,6 +200,14 @@ export async function setExtensionEnabled(
     }
 
     app.config.setExtensionEnabled(file, enabled);
+
+    if (file === TRANSCRIPT_RECALL_FILE && !enabled) {
+        app.transcriptRecall.onDisabled();
+    }
+
+    if (file === SESSION_CLEANUP_FILE && !enabled) {
+        app.sessionCleanup.autoWorktreeCleanup.onExtensionDisabled();
+    }
 
     try {
         await app.loader.apply(file);
@@ -134,6 +231,10 @@ export async function setExtensionEnabled(
         await app.pip.stopAll();
     }
 
+    if (file === SESSION_CLEANUP_FILE && enabled) {
+        app.sessionCleanup.autoWorktreeCleanup.onExtensionEnabled();
+    }
+
     app.notice(
         enabled ? "info" : "warning",
         `${user.name} turned ${module.title} ${enabled ? "on" : "off"}.`,
@@ -143,8 +244,10 @@ export async function setExtensionEnabled(
 export async function reloadExtension(
     app: PocketApp,
     internal: OwnerSettingsAccess,
+    user: User,
     file: string,
 ): Promise<void> {
+    requireManagesExtension(app, user, file);
     const module = app.loader.list().find((each) => each.file === file);
 
     if (module === undefined) {
@@ -165,16 +268,20 @@ export async function reloadExtension(
 }
 
 /**
- * The owner starts the on-demand LANCET Guard setup (installing `specpi-lancet-guard` if missing and downloading
- * the pinned LANCET Nano model). Runs in the background; every tab hears each step in the guard's status.
+ * Start the on-demand LANCET Guard setup (installing `specpi-lancet-guard` if missing and downloading the pinned
+ * LANCET Nano model). It runs in the background; every tab hears each step in the guard's status, and everyone in
+ * the app is told how it ended.
  */
 export async function setupGuardModel(
     app: PocketApp,
     internal: OwnerSettingsAccess,
     user: User,
 ): Promise<void> {
-    if (!app.policy.isOwner(user)) {
-        throw new HttpError(403, "Only the owner can do that");
+    app.policy.requireManagesServer(user);
+
+    // The existing model download remains delegated. Installing the package is new and owner-only.
+    if (app.guard.directory === undefined && !app.policy.isOwner(user)) {
+        throw new HttpError(403, "Only the owner can install LANCET Guard.");
     }
 
     const current = await app.guard.model();
@@ -194,32 +301,30 @@ export async function setupGuardModel(
     app.notice(
         "info",
         needsInstall
-            ? `${user.name} started setting up LANCET Guard.`
+            ? `${user.name} started setting up Lancet Guard.`
             : `${user.name} started the LANCET model download.`,
     );
     refresh();
     run.then(
         () => {
-            app.notice("info", "LANCET Guard is installed and ready.");
+            app.notice("info", "Lancet Guard is installed and ready.");
 
             if (app.guardOn()) {
                 void app.guard.warm().catch(() => {});
             }
         },
-        (error: unknown) => app.notice("warning", `LANCET Guard setup failed: ${describe(error)}`),
+        (error: unknown) => app.notice("warning", `Lancet Guard setup failed: ${describe(error)}`),
     ).finally(refresh);
 }
 
-/** The owner changes who may allow risky calls. */
+/** Change who may allow risky calls. */
 export async function setApprovalRule(
     app: PocketApp,
     internal: OwnerSettingsAccess,
     user: User,
     rule: unknown,
 ): Promise<void> {
-    if (!app.policy.isOwner(user)) {
-        throw new HttpError(403, "Only the owner can do that");
-    }
+    app.policy.requireManagesServer(user);
 
     if (rule !== "anyone" && rule !== "others") {
         throw new HttpError(400, "approvalRule must be anyone or others");
@@ -239,11 +344,68 @@ export async function setApprovalRule(
     );
 }
 
-/**
- * The owner chooses how many hours a run waits for a provider's limit to clear, at most; 0 turns waiting off, and
- * runs that wait now go on at once.
- */
-export async function setLimitWaitHours(
+export async function setWorktreesEnabled(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+    enabled: unknown,
+): Promise<void> {
+    if (!app.policy.isOwner(user)) {
+        throw new HttpError(403, "Only the owner can do that");
+    }
+
+    if (typeof enabled !== "boolean") {
+        throw new HttpError(400, "worktreesEnabled must be true or false");
+    }
+
+    if (enabled === app.config.worktreesEnabled) {
+        return;
+    }
+
+    app.config.worktreesEnabled = enabled;
+    await internal.refreshClients();
+    app.notice(
+        "info",
+        enabled
+            ? `${user.name} allowed new git worktrees.`
+            : `${user.name} disabled new git worktrees.`,
+    );
+}
+
+export async function setWorktreeCleanupOnComplete(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+    enabled: unknown,
+): Promise<void> {
+    if (!app.policy.isOwner(user)) {
+        throw new HttpError(403, "Only the owner can do that");
+    }
+
+    if (typeof enabled !== "boolean") {
+        throw new HttpError(400, "worktreeCleanupOnComplete must be true or false");
+    }
+
+    if (enabled === app.config.worktreeCleanupOnComplete) {
+        return;
+    }
+
+    app.config.worktreeCleanupOnComplete = enabled;
+
+    if (!enabled) {
+        app.sessionCleanup.autoWorktreeCleanup.cancelAllCompletionReleases();
+    }
+
+    await internal.refreshClients();
+    app.notice(
+        "info",
+        enabled
+            ? `${user.name} enabled automatic cleanup of completed linked-worker worktrees.`
+            : `${user.name} disabled automatic cleanup of completed linked-worker worktrees.`,
+    );
+}
+
+export async function setWorktreeCleanupDelayHours(
     app: PocketApp,
     internal: OwnerSettingsAccess,
     user: User,
@@ -252,6 +414,38 @@ export async function setLimitWaitHours(
     if (!app.policy.isOwner(user)) {
         throw new HttpError(403, "Only the owner can do that");
     }
+
+    if (!isValidWorktreeCleanupDelayHours(hours)) {
+        throw new HttpError(
+            400,
+            `worktreeCleanupDelayHours must be one of ${WORKTREE_CLEANUP_DELAY_CHOICES.join(", ")}`,
+        );
+    }
+
+    if (hours === app.config.worktreeCleanupDelayHours) {
+        return;
+    }
+
+    app.config.worktreeCleanupDelayHours = hours;
+    app.sessionCleanup.autoWorktreeCleanup.rescheduleCompletionReleases();
+    await internal.refreshClients();
+    app.notice(
+        "info",
+        `${user.name} set finished worker worktree cleanup delay to ${hours === 1 ? "1 hour" : `${String(hours)} hours`}.`,
+    );
+}
+
+/**
+ * Set the maximum hours a run waits for a provider's limit to clear; 0 turns waiting off, and
+ * runs that wait now go on at once.
+ */
+export async function setLimitWaitHours(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+    hours: unknown,
+): Promise<void> {
+    app.policy.requireManagesServer(user);
 
     if (typeof hours !== "number" || !LIMIT_WAIT_CHOICES.includes(hours)) {
         throw new HttpError(400, `limitWaitHours must be one of ${LIMIT_WAIT_CHOICES.join(", ")}`);
@@ -274,15 +468,16 @@ export async function setLimitWaitHours(
 }
 
 /**
- * A module's settings as `user` may see them: the owner, and whoever its browser module is for. A secret's value
- * never leaves the server: only whether it is set. 404 for anyone else, and for a module that is off or has none.
+ * Server managers and users of a module's browser code can see its settings, but not secret values.
+ * Return 404 for anyone else, and for a module that is off or has no settings.
  */
 export function extensionSettings(app: PocketApp, user: User, module: string) {
     const fields = app.webs.settingsOf(module);
 
     if (
         fields === undefined ||
-        (!app.policy.isOwner(user) && !app.webs.mayUseClient(module, user))
+        (!managesExtension(app, user, module) &&
+            (OWNER_MANAGED_EXTENSIONS.has(module) || !app.webs.mayUseClient(module, user)))
     ) {
         throw new HttpError(404, "That module has no settings here.");
     }
@@ -290,11 +485,9 @@ export function extensionSettings(app: PocketApp, user: User, module: string) {
     return shownSettings(fields, app.config.extensionSettings(module), false);
 }
 
-/** The owner changes a module's settings; the module hears it (`web.onSettings`). */
+/** Change a module's settings; the module hears it (`web.onSettings`). */
 export function setExtensionSettings(app: PocketApp, user: User, module: string, change: unknown) {
-    if (!app.policy.isOwner(user)) {
-        throw new HttpError(403, "Only the owner can do that");
-    }
+    requireManagesExtension(app, user, module);
 
     const fields = app.webs.settingsOf(module);
 
@@ -318,16 +511,14 @@ export function setExtensionSettings(app: PocketApp, user: User, module: string,
     return shownSettings(fields, next, false);
 }
 
-/** The owner chooses when PiP compacts itself: above so many tokens of context once idle, or (0) as sessions do. */
+/** Set when PiP compacts itself: above so many tokens of context once idle, or (0) as sessions do. */
 export async function setPipCompactAt(
     app: PocketApp,
     internal: OwnerSettingsAccess,
     user: User,
     tokens: unknown,
 ): Promise<void> {
-    if (!app.policy.isOwner(user)) {
-        throw new HttpError(403, "Only the owner can do that");
-    }
+    app.policy.requireManagesServer(user);
 
     if (typeof tokens !== "number" || !PIP_COMPACT_CHOICES.includes(tokens)) {
         throw new HttpError(400, `pipCompactAt must be one of ${PIP_COMPACT_CHOICES.join(", ")}`);
@@ -342,7 +533,7 @@ export async function setPipCompactAt(
 }
 
 /**
- * The theme and colors browsers start with until their person chooses (`config.themeDefault`): the owner's to set,
+ * Set the theme and colors browsers start with until their person chooses (`config.themeDefault`),
  * or `null` for the app's own. Everyone's tabs hear it in `hello`.
  */
 export async function setThemeDefault(
@@ -351,9 +542,7 @@ export async function setThemeDefault(
     user: User,
     choice: unknown,
 ): Promise<void> {
-    if (!app.policy.isOwner(user)) {
-        throw new HttpError(403, "Only the owner sets the default theme");
-    }
+    app.policy.requireManagesServer(user);
 
     if (choice === null) {
         app.config.themeDefault = undefined;
@@ -430,7 +619,7 @@ export async function themeDefaultStillHere(
 }
 
 /**
- * The owner picks the model and thinking level new sessions start with: a signed-in model, its level kept to one it
+ * Set the model and thinking level new sessions start with: a signed-in model, its level kept to one it
  * has. Null leaves it to the last model picked, as before there was a choice.
  */
 export async function setDefaultModel(
@@ -439,9 +628,7 @@ export async function setDefaultModel(
     user: User,
     choice: unknown,
 ): Promise<void> {
-    if (!app.policy.isOwner(user)) {
-        throw new HttpError(403, "Only the owner can do that");
-    }
+    app.policy.requireManagesServer(user);
 
     if (choice === null) {
         if (app.config.defaultModel !== undefined) {
@@ -510,9 +697,7 @@ export async function setSubagentModels(
     user: User,
     models: unknown,
 ): Promise<void> {
-    if (!app.policy.isOwner(user)) {
-        throw new HttpError(403, "Only the owner can do that");
-    }
+    app.policy.requireManagesServer(user);
 
     if (
         !Array.isArray(models) ||
@@ -550,9 +735,7 @@ export async function setSubagentModels(
 
 /** Status of the optional local Pulse Nano classifier bundle and ONNX runtime. */
 export function localClassifierStatus(app: PocketApp, user: User): LocalClassifierStatus {
-    if (!app.policy.isOwner(user)) {
-        throw new HttpError(403, "Only the owner can do that");
-    }
+    app.policy.requireManagesServer(user);
 
     return app.localClassifier.status();
 }
@@ -566,9 +749,7 @@ export async function setupLocalClassifier(
     internal: OwnerSettingsAccess,
     user: User,
 ): Promise<LocalClassifierStatus> {
-    if (!app.policy.isOwner(user)) {
-        throw new HttpError(403, "Only the owner can do that");
-    }
+    app.policy.requireManagesServer(user);
 
     const current = app.localClassifier.status();
 
@@ -620,9 +801,7 @@ export async function removeLocalClassifier(
     internal: OwnerSettingsAccess,
     user: User,
 ): Promise<LocalClassifierStatus> {
-    if (!app.policy.isOwner(user)) {
-        throw new HttpError(403, "Only the owner can do that");
-    }
+    app.policy.requireManagesServer(user);
 
     await app.localClassifier.removeModel();
 
@@ -644,9 +823,7 @@ export function classifierModels(
     app: PocketApp,
     user: User,
 ): { spec: string; name: string; provider: string }[] {
-    if (!app.policy.isOwner(user)) {
-        throw new HttpError(403, "Only the owner can do that");
-    }
+    app.policy.requireManagesServer(user);
 
     const remote = app.models
         .getModelsOfType("classifier")
@@ -681,9 +858,7 @@ export async function setClassifierModel(
     user: User,
     spec: unknown,
 ): Promise<void> {
-    if (!app.policy.isOwner(user)) {
-        throw new HttpError(403, "Only the owner can do that");
-    }
+    app.policy.requireManagesServer(user);
 
     if (spec === null || spec === "") {
         if (app.config.classifierModel !== undefined) {
@@ -753,9 +928,7 @@ export async function allowSubagentModel(
     model: unknown,
     allowed: unknown,
 ): Promise<readonly string[]> {
-    if (!app.policy.isOwner(user)) {
-        throw new HttpError(403, "Only the owner can do that");
-    }
+    app.policy.requireManagesServer(user);
 
     if (typeof model !== "string" || typeof allowed !== "boolean") {
         throw new HttpError(400, "Send model (provider/modelId) and allowed (true or false).");
@@ -793,8 +966,8 @@ export async function allowSubagentModel(
 }
 
 /**
- * Keep the models for subagents, rebuild the subagent tool to match, and tell the owner's tabs, the only ones whose
- * hello carries the list.
+ * Keep the models for subagents, rebuild the subagent tool to match, and tell the tabs of who manages this server, the
+ * only ones whose hello carries the list.
  */
 async function saveSubagentModels(
     app: PocketApp,
@@ -819,7 +992,7 @@ async function saveSubagentModels(
         }
     }
 
-    await internal.refreshClients((user) => app.policy.isOwner(user));
+    await internal.refreshClients((user) => app.policy.managesServer(user));
     // What changed: the checklist shows the rest.
     const added = chosen.filter((each) => !before.includes(each));
     const removed = before.filter((each) => !chosen.includes(each));
@@ -831,4 +1004,62 @@ async function saveSubagentModels(
     if (said.length > 0) {
         app.ownerNotice("info", `${said.join("; ")}.`);
     }
+}
+
+/** Set or clear one model's ordinary-session auto-compaction threshold (`null` clears any spec). */
+export async function setModelAutoCompactAt(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+    model: unknown,
+    tokens: unknown,
+): Promise<Readonly<Record<string, number>>> {
+    if (!app.policy.isOwner(user)) {
+        throw new HttpError(403, "Only the owner can do that");
+    }
+
+    const spec = typeof model === "string" ? model.trim() : "";
+    const slash = spec.indexOf("/");
+
+    if (slash <= 0 || slash >= spec.length - 1) {
+        throw new HttpError(400, "model must be provider/modelId.");
+    }
+
+    if (tokens === null) {
+        app.config.setModelAutoCompactAt(spec, undefined);
+    } else {
+        if (typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens <= 0) {
+            throw new HttpError(400, "tokens must be null or a positive whole number.");
+        }
+
+        const found = app.models.getModel(spec.slice(0, slash), spec.slice(slash + 1));
+
+        if (found === undefined) {
+            throw new HttpError(400, `${spec} is not a model Pi knows (provider/modelId).`);
+        }
+
+        const min = minAutoCompactThreshold(app.settings, found);
+        const max = maxAutoCompactThreshold(app.settings, found);
+
+        if (found.contextWindow <= 0 || max < min) {
+            throw new HttpError(
+                400,
+                `${found.provider}/${found.id} (${found.contextWindow.toLocaleString("en-US")} token window) leaves no room for an earlier auto-compact threshold (minimum ${min.toLocaleString("en-US")}).`,
+            );
+        }
+
+        if (tokens < min || tokens > max) {
+            throw new HttpError(
+                400,
+                `Auto-compact threshold for ${found.provider}/${found.id} must be between ${min.toLocaleString("en-US")} and ${max.toLocaleString("en-US")} tokens.`,
+            );
+        }
+
+        app.config.setModelAutoCompactAt(`${found.provider}/${found.id}`, tokens);
+    }
+
+    await app.pip.tuneAll(internal.log);
+    await internal.refreshClients();
+
+    return app.config.modelAutoCompactAt;
 }

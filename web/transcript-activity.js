@@ -1,11 +1,12 @@
 // What Pi did: its thinking and tool calls, a line each on a timeline, folded into groups that open. It hears which
 // answer a jump asked to see (`pocket:reveal`).
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { activityOpen } from "./activity-fold.js";
 import { agyRunOfCall, agyViewer, openAgyRun } from "./agy-links.js";
 import { noteRevealed } from "./entry-presentation.js";
 import { browserAvailable, setBrowserOpen } from "./browser.js";
-import { describeCall, describersRevision } from "./calls.js";
+import { argsText, describeCall, describersRevision } from "./calls.js";
+import { jumpToHistoricalEntry } from "./chat.js";
 import { DiffBlock } from "./diff.js";
 import { fromServer } from "./seen.js";
 import { Highlighted, InlineArtifact } from "./rich.js";
@@ -29,14 +30,149 @@ import { copyText, formatDuration, html, Icon, openFile, Spinner } from "./ui.js
 import { FoldedLessons, LessonCall, memoryAvailable } from "./sheets/memory.js";
 import { agentsKey, keep, Memo, settledFor, unrolling } from "./transcript-shared.js";
 import { EntryImages } from "./transcript-messages.js";
-import { AskAnswers, decided } from "./transcript-approvals.js";
+import { AskAnswers, decided, pendingLabel } from "./transcript-approvals.js";
 
 // ─── What Pi did: its thinking and tool calls, a line each on a timeline ───────────────
 
 /** The tools that publish artifacts: `artifact_inline` (from before 0.28) is `artifact` with `inline: true`. */
 const isArtifactCall = (name) => name === "artifact" || name === "artifact_inline";
 
-/** What a step's mark says, by how the call went; a call still running shows a spinner instead. */
+/** Measure the visible end before Preact draws. After follow places it, uncover the new work
+ * and move its neighbors from their old screen positions, without changing layout or scroll.
+ * A composer resize alone moves every row by the same amount, known after follow (`offset`).
+ * An old group opened by hand can be far from the end. Walk down from it instead. */
+export function activityShift(column, previous, { offset = 0, sent = false, group = null } = {}) {
+    if (!column) {
+        return null;
+    }
+
+    const viewport = column.parentElement.getBoundingClientRect();
+    const outside = (top, bottom) =>
+        group ? top >= viewport.bottom : bottom < viewport.top - Math.max(0, offset);
+    const next = (row) => (group ? row.nextElementSibling : row.previousElementSibling);
+    const before = new Map();
+    const topBefore = sent && column.getBoundingClientRect().top;
+    let start;
+
+    for (let row = group ?? column.lastElementChild; row; row = next(row)) {
+        const { top, bottom, height } = row.getBoundingClientRect();
+
+        if (outside(top, bottom)) {
+            break;
+        }
+
+        if (!group && row.matches(".live-line, .live-thought, .approval")) {
+            start = top;
+        }
+
+        before.set(row, { top: top + offset, height: height - (previous?.hidden(row) ?? 0) });
+    }
+
+    return () => {
+        const moving = new Map();
+        // The sent row and the first live line move with the previous turn. Do not slide
+        // a whole screen of text into place for a long message.
+        let above = sent ? topBefore - column.getBoundingClientRect().top : undefined;
+
+        if (sent && Math.abs(above) > Math.min(260, column.parentElement.clientHeight / 2)) {
+            return null;
+        }
+
+        // Do not move the tapped header, or sweep a screenful of content across the reader.
+        if (group) {
+            const old = before.get(group);
+            const now = group.getBoundingClientRect();
+
+            if (
+                !old ||
+                Math.abs(now.top - old.top) > 1 ||
+                Math.abs(now.height - old.height) > Math.min(240, viewport.height / 2)
+            ) {
+                return null;
+            }
+
+            above = old.height - now.height;
+        }
+
+        const cancel = () => {
+            for (const { animation } of moving.values()) {
+                animation.onfinish = null;
+                animation.cancel();
+            }
+
+            moving.clear();
+            column.removeAttribute("data-shifting");
+        };
+
+        for (let row = group ?? column.lastElementChild; row; row = next(row)) {
+            const old = before.get(row);
+            const card = row.matches(".activity");
+            const { top, bottom, height } = row.getBoundingClientRect();
+
+            if (outside(top, bottom) && !old) {
+                break;
+            }
+
+            const fresh = !group && card && !old && row.matches(".enter:not([data-arrived])");
+            const from = old?.top ?? (fresh ? start : undefined);
+            const distance = from === undefined ? (above ?? 0) : from - top;
+            const cut = card && (old || fresh) ? Math.max(0, height - (old?.height ?? 0)) : 0;
+
+            if (!group && old) {
+                above = distance;
+            }
+
+            if (Math.abs(distance) < 1 && cut < 1) {
+                continue;
+            }
+
+            const frames = { transform: [`translateY(${distance}px)`, "translateY(0)"] };
+
+            if (cut > 0) {
+                frames.clipPath = [
+                    `inset(0 0 ${cut}px 0 round var(--r-card))`,
+                    "inset(0 round var(--r-card))",
+                ];
+            }
+
+            moving.set(row, { frames, cut });
+        }
+
+        // Read all row positions first. Starting a transform invalidates the next measurement.
+        let first;
+
+        for (const [row, step] of moving) {
+            step.animation = row.animate(step.frames, {
+                duration: group || offset || sent ? 190 : 290,
+                easing: "cubic-bezier(0.24, 0.66, 0.25, 1)",
+            });
+
+            first ??= step.animation;
+        }
+
+        if (!first) {
+            return null;
+        }
+
+        column.dataset.shifting = "";
+        first.onfinish = cancel;
+
+        return {
+            cancel,
+            // A second call can arrive before the first one has finished opening.
+            hidden(row) {
+                const step = moving.get(row);
+
+                return (
+                    step &&
+                    step.cut * (1 - (step.animation.effect.getComputedTiming().progress ?? 1))
+                );
+            },
+        };
+    };
+}
+
+/** What a step's mark says, by how the call went. */
 const MARKS = { done: "✓", error: "×", denied: "×", stopped: "–", approval: "!", running: "●" };
 
 /**
@@ -100,6 +236,10 @@ function stepWords(call) {
             };
         case "watch_pr":
             return { label: "watch PR", subject: [args.action, args.pr].filter(Boolean).join(" ") };
+        case "transcript_search":
+            return { label: "search history", subject: describeCall(call).subject };
+        case "transcript_read":
+            return { label: "read history", subject: describeCall(call).subject };
 
         default: {
             const described = describeCall(call);
@@ -120,9 +260,9 @@ const DIFF_CLIPPED = /\n\n… \d+ characters not shown …\n\n/;
  * What a call came to, on the right of its line: `{ text, tone }`, or null while it runs or when there is nothing to
  * say.
  */
-function outcome({ call, result, details, status }) {
+function outcome({ call, result, details, status, approval }) {
     if (status === "approval") {
-        return { text: "needs approval", tone: "warn" };
+        return { text: approval.form ? "needs an answer" : "needs approval", tone: "warn" };
     }
 
     if (status === "denied" || status === "stopped") {
@@ -231,6 +371,28 @@ function outcome({ call, result, details, status }) {
 
         case "team":
             return teamOutcome(args, details);
+
+        case "transcript_search":
+            return typeof details?.totalHits === "number"
+                ? {
+                      text: details.totalHits === 0 ? "no hits" : plural(details.totalHits, "hit"),
+                      tone: "",
+                  }
+                : null;
+
+        case "transcript_read": {
+            if (!Array.isArray(details?.entries) || details.entries.length === 0) {
+                return null;
+            }
+
+            const base =
+                details.entries.length === 1
+                    ? `e#${details.entries[0].entryId}`
+                    : `${details.entries.length} entries`;
+            const clipped = details.entries.some((each) => each?.clipped === true);
+
+            return { text: clipped ? `${base} · clipped` : base, tone: "" };
+        }
 
         case "subagent": {
             const agent = store.state.view.subagents?.find((each) => each.name === args.name);
@@ -363,16 +525,16 @@ function callStatus({ result, slot, approval, decision, streaming, canRun, busy 
 }
 
 /** A thought, on the timeline: open it to read it. */
-function ThoughtStep({ block, streaming, reading }) {
-    // With Show thinking on, a thought once written shows its words (the live line shows the one being written).
+function ThoughtStep({ block, streaming, words, arriving }) {
+    const [fresh] = useState(arriving);
+    // With Show thinking on Open, a thought once written shows its words (the live line shows the one being written).
     const [chosen, setChosen] = useState(null);
     const unrolled = useRef(-Infinity);
     // One whose words have not come yet (`partial`, as a session opens) opens once they have, if it was asked to.
-    const open =
-        !block.partial && (chosen ?? (reading && !streaming && Boolean(block.text?.trim())));
+    const open = !block.partial && (chosen ?? (words && !streaming && Boolean(block.text?.trim())));
 
     return html`<div
-        class=${`step ${open ? "open" : ""}`}
+        class=${`step ${open ? "open" : ""} ${fresh ? "arriving" : ""}`}
         data-part="thinking"
         data-status=${streaming ? "running" : "done"}
     >
@@ -405,6 +567,8 @@ function ThoughtStep({ block, streaming, reading }) {
 
 /** One tool call on the timeline: what it did and how it went, and tapped, its input and output. */
 function ToolStep({
+    compact,
+    arriving,
     call,
     result,
     slot,
@@ -415,7 +579,16 @@ function ToolStep({
     busy,
     conversationId,
 }) {
-    const [open, setOpen] = useState(false);
+    const [expanded, setOpen] = useState(
+        () =>
+            compact ||
+            (revealingCall.callId === call.id &&
+                Date.now() - revealingCall.at < 2000 &&
+                (revealingCall.entryId === null ||
+                    entryId === undefined ||
+                    revealingCall.entryId === entryId)),
+    );
+    const open = compact || expanded;
     const unrolled = useRef(-Infinity);
     const [full, setFull] = useState(null);
     const outputRef = useRef(null);
@@ -423,24 +596,39 @@ function ToolStep({
     const view = store.state.view;
     const decision = decisionOf(view.decisions, call, result);
     const status = callStatus({ result, slot, approval, decision, streaming, canRun, busy });
-    // A call that finishes while on screen flashes once.
-    const [settled, setSettled] = useState(false);
+    // Hold the cue through output updates. A result changes only the mark and outcome, never the whole row.
+    const motion = useRef(arriving ? "arriving" : "");
     const was = useRef(status);
 
-    useEffect(() => {
-        const before = was.current;
+    if (was.current !== status) {
+        const active = was.current === "running" || was.current === "approval";
+        const confirmed = status !== "done" || result !== undefined;
 
+        motion.current = active && confirmed && settledFor === conversationId ? "changed" : "";
         was.current = status;
+    }
 
-        if (status !== "done" || before !== "running") {
-            return;
-        }
+    useEffect(() => {
+        const revealCall = (event) => {
+            const detail = event.detail;
 
-        setSettled(true);
-        const timer = setTimeout(() => setSettled(false), 900);
+            if (
+                detail?.callId === call.id &&
+                (detail.entryId === undefined ||
+                    detail.entryId === null ||
+                    entryId === undefined ||
+                    detail.entryId === entryId)
+            ) {
+                unrolled.current = performance.now();
+                setOpen(true);
+            }
+        };
 
-        return () => clearTimeout(timer);
-    }, [status]);
+        document.addEventListener("pocket:reveal-call", revealCall);
+
+        return () => document.removeEventListener("pocket:reveal-call", revealCall);
+    }, [call.id, entryId]);
+
     const details = full?.result?.details ?? result?.details ?? slot?.details;
     const args = (full?.call ?? call).args ?? {};
     const resultText = full?.result?.text ?? result?.text;
@@ -451,7 +639,11 @@ function ToolStep({
             /(^|\n)<harness>([\s\S]*?)<\/harness>\s*$/,
             (_, before, note) => before + note.trim(),
         )
-        .replace(/^<harness>\s*/, "");
+        .replace(/^<harness>\s*/, "")
+        .replace(
+            /^<historical-transcript-evidence\b[^>]*>\n?|\n?<\/historical-transcript-evidence>\s*$/g,
+            "",
+        );
 
     // Live output follows its bottom while the tool runs, unless the reader scrolled up inside it.
     useLayoutEffect(() => {
@@ -503,6 +695,7 @@ function ToolStep({
 
         if (
             (call.name === "read" || call.name === "write" || call.name === "edit") &&
+            !(call.name === "read" && result?.isError) &&
             typeof args.path === "string" &&
             args.path !== ""
         ) {
@@ -511,9 +704,11 @@ function ToolStep({
             toolbar.push(
                 html`<button
                     class="link small tool-open"
+                    aria-label=${compact ? `Open file ${args.path}` : undefined}
+                    title=${args.path}
                     onClick=${() => openFile(`${args.path}${at}`)}
                 >
-                    Open ${args.path.split("/").pop()} →
+                    Open ${compact ? "file" : args.path.split("/").pop()} →
                 </button>`,
             );
         }
@@ -526,16 +721,22 @@ function ToolStep({
                   : call.name === "browser" && typeof args.script === "string" && args.script !== ""
                     ? { text: args.script, label: "script" }
                     : null;
+        const recallListed =
+            call.name === "transcript_search" &&
+            !result?.isError &&
+            Array.isArray(details?.hits) &&
+            details.hits.length > 0;
         const showOutput = Boolean(
-            output && !(call.name === "edit" && details?.diff && !result?.isError),
+            output && !recallListed && !(call.name === "edit" && details?.diff && !result?.isError),
         );
-        const outputCopy = showOutput
-            ? { text: output, label: "output" }
-            : call.name === "edit" && typeof details?.diff === "string" && details.diff !== ""
-              ? { text: details.diff, label: "diff" }
-              : call.name === "write" && typeof args.content === "string" && args.content !== ""
-                ? { text: args.content, label: "content" }
-                : null;
+        const outputCopy =
+            showOutput || recallListed
+                ? { text: output, label: "output" }
+                : call.name === "edit" && typeof details?.diff === "string" && details.diff !== ""
+                  ? { text: details.diff, label: "diff" }
+                  : call.name === "write" && typeof args.content === "string" && args.content !== ""
+                    ? { text: args.content, label: "content" }
+                    : null;
 
         if (commandCopy) {
             toolbar.push(
@@ -556,7 +757,7 @@ function ToolStep({
                     class="link small step-copy"
                     onClick=${() => void copyBlock(outputCopy.text, outputCopy.label)}
                 >
-                    Copy ${outputCopy.label}
+                    ${compact && html`<${Icon} name="copy" size=${14} />`} Copy ${outputCopy.label}
                 </button>`,
             );
         }
@@ -647,7 +848,70 @@ function ToolStep({
             parts.push(
                 args.script
                     ? html`<pre class="cmd">${args.script}</pre>`
-                    : html`<pre class="output">${JSON.stringify(args, null, 2)}</pre>`,
+                    : html`<pre class="output">${argsText(args)}</pre>`,
+            );
+        }
+
+        const recallHits =
+            call.name === "transcript_search" &&
+            Array.isArray(details?.hits) &&
+            details.hits.length > 0
+                ? details.hits
+                : null;
+        const recallEntries =
+            call.name === "transcript_read" &&
+            Array.isArray(details?.entries) &&
+            details.entries.length > 0
+                ? details.entries
+                : null;
+
+        if (recallHits) {
+            parts.push(
+                html`<div class="recall-sources recall-hits" data-part="recall-sources">
+                    ${recallHits.map((hit) => {
+                        const roleLabel = hit.roleLabel ?? hit.role ?? "";
+                        const preview =
+                            typeof hit.snippet === "string" && hit.snippet.trim() !== ""
+                                ? short(hit.snippet, 240)
+                                : "";
+
+                        return html`<div class="recall-hit">
+                            <button
+                                type="button"
+                                class="evidence-chip"
+                                onClick=${() => void jumpToHistoricalEntry(hit.entryId)}
+                            >
+                                <span class="mono">e#${hit.entryId}</span>
+                                ${roleLabel && html`<span>· ${roleLabel}</span>`}
+                                ${hit.clipped && html`<span class="evidence-badge">clipped</span>`}
+                            </button>
+                            ${
+                                preview &&
+                                html`<span class="recall-snippet" title=${hit.snippet}>${preview}</span>`
+                            }
+                        </div>`;
+                    })}
+                </div>`,
+            );
+        }
+
+        if (recallEntries) {
+            parts.push(
+                html`<div class="recall-sources" data-part="recall-sources">
+                    ${recallEntries.map((item) => {
+                        const roleLabel = item.roleLabel ?? item.role ?? "";
+
+                        return html`<button
+                            type="button"
+                            class=${`evidence-chip ${item.isTarget ? "target" : ""}`}
+                            onClick=${() => void jumpToHistoricalEntry(item.entryId)}
+                        >
+                            <span class="mono">e#${item.entryId}</span>
+                            ${roleLabel && html`<span>· ${roleLabel}</span>`}
+                            ${item.clipped && html`<span class="evidence-badge">clipped</span>`}
+                        </button>`;
+                    })}
+                </div>`,
             );
         }
 
@@ -662,9 +926,15 @@ function ToolStep({
                 "artifact_inline",
                 "codemode",
                 "browser",
+                "transcript_search",
+                "transcript_read",
             ].includes(call.name)
         ) {
-            parts.push(html`<pre class="output">${JSON.stringify(args, null, 2)}</pre>`);
+            const text = argsText(args);
+
+            if (text !== "") {
+                parts.push(html`<pre class="output">${text}</pre>`);
+            }
         }
 
         if (showOutput) {
@@ -705,12 +975,15 @@ function ToolStep({
     const target = call.name === "team" ? teamTarget(args, details) : undefined;
     const subject = target ? [target, words.subject].filter(Boolean).join(" · ") : words.subject;
     // Counted from everything once it is loaded: a long write's lines, a long edit's whole diff.
-    const said = outcome({
-        call: full?.call ?? call,
-        result: full?.result ?? result,
-        details,
-        status,
-    });
+    const said =
+        !compact &&
+        outcome({
+            call: full?.call ?? call,
+            result: full?.result ?? result,
+            details,
+            status,
+            approval,
+        });
     const watch = call.name === "browser" && browserAvailable() && !store.state.browserOpen;
     // What a call made shows under its line, as on today's cards: what it returned as images, an artifact, the browser.
     // A lesson Pi saved, changed, or forgot: its state, and approving it where it happened.
@@ -733,13 +1006,9 @@ function ToolStep({
             : undefined;
     const extras = imagesUnder || artifact || watch || lesson || answers || agyRun;
 
-    return html`<div
-        class=${`step ${open ? "open" : ""} ${settled ? "settled" : ""}`}
-        data-part="tool-call"
-        data-state=${CALL_STATES[status]}
-        data-status=${status}
-    >
-        <div class="step-line">
+    const line =
+        !compact &&
+        html`<div class="step-line">
             <button
                 class="step-head"
                 data-part="step-head"
@@ -758,12 +1027,8 @@ function ToolStep({
                 <span class="step-subject">${subject}</span>
                 ${
                     said &&
-                    html`<span class=${`step-meta ${said.tone}`}>
-                        ${
-                            said.counts
-                                ? html`<span class="ok">+${said.counts.added}</span>${" "}<span class="err">−${said.counts.removed}</span>`
-                                : said.text
-                        }
+                    html`<span key=${status} class=${`step-meta ${said.tone}`}>
+                        ${said.counts ? html`<${ChangeCounts} counts=${said.counts} />` : said.text}
                     </span>`
                 }
             </button>
@@ -777,7 +1042,16 @@ function ToolStep({
                     Open →
                 </button>`
             }
-        </div>
+        </div>`;
+
+    return html`<div
+        class=${`step ${open ? "open" : ""} ${motion.current}`}
+        data-part="tool-call"
+        data-state=${CALL_STATES[status]}
+        data-status=${status}
+        data-call-id=${call.id}
+    >
+        ${line}
         ${
             decision &&
             html`<div
@@ -880,11 +1154,39 @@ const wholeGroups = new Map();
  * that shows only after the jump moved the rows shown opens when it first draws. Groups already shown hear the event.
  */
 let revealing = { entryId: null, at: 0 };
+/** The specific tool call a historical jump asked to open (`pocket:reveal-call`), and when. */
+let revealingCall = { entryId: null, callId: null, at: 0 };
 
 document.addEventListener("pocket:reveal", (event) => {
     revealing = { entryId: event.detail, at: Date.now() };
     noteRevealed(event.detail);
 });
+document.addEventListener("pocket:reveal-call", (event) => {
+    const detail = event.detail ?? {};
+
+    revealingCall = {
+        entryId: detail.entryId ?? null,
+        callId: detail.callId ?? null,
+        at: Date.now(),
+    };
+
+    if (detail.entryId !== undefined && detail.entryId !== null) {
+        noteRevealed(detail.entryId);
+    }
+});
+
+/** Whether an activity group owns the answer or tool call named by a `pocket:reveal-call` event. */
+const matchesRevealCall = (item, detail) =>
+    Boolean(
+        detail &&
+        ((detail.entryId !== undefined &&
+            detail.entryId !== null &&
+            item.anchors.includes(detail.entryId)) ||
+            (detail.callId &&
+                item.steps.some(
+                    (step) => step.block.type === "toolCall" && step.block.id === detail.callId,
+                ))),
+    );
 /** When this page first saw a group that began before any of its entries was stored: the start of its clock. */
 const groupSeen = new Map();
 /** Where a group's clock stood when it last ticked: the end of a group whose stored times do not say. */
@@ -928,11 +1230,37 @@ function GroupTime({ id, start, end, live }) {
     return html`<span class=${`activity-time ${live ? "live" : ""}`}>${formatDuration(until - start)}</span>`;
 }
 
+function ChangeCounts({ counts }) {
+    return html`<span class="ok">+${counts.added}</span>${" "}<span class="err">−${counts.removed}</span>`;
+}
+
+function singleEdit(call, result, decisions) {
+    if (
+        call?.name !== "edit" ||
+        typeof call.args?.path !== "string" ||
+        !call.args.path ||
+        call.partial ||
+        call.clipped ||
+        !result ||
+        result.partial ||
+        result.clipped ||
+        result.isError ||
+        result.images ||
+        decisionOf(decisions, call, result)
+    ) {
+        return null;
+    }
+
+    const diff = result.details?.diff;
+
+    return typeof diff === "string" && diff && !DIFF_CLIPPED.test(diff) ? diffCounts(diff) : null;
+}
+
 /**
  * Pi's thinking and tool calls between two of its words, as one line: what they did, and how long they took. It opens
  * into a timeline, a line per call, each drawn again only when what it shows changes. Open while it is live or in the
- * newest turn, closed before, unless opened or closed by hand; Appearance's Keep activity folded starts every group
- * closed.
+ * newest turn, closed before, unless opened or closed by hand. A single finished edit and a command repeated on its
+ * approval card start folded, as does every group with Appearance's Keep activity folded.
  */
 export function ActivityGroup({
     item,
@@ -948,24 +1276,62 @@ export function ActivityGroup({
     const id = `${conversationId}:${item.key}`;
     const [, redraw] = useState(0);
     const [fresh] = useState(() => settledFor !== null && settledFor === conversationId);
-    // When a click opened it: it unrolls, and with Fluid motion its first steps drop in one after another (style.css).
+    // Only a group opened by hand gets the disclosure transition.
     const unrolled = useRef(-Infinity);
 
     if (
-        revealing.entryId !== null &&
-        Date.now() - revealing.at < 2000 &&
-        item.anchors.includes(revealing.entryId)
+        (revealing.entryId !== null &&
+            Date.now() - revealing.at < 2000 &&
+            item.anchors.includes(revealing.entryId)) ||
+        (revealingCall.callId !== null &&
+            Date.now() - revealingCall.at < 2000 &&
+            matchesRevealCall(item, revealingCall))
     ) {
         keep(openedGroups, id, true);
         keep(wholeGroups, id, true);
     }
 
     const all = item.before.length === 0 ? item.steps : [...item.before, ...item.steps];
+    const call = all.length === 1 && all[0].block.type === "toolCall" ? all[0].block : null;
+    const result = call && results.get(call.id);
+    const decisions = store.state.view.decisions;
+    const counts = useMemo(() => singleEdit(call, result, decisions), [call, result, decisions]);
+    // A result must not replace a live step while someone is using it.
+    const usingTimeline = useRef(false);
+    const compact = Boolean(counts && !usingTimeline.current && !live);
+    const keepTimeline =
+        call?.name === "edit" && !compact
+            ? () => {
+                  usingTimeline.current = true;
+              }
+            : undefined;
+    const duplicate =
+        all.length === 1 &&
+        all[0].canRun &&
+        repeatsCommand(all[0].block, results, slots, approvals);
+    // Fold only on arrival. A later change must not close a step someone is reading.
+    const initialWait = useRef(duplicate ? approvals[0].id : null);
+
+    const released =
+        initialWait.current !== null && (!duplicate || approvals[0].id !== initialWait.current);
+
+    if (released) {
+        initialWait.current = null;
+    }
+
+    // Count even the steps before the window: showing older ones never looks like new work.
+    // The group has its own entrance. Only later steps and a command just uncovered by a decision arrive here.
+    const previous = useRef(all.length);
+    const added = released ? 1 : all.length - previous.current;
+
+    previous.current = all.length;
+
     // A thought alone is the group's own line, not a step under a line that says the same: it opens to its words,
     // which stay folded until asked for, as a thought on the timeline does.
     const lone = all.length === 1 && all[0].block.type === "thinking" ? all[0] : null;
-    // Show thinking on: thoughts show their words once written.
-    const reading = prefs().showThinking === true;
+    // Show thinking on Open: thoughts show their words once written, unless Keep activity folded holds them shut.
+    // Folded, an opened one does.
+    const words = prefs().showThinking === "open";
     const open = activityOpen({
         chosen: openedGroups.get(id),
         lone: lone && {
@@ -975,9 +1341,8 @@ export function ActivityGroup({
         },
         live,
         newest,
-        reading,
-        // Appearance's Keep activity folded.
-        fold: prefs().foldActivity === true,
+        words,
+        fold: compact || prefs().foldActivity === true || initialWait.current !== null,
     });
 
     // Calls that failed, said on the line too: folded, "edited 1" alone would read as done. A call someone denied did
@@ -993,6 +1358,7 @@ export function ActivityGroup({
     };
 
     const failed = all.filter(isFailedStep).length;
+    const failedEdit = failed > 0 && call?.name === "edit" && typeof call.args?.path === "string";
     // The lessons Pi saved, changed, or forgot in the steps it draws, by step: folded, those that still wait show on or
     // under its line, as opened they show at their steps. `item.before`'s are in rows not shown, as opened.
     const lessonAt =
@@ -1042,13 +1408,17 @@ export function ActivityGroup({
     const earlier = item.before.findLast((step) => step.block.type === "toolCall");
     let lastCall = earlier ? `c:${earlier.block.id || "#"}` : "start";
     let thoughts = 0;
-    // A jump to one of its answers (Find, a pin, Changes) opens it: `jumpToEntry` says which.
+    // A jump to one of its answers (Find, a pin, Changes, citation) opens it: `jumpToEntry` says which.
     const anchors = item.anchors.join();
+    const callIds = item.steps
+        .filter((step) => step.block.type === "toolCall")
+        .map((step) => step.block.id)
+        .join();
     // The steps not drawn yet, the oldest: each still names the steps after it (below), so keys stay as they were.
     const hidden = wholeGroups.get(id) ? 0 : Math.max(0, item.steps.length - GROUP_STEPS);
 
     useEffect(() => {
-        if (anchors === "") {
+        if (anchors === "" && callIds === "") {
             return;
         }
 
@@ -1060,13 +1430,25 @@ export function ActivityGroup({
             }
         };
 
-        document.addEventListener("pocket:reveal", reveal);
+        const revealCall = (event) => {
+            if (matchesRevealCall(item, event.detail)) {
+                keep(openedGroups, id, true);
+                keep(wholeGroups, id, true);
+                redraw((n) => n + 1);
+            }
+        };
 
-        return () => document.removeEventListener("pocket:reveal", reveal);
-    }, [anchors, id]);
+        document.addEventListener("pocket:reveal", reveal);
+        document.addEventListener("pocket:reveal-call", revealCall);
+
+        return () => {
+            document.removeEventListener("pocket:reveal", reveal);
+            document.removeEventListener("pocket:reveal-call", revealCall);
+        };
+    }, [anchors, callIds, id]);
 
     return html`<div
-        class=${`activity ${open ? "open" : ""} ${fresh ? "enter" : ""}`}
+        class=${`activity ${compact ? "single-edit" : ""} ${open ? "open" : ""} ${fresh ? "enter" : ""}`}
         data-part="activity"
         data-state=${open ? "open" : undefined}
     >
@@ -1094,7 +1476,27 @@ export function ActivityGroup({
             }}
         >
             <${Icon} name="chevron" size=${14} class="chev" part="activity-chevron" />
-            <span class="activity-summary">${summarize(all, thinking)}</span>
+            ${
+                compact || failedEdit
+                    ? html`<${Icon} name="diff" size=${19} class="activity-symbol edit-icon" />`
+                    : item.steps.length > 1 &&
+                      html`<${Icon}
+                          path="m3 7 9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4"
+                          size=${19}
+                          class="activity-symbol"
+                      />`
+            }
+            ${
+                compact || failedEdit
+                    ? html`<span class="activity-summary edit-summary" title=${call.args.path}>
+                          ${failedEdit ? "Edit" : "Edited"}
+                          <span class="edit-path" dir="rtl"><bdi dir="ltr">${call.args.path}</bdi></span>
+                      </span>`
+                    : html`<span class="activity-summary">
+                          ${duplicate ? "Pending command" : activitySummary(all, thinking, slots, approvals)}
+                      </span>`
+            }
+            ${compact && html`<span class="step-meta"><${ChangeCounts} counts=${counts} /></span>`}
             ${failed > 0 && html`<span class="activity-failed">${failed} failed</span>`}
             ${
                 lessons.length > 0 &&
@@ -1125,6 +1527,8 @@ export function ActivityGroup({
             html`<div
                 class=${`timeline ${unrolling(unrolled)}`}
                 data-part="timeline"
+                onFocusIn=${keepTimeline}
+                onClick=${keepTimeline}
             >
                 ${
                     hidden > 0 &&
@@ -1140,6 +1544,9 @@ export function ActivityGroup({
                     </button>`
                 }
                 ${item.steps.map(({ block, entry, streaming, canRun }, index) => {
+                    const arriving =
+                        settledFor === conversationId && index >= item.steps.length - added;
+
                     // A call is named by its id, the same streamed and stored; a thought by the call before it. Not by
                     // place: earlier steps join the front when earlier messages show.
                     if (block.type === "thinking") {
@@ -1147,17 +1554,19 @@ export function ActivityGroup({
 
                         return (
                             index >= hidden &&
-                            html`<${Memo} key=${key} deps=${[block, streaming, reading]}>
-                                <${ThoughtStep} block=${block} streaming=${streaming} reading=${reading} />
+                            html`<${Memo} key=${key} deps=${[block, streaming, words]}>
+                                <${ThoughtStep}
+                                    block=${block}
+                                    streaming=${streaming}
+                                    words=${words}
+                                    arriving=${arriving}
+                                />
                             <//>`
                         );
                     }
 
                     const slot = slots.get(block.id);
-                    const approval =
-                        slot?.taskId === undefined
-                            ? undefined
-                            : approvals.find((each) => each.taskId === slot.taskId);
+                    const approval = waitingCall(slot, approvals);
                     let key = `c:${block.id || `#${index}`}`;
 
                     // A provider can use an id twice, or none.
@@ -1178,6 +1587,7 @@ export function ActivityGroup({
                         deps=${[
                             block,
                             entry,
+                            compact,
                             canRun,
                             busy,
                             conversationId,
@@ -1185,6 +1595,8 @@ export function ActivityGroup({
                         ]}
                     >
                         <${ToolStep}
+                            compact=${compact}
+                            arriving=${arriving}
                             call=${block}
                             result=${results.get(block.id)}
                             slot=${slot}
@@ -1212,10 +1624,7 @@ export function InlineRow({ item, results, slots, approvals, busy, conversationI
     const result = results.get(block.id);
     const details = result?.details;
     const slot = slots.get(block.id);
-    const approval =
-        slot?.taskId === undefined
-            ? undefined
-            : approvals.find((each) => each.taskId === slot.taskId);
+    const approval = waitingCall(slot, approvals);
     const published =
         result !== undefined &&
         !result.isError &&
@@ -1226,6 +1635,7 @@ export function InlineRow({ item, results, slots, approvals, busy, conversationI
     const step = html`<div class="activity open">
         <div class="timeline">
             <${ToolStep}
+                arriving=${settledFor === conversationId}
                 call=${block}
                 result=${result}
                 slot=${slot}
@@ -1270,10 +1680,7 @@ export function stepLive(step, results, slots, approvals, busy) {
     }
 
     const slot = slots.get(step.block.id);
-    const approval =
-        slot?.taskId === undefined
-            ? undefined
-            : approvals.find((each) => each.taskId === slot.taskId);
+    const approval = waitingCall(slot, approvals);
     const status = callStatus({
         result: results.get(step.block.id),
         slot,
@@ -1285,6 +1692,60 @@ export function stepLive(step, results, slots, approvals, busy) {
     });
 
     return status === "running" || status === "approval";
+}
+
+function waitingCall(slot, approvals) {
+    return slot?.taskId === undefined
+        ? undefined
+        : approvals.find((each) => each.taskId === slot.taskId);
+}
+
+/** Only the exact command on a single approval card, with no other arguments or evidence. */
+function repeatsCommand(block, results, slots, approvals) {
+    if (approvals.length !== 1 || block.name !== "bash" || !block.id) {
+        return false;
+    }
+
+    const slot = slots.get(block.id);
+    const [ask] = approvals;
+
+    return (
+        slot?.status === "pending" &&
+        !slot.output &&
+        !slot.details &&
+        !results.has(block.id) &&
+        !store.state.view.decisions?.[block.id] &&
+        waitingCall(slot, approvals) === ask &&
+        ask.callId === block.id &&
+        ask.tool === "bash" &&
+        !ask.form &&
+        Boolean(ask.reason && ask.subject) &&
+        !block.clipped &&
+        block.args?.command === ask.subject &&
+        Object.keys(block.args).length === 1 &&
+        describeCall(block).subject === ask.subject
+    );
+}
+
+/** A call still waiting for approval must not count as work done, even when the group is folded. */
+function activitySummary(steps, thinking, slots, approvals) {
+    if (!approvals.length) {
+        return summarize(steps, thinking);
+    }
+
+    const pending = [];
+    const rest = steps.filter(({ block }) => {
+        const ask = block.type === "toolCall" && waitingCall(slots.get(block.id), approvals);
+
+        if (ask) {
+            pending.push(ask);
+        }
+
+        return !ask;
+    });
+    const summary = summarize(rest, thinking);
+
+    return pending.length ? [pendingLabel(pending), summary].filter(Boolean).join(" · ") : summary;
 }
 
 /** What a tool call's line shows besides the call: its result, its live slot, who decided on it, what it made. */
@@ -1301,7 +1762,11 @@ export function callDeps(block, results, slots, approvals) {
     ];
 
     if (slot?.taskId !== undefined) {
-        deps.push(approvals.find((each) => each.taskId === slot.taskId)?.id);
+        deps.push(waitingCall(slot, approvals)?.id);
+
+        if (block.name === "bash") {
+            deps.push(repeatsCommand(block, results, slots, approvals));
+        }
     }
 
     if (isArtifactCall(block.name)) {

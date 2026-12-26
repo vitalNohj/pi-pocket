@@ -5,9 +5,11 @@
  * send. The agent's side (tools, prompt guide, export) is in `../design/`; this module is the workspace.
  */
 import { randomUUID } from "node:crypto";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import { defineExtension } from "@earendil-works/pi-durable";
+import { renderDesignGuide } from "../design/guide.ts";
 import { designGuide, designRoutes, designTools } from "../design/index.ts";
-import { remoteDesignWeb } from "../design/mirror.ts";
+import { remoteDesignWeb, withDesignMirror } from "../design/mirror.ts";
 import {
     type ArtifactMeta,
     ArtifactBodyDoc,
@@ -253,7 +255,7 @@ export default async function createDesign(host: PocketHost, web?: ExtensionWeb)
     });
 
     const changed = (conversation: number, artifact: string) =>
-        web.send("comments", { conversation, artifact });
+        web.send("comments", { conversation, artifact }, { session: conversation });
 
     const options = { conversation: "conversation", access: "view" } as const;
     const steer = { conversation: "conversation", access: "steer" } as const;
@@ -686,10 +688,28 @@ export default async function createDesign(host: PocketHost, web?: ExtensionWeb)
             web.send(
                 "open",
                 { conversation: context.conversationId, artifact: args.trim().slice(0, 100) },
-                { to: context.user.id },
+                { to: context.user.id, session: context.conversationId },
             );
 
             return { type: "toast", level: "info", message: "Opening Design" };
+        },
+    });
+
+    // Expose the live design guide (including `.pi/design/` summary) for `tool-search.ts` codemode fallback.
+    web.provide({
+        guide: async (
+            _model: unknown,
+            cwd?: string,
+            conversationId?: Parameters<PocketHost["notice"]>[2],
+            context: Context = BACKGROUND_CONTEXT,
+        ) => {
+            if (conversationId !== undefined && host.runnerOf?.(conversationId) !== undefined) {
+                return withDesignMirror(host, conversationId, cwd, context, async (folder) =>
+                    renderDesignGuide(host, folder, cwd, conversationId, true),
+                );
+            }
+
+            return renderDesignGuide(host, cwd, cwd, conversationId);
         },
     });
 

@@ -36,9 +36,12 @@ import {
 } from "../src/server/background.ts";
 import { BackgroundDoc, SubagentsDoc } from "../src/server/docs.ts";
 import { blockedInPlanMode } from "../src/server/extensions/plan.ts";
+import { taskProcesses, type TaskProcesses } from "../src/server/processes.ts";
 import { runningNow } from "../src/server/running.ts";
 
 const skip = existsSync("/proc/self/stat") ? false : "no /proc on this machine";
+const heldAnswer = Promise.withResolvers<void>();
+let holdingAnswer = false;
 /** Heavy tasks take turns with util-linux's flock only (`takesTurns`). */
 const turns =
     skip ||
@@ -46,13 +49,28 @@ const turns =
         ? false
         : "no util-linux flock on this machine");
 
-/** Pi runs the background tool as the last message asks: `bg <json args>`. A message starting "hold" keeps the run
- * open for a moment, so a task can end while Pi works. */
+/** Pi runs the background tool as the last message asks: `bg <json args>`. The "hold" reply stays open until released. */
 const route: FauxResponseStep = async (request) => {
     const { role, text } = lastText(request as never);
 
     if (role === "toolResult") {
         return fauxAssistantMessage([fauxText(`tool said: ${text}`)]);
+    }
+
+    // "pause" holds the run as "hold" does, also when the message starts with whom it is from.
+    const pause = /^(?:\[from: [^\]]+\] )?pause (\d+)$/.exec(text)?.[1];
+
+    if (pause !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, Number(pause) * 1000));
+
+        return fauxAssistantMessage([fauxText("paused")]);
+    }
+
+    if (text === "hold") {
+        holdingAnswer = true;
+        await heldAnswer.promise;
+
+        return fauxAssistantMessage([fauxText(`held: ${text}`)]);
     }
 
     if (text.startsWith("hold ")) {
@@ -202,15 +220,16 @@ test(
     async () => {
         const id = await session();
 
-        await say(
-            id,
-            `bg ${JSON.stringify({ action: "start", command: "echo one; sleep 0.4; echo two; exit 3" })}`,
-        );
+        const command =
+            "echo one; while [ ! -f go-first-job ]; do sleep 0.05; done; echo two; exit 3";
+
+        await say(id, `bg ${JSON.stringify({ action: "start", command })}`);
         const item = await one(id);
 
         assert.equal(item.status, "running");
         assert.equal(item.requestedBy, owner(app).id, "Pi works for whom asked");
 
+        writeFileSync(join(item.cwd, "go-first-job"), "");
         await until(async () => (await one(id)).status !== "running", "the command to end");
         const ended = await one(id);
 
@@ -386,32 +405,40 @@ test(
     async () => {
         const id = await session();
 
-        // A run that holds on for a second, so the task ends while it works.
-        await app.commands.submit(id, owner(app), {
-            text: "hold 1",
-            requestId: crypto.randomUUID(),
-        });
-        await until(() => app.isBusy(id), "the run to start");
-        const item = await app.background.start(id, {
-            requestedBy: owner(app).id,
-            command: "echo done; exit 0",
-        });
+        try {
+            await app.commands.submit(id, owner(app), {
+                text: "hold",
+                requestId: crypto.randomUUID(),
+            });
+            await until(() => holdingAnswer && app.isBusy(id), "the model to hold the reply");
+            const item = await app.background.start(id, {
+                requestedBy: owner(app).id,
+                command: "echo done; exit 0",
+            });
 
-        await until(
-            async () =>
-                ((await app.harness.snapshot(InboxDoc, id, context))?.items ?? []).length > 0,
-            "the notice to wait for the run's pause",
-        );
-        const queued = (await app.harness.snapshot(InboxDoc, id, context))!.items;
+            await until(
+                async () =>
+                    ((await app.harness.snapshot(InboxDoc, id, context))?.items ?? []).length > 0,
+                "the notice to wait for the run's pause",
+            );
+            const queued = (await app.harness.snapshot(InboxDoc, id, context))!.items;
 
-        assert.equal(queued.length, 1, "one message");
-        assert.equal(queued[0]!.mode, "steer", "it joins the run rather than waits for another");
+            assert.equal(queued.length, 1, "one message");
+            assert.equal(
+                queued[0]!.mode,
+                "steer",
+                "it joins the run rather than waits for another",
+            );
 
-        await until(
-            async () => (await userTexts(id)).some((text) => text.includes(item.id)),
-            "Pi's message about it",
-        );
-        await until(() => !app.isBusy(id), "Pi to answer the message");
+            heldAnswer.resolve();
+            await until(
+                async () => (await userTexts(id)).some((text) => text.includes(item.id)),
+                "Pi's message about it",
+            );
+            await until(() => !app.isBusy(id), "Pi to answer the message");
+        } finally {
+            heldAnswer.resolve();
+        }
     },
 );
 
@@ -678,11 +705,24 @@ test("a stop ends the whole group, a child that ignores SIGTERM too", { skip }, 
 
     assert.equal(stopped?.status, "stopped");
     await until(() => !running(child), "the stubborn child to be killed");
-    await wait(200);
-    assert.ok(
-        !(await userTexts(id)).some((text) => text.includes("[background]")),
-        "no message for a task that was stopped",
+
+    // A later completion travels through the same notice delivery for this session.
+    const allowed = await app.background.start(id, {
+        requestedBy: owner(app).id,
+        command: "echo allowed",
+    });
+    const marker = `[background] Task ${allowed.id} `;
+
+    await until(
+        async () => (await userTexts(id)).some((text) => text.includes(marker)),
+        "the allowed task's notice to arrive",
     );
+    const notices = (await userTexts(id)).filter((text) => text.includes("[background]"));
+
+    assert.equal(notices.length, 1);
+    assert.ok(notices[0]!.includes(marker));
+    assert.equal(notices[0]!.match(/\[background\]/g)?.length, 1, "no notice for the stopped task");
+    await until(() => !app.isBusy(id), "Pi to answer the allowed notice");
 });
 
 test("a task runs while a child it left runs, and a stop ends that child", { skip }, async () => {
@@ -1195,7 +1235,21 @@ test("a stop while the environment is made keeps the command from starting", { s
         assert.equal((await app.background.stop(id, reserved.id))?.status, "stopped");
         release();
         await assert.rejects(start, /stopped before it started/);
-        await wait(200);
+
+        // Let a later start go through the same environment and spawn path.
+        const allowed = await app.background.start(id, {
+            requestedBy: owner(app).id,
+            command: "true",
+            notify: false,
+        });
+
+        await until(
+            async () =>
+                (await items(id)).some(
+                    (item) => item.id === allowed.id && item.status === "exited",
+                ),
+            "the allowed command to run and exit",
+        );
         assert.deepEqual(markedProcesses(id, reserved.id), [], "nothing ran");
     } finally {
         remove();
@@ -1304,7 +1358,15 @@ test("a value split by a color code stays hidden across reads", { skip }, async 
 
             return hasLog(id, item.id);
         }, "a first read");
-        await wait(200);
+        const folder = join(dataDir, "background", String(id));
+
+        await until(
+            () =>
+                segments(id, item.id).some((name) =>
+                    readFileSync(join(folder, name), "utf8").includes("AB\x1b[0m"),
+                ),
+            "the first bytes and color reset to reach the log",
+        );
         seen += (await app.background.read(id, item.id))?.text ?? "";
         writeFileSync(join(item.cwd, "go-color"), "");
         await until(async () => (await one(id)).status !== "running", "the end");
@@ -1359,10 +1421,13 @@ test("a start cancelled while its environment is made runs nothing", { skip }, a
 
     let release = () => {};
 
+    let preparing = false;
+
     const held = new Promise<void>((resolve) => {
         release = resolve;
     });
     const remove = app.commandEnvs.add(async () => {
+        preparing = true;
         await held;
 
         return {};
@@ -1375,13 +1440,14 @@ test("a start cancelled while its environment is made runs nothing", { skip }, a
             controller.signal,
         );
 
-        await wait(50);
+        await until(() => preparing, "the command environment to be held");
         controller.abort();
         release();
         await assert.rejects(start);
         assert.deepEqual(await items(id), [], "nothing left of it");
     } finally {
         remove();
+        release();
     }
 });
 
@@ -2043,6 +2109,260 @@ test(
 
         assert.equal(told.length, 1);
         assert.match(told[0]!, new RegExp(`Task ${theirs.id} stopped by a person`));
+    },
+);
+
+test("a person's stop that a restart cuts off still tells Pi once", { skip }, async (t) => {
+    const id = await session();
+    const procs = Object.getPrototypeOf(taskProcesses()) as TaskProcesses;
+    const signal = procs.signal;
+    let closing: Promise<void> | undefined;
+    const theirs = await app.background.start(id, {
+        requestedBy: owner(app).id,
+        command: "exec tail -f /dev/null",
+    });
+
+    await until(async () => (await one(id)).status === "running", "the task to run");
+    // The server goes down as the stop signals the processes: before the stop could say who stopped it.
+    t.mock.method(
+        procs,
+        "signal",
+        async function (this: TaskProcesses, ...args: Parameters<TaskProcesses["signal"]>) {
+            await signal.apply(this, args);
+            closing ??= app.harness.close(context);
+        },
+    );
+    await app.background.stop(id, theirs.id, "person").catch(() => undefined);
+    await until(() => closing !== undefined, "the cut");
+    await closing;
+    t.mock.restoreAll();
+    await app.close();
+    app = await openApp(model, dataDir);
+    quick();
+
+    await until(
+        async () => (await userTexts(id)).some((text) => text.includes("stopped by a person")),
+        "Pi's message about the person's stop",
+    );
+    await until(() => !app.isBusy(id), "Pi to answer");
+    const told = (await userTexts(id)).filter((text) => text.includes(`Task ${theirs.id} `));
+
+    assert.equal(told.length, 1);
+    assert.equal((await one(id)).by, "person");
+});
+
+test(
+    "a person's stop cut off before it began does not make a later stop by Pi look like a person's",
+    { skip },
+    async (t) => {
+        const id = await session();
+        const theirs = await app.background.start(id, {
+            requestedBy: owner(app).id,
+            command: "exec tail -f /dev/null",
+        });
+        let closing: Promise<void> | undefined;
+
+        await until(async () => (await one(id)).status === "running", "the task to run");
+        // The server goes down after the person's stop saved its intent, before the stop itself began.
+        t.mock.method(app.harness, "abortTask", async () => {
+            closing ??= app.harness.close(context);
+
+            throw new Error("Harness is closed");
+        });
+        await app.background.stop(id, theirs.id, "person").catch(() => undefined);
+        await closing;
+        t.mock.restoreAll();
+        await app.close();
+        app = await openApp(model, dataDir);
+        quick();
+        assert.equal((await one(id)).status, "running", "the stop never happened");
+
+        await app.background.stop(id, theirs.id);
+        await until(async () => (await one(id)).status === "stopped", "Pi's stop");
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        await until(() => !app.isBusy(id), "nothing to tell");
+        assert.deepEqual(
+            (await userTexts(id)).filter((text) => text.includes(`Task ${theirs.id} `)),
+            [],
+        );
+        assert.equal((await one(id)).by, undefined);
+    },
+);
+
+test("a task that ends while a stop of it is under way is still told", { skip }, async (t) => {
+    const id = await session();
+    const item = await app.background.start(id, {
+        requestedBy: owner(app).id,
+        command: "sleep 0.3",
+    });
+    const abortTask = app.harness.abortTask.bind(app.harness);
+
+    await until(async () => (await one(id)).status === "running", "the task to run");
+    // The task ends by itself, and its watch goes on to tell Pi, before the stop reaches that watch.
+    t.mock.method(app.harness, "abortTask", async (...args: Parameters<typeof abortTask>) => {
+        await until(async () => (await one(id)).status === "exited", "the task to end");
+        await new Promise((resolve) => setTimeout(resolve, 300));
+
+        return abortTask(...args);
+    });
+    await app.background.stop(id, item.id);
+    t.mock.restoreAll();
+    await until(
+        async () => (await userTexts(id)).some((text) => text.includes(`Task ${item.id} exited`)),
+        "Pi's message about its end",
+    );
+    await until(() => !app.isBusy(id), "Pi to answer");
+    assert.equal(
+        (await userTexts(id)).filter((text) => text.includes(`Task ${item.id} `)).length,
+        1,
+    );
+});
+
+test(
+    "a person's stop that comes after a quiet limit stopped the task keeps the limit's reason",
+    { skip },
+    async (t) => {
+        const id = await session();
+        const item = await app.background.start(id, {
+            requestedBy: owner(app).id,
+            command: "exec tail -f /dev/null",
+            quietMinutes: 0.002,
+        });
+        const abortTask = app.harness.abortTask.bind(app.harness);
+
+        await until(async () => (await one(id)).status === "running", "the task to run");
+        t.mock.method(app.harness, "abortTask", async (...args: Parameters<typeof abortTask>) => {
+            await until(async () => (await one(id)).why !== undefined, "the quiet limit");
+            await new Promise((resolve) => setTimeout(resolve, 300));
+
+            return abortTask(...args);
+        });
+        await app.background.stop(id, item.id, "person");
+        t.mock.restoreAll();
+        await until(
+            async () => (await userTexts(id)).some((text) => text.includes(`Task ${item.id} `)),
+            "Pi's message",
+        );
+        await until(() => !app.isBusy(id), "Pi to answer");
+        const told = (await userTexts(id)).filter((text) => text.includes(`Task ${item.id} `));
+
+        assert.equal(told.length, 1);
+        assert.match(told[0]!, /quiet limit/);
+        assert.doesNotMatch(told[0]!, /stopped by a person/);
+        assert.equal((await one(id)).by, undefined);
+    },
+);
+
+test(
+    "a person's stop that a slow abort leaves to its fallback, after a quiet limit, still tells Pi the limit's reason",
+    { skip },
+    async (t) => {
+        const id = await session();
+        const procs = Object.getPrototypeOf(taskProcesses()) as TaskProcesses;
+
+        // The watch's quiet stop hangs in its first signal, and the stop's abort comes late: the row stays running, with
+        // the limit's reason, until the person's stop marks it stopped itself, past its grace.
+        let release = () => {};
+
+        const hung = new Promise<void>((resolve) => (release = resolve));
+        let signals = 0;
+        const abortTask = app.harness.abortTask.bind(app.harness);
+        let late: Promise<unknown> = Promise.resolve();
+
+        t.mock.method(procs, "signal", () => (signals++ === 0 ? hung : Promise.resolve()));
+        t.mock.method(app.harness, "abortTask", (...args: Parameters<typeof abortTask>) => {
+            late = new Promise((resolve) => setTimeout(resolve, 8_000)).then(() =>
+                abortTask(...args).catch(() => undefined),
+            );
+
+            return Promise.resolve();
+        });
+        const item = await app.background.start(id, {
+            requestedBy: owner(app).id,
+            command: "sleep 30",
+            quietMinutes: 0.002,
+        });
+
+        await until(async () => (await one(id)).why !== undefined, "the quiet limit");
+        assert.equal((await one(id)).status, "running");
+        await app.background.stop(id, item.id, "person");
+        t.mock.restoreAll();
+        assert.equal((await one(id)).status, "stopped");
+        process.kill(-item.pid, "SIGKILL");
+        release();
+        await until(
+            async () => (await userTexts(id)).some((text) => text.includes(`Task ${item.id} `)),
+            "Pi's message",
+        );
+        await until(() => !app.isBusy(id), "Pi to answer");
+        const told = (await userTexts(id)).filter((text) => text.includes(`Task ${item.id} `));
+
+        assert.equal(told.length, 1);
+        assert.match(told[0]!, /quiet limit/);
+        assert.equal((await one(id)).by, undefined);
+        // The late abort finds the row stopped and told: it tells nothing again.
+        await late;
+        await new Promise((resolve) => setTimeout(resolve, 2_500));
+        await until(() => !app.isBusy(id), "nothing more");
+        assert.equal(
+            (await userTexts(id)).filter((text) => text.includes(`Task ${item.id} `)).length,
+            1,
+        );
+    },
+);
+
+test(
+    "a task's end that Pi is told of while a Stop is under way goes in after the Stop, not withdrawn",
+    { skip },
+    async () => {
+        const id = await session();
+
+        // Pi is at work: the task's message waits in the queue of that run, which the Stop ends.
+        void app.commands
+            .submit(id, owner(app), { text: "pause 5", requestId: crypto.randomUUID() })
+            .catch(() => undefined);
+        await until(() => app.isBusy(id), "the run");
+        const item = await app.background.start(id, {
+            requestedBy: owner(app).id,
+            command: "sleep 0.3",
+        });
+        // The Stop's abort reaches the harness a moment after its hold of the queue. The task ends, and its message goes
+        // to Pi, in that moment: the abort waits until it went in, or for 4 seconds.
+        const conversation = app.conversation.bind(app);
+
+        app.conversation = async (which) => {
+            const handle = await conversation(which);
+            const abort = handle.abort.bind(handle);
+
+            handle.abort = async (...args: Parameters<typeof abort>) => {
+                await until(
+                    async () => (await one(id)).toldAt !== undefined,
+                    "the message",
+                    4_000,
+                ).catch(() => undefined);
+
+                return abort(...args);
+            };
+
+            return handle;
+        };
+
+        try {
+            await app.commands.abort(id, owner(app));
+        } finally {
+            app.conversation = conversation;
+        }
+
+        await until(
+            async () =>
+                (await userTexts(id)).some((text) => text.includes(`Task ${item.id} exited`)),
+            "Pi's message about the task's end",
+        );
+        await until(() => !app.isBusy(id), "Pi to answer");
+        assert.equal(
+            (await userTexts(id)).filter((text) => text.includes(`Task ${item.id} `)).length,
+            1,
+        );
     },
 );
 

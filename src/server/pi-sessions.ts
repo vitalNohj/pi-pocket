@@ -378,10 +378,12 @@ export class PiSessions {
 
     /** Pi's sessions here are for whoever is in charge of this server (`access.ts` `inCharge`). */
     #requireInCharge(user: User): void {
-        if (!this.#app.policy.inCharge(user, THIS_SERVER)) {
+        const app = this.#app;
+
+        if (!app.policy.inCharge(user, THIS_SERVER)) {
             throw new HttpError(
                 403,
-                "Only whoever is in charge of this server can continue Pi's sessions here.",
+                `Only whoever is in charge of ${app.computerName(THIS_SERVER)} can continue Pi's sessions here.`,
             );
         }
     }

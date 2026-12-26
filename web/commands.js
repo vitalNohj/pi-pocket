@@ -3,6 +3,7 @@ import { browserAvailable, openInBrowser, toggleBrowser } from "./browser.js";
 import { filesAvailable, toggleFiles } from "./files-panel.js";
 import { branchAvailable } from "./branch-board.js";
 import { memoryAvailable, remember } from "./sheets/memory.js";
+import { agenticAvailable } from "./sheets/schedules.js";
 import { togglePeeks } from "./peeks.js";
 import { askPip, openPip, pipAvailable } from "./pip.js";
 import {
@@ -14,6 +15,7 @@ import {
     openSheet,
     scoped,
     store,
+    worktreeReleasedOf,
 } from "./store.js";
 import {
     BASE_LOOK,
@@ -43,7 +45,10 @@ const goalsAvailable = () =>
 export const triggersOn = () =>
     store.state.server?.extensions?.includes("pocket-triggers") === true;
 export const watchAvailable = () =>
-    isSession() && !store.state.view.conversation?.pip && triggersOn();
+    isSession() &&
+    !store.state.view.conversation?.pip &&
+    !worktreeReleasedOf(store.state.conversationId) &&
+    triggersOn();
 
 /** Watch this session's pull request (its branch's, or `pr`), and say what that means. */
 export async function watchPr(pr) {
@@ -185,6 +190,10 @@ async function setThinking(arg) {
 }
 
 async function newSession(arg) {
+    if (arg === "" && worktreeReleasedOf(store.state.conversationId)) {
+        return openSheet({ type: "cwd", mode: "new" });
+    }
+
     const cwd = arg === "" ? agent()?.cwd : pathFrom(arg);
     const created = await actions.createSession(cwd);
 
@@ -306,18 +315,30 @@ const COMMANDS = [
     },
     {
         name: "schedule",
-        args: "<when> <message>",
+        args: "[agentic] <when> <message>",
         description:
-            "Send Pi a message later or on repeat: in 2h …, tomorrow 9:00 …, every weekday 8:00 …",
+            "Send Pi a message later or on repeat: in 2h …, tomorrow 9:00 …, every weekday 8:00 …; agentic first, and a model writes each one",
         available: schedulesAvailable,
         run: async (arg) => {
             if (arg === "") {
                 return openSheet({ type: "schedules" });
             }
 
-            const added = await actions.schedule(arg);
+            const agentic = /^agentic\s+/i.exec(arg);
 
-            notify("info", `Scheduled for ${formatWhen(added.next)}.`);
+            if (agentic && !agenticAvailable()) {
+                throw new Error("Agentic schedules are turned off in Extensions.");
+            }
+
+            const added = await actions.schedule(
+                agentic ? arg.slice(agentic[0].length) : arg,
+                agentic !== null,
+            );
+
+            notify(
+                "info",
+                `Scheduled${added.agentic ? " (agentic)" : ""} for ${formatWhen(added.next)}.`,
+            );
         },
     },
     {
@@ -548,6 +569,15 @@ export function parseCommand(text) {
     const command = available().find((each) => each.name === match[1].toLowerCase());
 
     return command ? { command, arg: (match[2] ?? "").trim() } : null;
+}
+
+export function templatesKnown() {
+    const cached = store.state.templates;
+
+    return (
+        cached?.conversationId === store.state.conversationId &&
+        cached.cwd === store.state.view.agent?.cwd
+    );
 }
 
 /** The prompt template a message to Pi starts with, or null. The app's own commands come first. */

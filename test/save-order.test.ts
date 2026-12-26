@@ -127,8 +127,8 @@ test("4. Moving out of Bob's folder refuses his save queued next", async (t) => 
 
     mkdirSync(given);
     mkdirSync(outside);
-    await app.giveFolders(boss, THIS_SERVER, bob.id, [given]);
-    await app.seeFolder(boss, THIS_SERVER, bob.id, given, true);
+    await app.accessChanges.giveFolders(boss, THIS_SERVER, bob.id, [given]);
+    await app.accessChanges.seeFolder(boss, THIS_SERVER, bob.id, given, true);
     const id = await newSession(app, given);
     const title = app.sessionMeta(id)?.title;
 
@@ -211,15 +211,27 @@ test("7. A throwing callback holds nothing, and a raw commit cannot take a track
 
 test("8. Only the helpers, new session initializers, and read-only checks take raw documents", () => {
     const source = fileURLToPath(new URL("../src/server/", import.meta.url));
+    // A raw take that writes would change who sees what unrecorded (`app.ts` `sessionsIn`, `turnsIn`). The ones here
+    // write a new session's record, or only read: the wheel inside a caller's save (`app.ts` `requireTurn`), and the
+    // record of the fork a message is sent again in (`resend.ts`), for the uploads it inherited; and which sessions
+    // have one permission on a computer (`background.ts` `#shared`), to number their tasks as one series; and whether a
+    // session is fenced (`app.ts` `fencedIn`), read inside a caller's save that is not an `app.commit`.
     const expected = new Map([
-        ["app.ts", [1, 2]], // turnsIn and requireTurn; the latter reads the wheel inside a caller's transaction.
+        // turnsIn and requireTurn, which reads the wheel inside a caller's transaction; sessionsIn; fencedIn, which reads the
+        // catalogue inside a caller's save; and requireWorktreeNotReleasedInTx, which inside a caller's transaction reads
+        // the release and drops a pending release handoff: no field of the access record (`accessOf`).
+        ["app.ts", [3, 2]],
+        ["background.ts", [1, 0]], // Reads the catalogue only; what it writes is each session's task records.
         ["commands/fork.ts", [1, 0]], // New fork initializer.
         ["commands/sessions.ts", [3, 0]], // New session initializers.
         ["pip.ts", [1, 0]],
-        ["linked-sessions.ts", [0, 3]],
+        ["linked-sessions.ts", [1, 3]], // Read the catalogue on the mutation line before admitting a send.
         ["extension-request.ts", [0, 1]],
         ["extensions/subagents.ts", [0, 2]], // Reads the source and child wheels before admitting a model override.
         ["resend.ts", [1, 0]], // A Pi runtime task checks the fork's recorded upload grants in its transaction.
+        // A schedule's delivery task reads whether the worktree was released after completion, and drops a pending
+        // release handoff: no field of the access record (`accessOf`).
+        ["schedules.ts", [1, 0]],
     ]);
 
     for (const file of readdirSync(source, { recursive: true, withFileTypes: true })) {

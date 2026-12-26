@@ -111,19 +111,19 @@ Sources: [Rules that are easy to break](../../extensions.md#rules-that-are-easy-
 
 Know where each output goes:
 
-| Output                                           | Who gets it                                                                   |
-| ------------------------------------------------ | ----------------------------------------------------------------------------- |
-| Prompt sections, tool descriptions, tool results | The model provider                                                            |
-| A card                                           | Everyone who sees the session, in find and in exports too                     |
-| A command's `args` and result                    | Stored with its task                                                          |
-| `web.error(status, message)`                     | Everyone who may use the route                                                |
-| Any other error that a route or command throws   | The owner (others see only that it failed); the server log has all of it      |
-| `web.send(event, data)`                          | Everyone whom the browser module is for, or only the person `to` names        |
-| `host.notice(level, message)`                    | Everyone who sees all sessions; with a session's ID, the tabs of that session |
-| Files in the browser module's folder             | Everyone whom the browser module is for                                       |
-| Documents                                        | Every module, and Pi through its shell                                        |
-| `host.ask`'s values (since 0.22.0)               | The module that asked, alone                                                  |
-| A public page (`web.publicPage`)                 | Anyone with the link                                                          |
+| Output                                           | Who gets it                                                                                                 |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| Prompt sections, tool descriptions, tool results | The model provider                                                                                          |
+| A card                                           | Everyone who sees the session, in find and in exports too                                                   |
+| A command's `args` and result                    | Stored with its task                                                                                        |
+| `web.error(status, message)`                     | Everyone who may use the route                                                                              |
+| Any other error that a route or command throws   | The owner (others see only that it failed); the server log has all of it                                    |
+| `web.send(event, data, { to, session })`         | People whom the module is for, limited by `to` and current access to `session` when given                   |
+| `host.notice(level, message, conversationId)`    | The log and people who may use this server; with a session ID, only tabs showing it whose person can see it |
+| Files in the browser module's folder             | Everyone whom the browser module is for                                                                     |
+| Documents                                        | Every module, and Pi through its shell                                                                      |
+| `host.ask`'s values (since 0.22.0)               | The module that asked, alone                                                                                |
+| A public page (`web.publicPage`)                 | Anyone with the link                                                                                        |
 
 - **S6.1. Put no secret in any of these, except when the people who get it may have it.**\
   _Reason:_ each of them leaves the server part of the module.

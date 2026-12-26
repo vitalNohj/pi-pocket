@@ -5,6 +5,7 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import { controlsFor } from "./bindings.ts";
 import { componentText, extensionComponent, propsOf } from "./components.ts";
+import type { Role } from "../roles.ts";
 import type { Component, JsonObject, Surface, SurfaceStatus, Who } from "./types.ts";
 
 export type SurfaceView = {
@@ -35,7 +36,7 @@ export type SurfaceView = {
 /** One surface for one person; `nameOf` gives a person's name from an id. */
 export function viewOf(
     surface: Surface,
-    person: { id: string; role: string },
+    person: { id: string; role: Role },
     nameOf: (id: string) => string,
 ): SurfaceView {
     const fallbacks: Record<string, string> = { ...surface.fallbacks };

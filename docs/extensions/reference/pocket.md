@@ -570,7 +570,7 @@ sessionFilter(spec: SessionFilterSpec): Added<SessionFilterSpec>;
 
 Since 0.20.0 · Experimental
 
-Adds a filter button in the session list's search field. The field keeps its room: the first 3 filters show, in the order that the server lists the modules, and only those filter the list. A tap does what the button does, such as open a sheet where a person chooses. A sheet opens over the drawer, which stays. While `match` is a function, the filter is on: the button is lit (`data-state="on"`), and the list shows only the sessions that `match` keeps, with every other filter that is on and the search. `update({ match: null })` turns it off. See [`SessionFilterSpec`](#sessionfilterspec).
+Adds a filter button in the session list's search field. The field keeps its room: the first 3 filters show, in the order that the server lists the modules, and only those filter the list. A tap does what the button does, such as open a sheet where a person chooses. A sheet opens over the drawer, which stays. While `match` is a function, the filter is on: the button is lit (`data-state="on"`), a line over the list says **Filtered by** and the filter's `title` (a tap there does what the button does, so let it change or clear the filter), and the list shows only the sessions that `match` keeps, with every other filter that is on and the search. `update({ match: null })` turns it off. See [`SessionFilterSpec`](#sessionfilterspec).
 
 ### `sessionSearch`
 
@@ -678,6 +678,16 @@ readonly pip: PipApi;
 Since 0.26.0 · Experimental
 
 The part of `pocket` that talks to the person's PiP, their assistant. It has one method, `pip.ask`. See [`PipApi`](#pipapi).
+
+### `session`
+
+```ts
+readonly session: SessionApi;
+```
+
+Since next · Experimental
+
+The part of `pocket` that acts as the person in the session that the tab shows: it sends their own message there, and stops its run. Each call needs a tap just before it, or an open grant. See [`SessionApi`](#sessionapi).
 
 ### `arrange`
 
@@ -919,6 +929,8 @@ interface SheetSpec<P extends object = object> {
     title: string;
     component: ComponentType<SheetProps<P>>;
     wide?: boolean;
+    size?: "small" | "form" | "list" | "wide";
+    settings?: boolean;
 }
 ```
 
@@ -929,7 +941,9 @@ A sheet, as the app's own sheets.
 - `id`: the sheet's id in the module.
 - `title`: the sheet's title.
 - `component`: what the sheet shows. It gets [`SheetProps`](#sheetprops).
-- `wide`: still accepted, and changes nothing: every sheet is the app's standard size, 860 by 720 px on a desktop and 92% of a phone's height.
+- `wide`: still accepted, and changes nothing.
+- `size` (since 0.35.0 · experimental): what the sheet holds, for its size and layout on a desktop (960 px and wider, with a mouse or trackpad). `small` is the dialog size, 440 px wide: a confirm, or 1 or 2 fields. `form` (settings and forms), `list` (a list or a manager of items), and `wide` (a list at the left and a detail at the right) are the standard size, 860 by 720 px. Another value is `form`. A sheet with a `size` takes the desktop dialog layout, and without one it is the standard size with the plain layout. Phones and tablets show the sheet as before: a standard one is 92% of the screen's height. [Desktop dialogs](../browser-modules.md#desktop-dialogs) has the classes for its rows and actions.
+- `settings` (since 0.34.0 · experimental): with `true`, this sheet is the module's own settings view, so the Extensions inspector links to it instead of rendering a duplicate generic settings form. Safe mode and unloaded modules still fall back to the generic form.
 
 A page or sheet can open with an id that the module never added. Then it says that the module no longer has it.
 
@@ -1245,6 +1259,67 @@ Since 0.26.0 · Experimental
 
 - `ok: true`: the text went to PiP. `sent` is true when it was sent, and false when it waits in PiP's message box.
 - `ok: false`: nothing happened. `reason` says why, in words for a person: `"PiP is not available"`, `"Sending needs a click or a key press just before"`, or that the module's version is no longer loaded. Do not match on the words: they can change.
+
+### `SessionApi`
+
+```ts
+interface SessionApi {
+    send(
+        text: string,
+        options?: { mode?: "steer" | "followUp" | "interrupt" },
+    ): Promise<SessionActResult>;
+    stop(): Promise<SessionActResult>;
+    grant(options?: { label?: string; onEnd?: (why: SessionGrantEnd) => void }): SessionGrantResult;
+}
+```
+
+Since next · Experimental
+
+Acts as the person in the session that the tab shows now. A voice call, for example, sends what the person said, and stops the run when they talk over Pi.
+
+- `send(text, options)`: sends `text` as the person's own message, as the message box does. It carries no mark of the module: the person sends it. `mode` is what the message does while Pi works: `followUp` (the default) waits, `steer` joins the current work after its tool round, and `interrupt` stops the run and sends. Text that is empty or past 100,000 characters throws.
+- `stop()`: stops the run, as the Stop button does.
+- `grant(options)`: opens a grant for the session that the tab shows. Until the grant ends, `send` and `stop` need no tap in that session. It needs a tap just before it. An item under the message box shows `label` (up to 60 characters; by default the module's title and ": sending as you", cut to 60) while the grant is open, and a tap on that item ends it. Another session in the tab, the module going, `end()`, or 10 minutes with no `send` or `stop` end it too. A module has one grant at a time: a new grant replaces the open one. `onEnd` hears why it ended ([`SessionGrantEnd`](#sessiongrantend)).
+
+The rules:
+
+- Without a grant, `send` and `stop` work only just after the person tapped or pressed a key (other than Escape) anywhere in the app, as for `pip.ask`. One tap serves for 5 seconds and for one call.
+- The person must be able to steer the session. The server then checks the message as it checks one from the message box: the person's access, the wheel when Take turns is on, the spend limits, and the session's computer. A refusal is an answer, not a throw: `{ ok: false, reason }`.
+- Nothing works with no session open in the tab, or for a viewer.
+- A grant lives in this tab only. Another tab of the same person needs its own.
+
+### `SessionActResult`
+
+```ts
+type SessionActResult = { ok: true; submissionId?: number } | { ok: false; reason: string };
+```
+
+Since next · Experimental
+
+- `ok: true`: the message went, or the run was told to stop. `submissionId` is the message's id on the server, for `send`.
+- `ok: false`: nothing happened, or the server refused. `reason` says why, in words for a person. Do not match on the words: they can change.
+
+### `SessionGrantResult`
+
+```ts
+type SessionGrantResult =
+    { ok: true; conversationId: number; end(): void } | { ok: false; reason: string };
+```
+
+Since next · Experimental
+
+- `ok: true`: the grant is open for `conversationId`. `end()` ends it, and does nothing once it ended.
+- `ok: false`: no grant. `reason` says why: no tap just before, no session open, or the person is a viewer.
+
+### `SessionGrantEnd`
+
+```ts
+type SessionGrantEnd = "ended" | "left" | "idle" | "replaced" | "unloaded";
+```
+
+Since next · Experimental
+
+Why a grant ended: `ended` by the person's tap on its item or by `end()`, `left` when the tab showed another session, `idle` after 10 minutes with no use, `replaced` by a new grant of the module, and `unloaded` when the module went.
 
 ### `ComposerKeySpec`
 

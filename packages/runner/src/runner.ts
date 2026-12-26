@@ -9,9 +9,9 @@
  */
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, realpath, statfs } from "node:fs/promises";
 import { connect as connectTcp, type LookupFunction, type Socket } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { availableParallelism, freemem, homedir, loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import {
@@ -43,6 +43,8 @@ import type {
     RunnerPiSession,
     RunnerSettingsMessage,
     RunnerTools,
+    StatsRequest,
+    StatsResult,
     Stop,
     TaskRequest,
     TaskResult,
@@ -122,6 +124,10 @@ export type RunnerOptions = {
     activity?: (state: ActivityState) => void;
     /** Smoothing of `activity`; tests shorten it. */
     activityTiming?: Omit<ActivityOptions, "now">;
+    /** Tests: say hello as a runner from before `stats`. */
+    withoutStats?: true;
+    /** Tests: never answer `stats`. */
+    silentStats?: true;
 };
 
 /**
@@ -549,6 +555,36 @@ export class Runner {
         }
     }
 
+    async #stats(ws: WebSocket, message: StatsRequest): Promise<void> {
+        if (this.#options.silentStats) {
+            return;
+        }
+
+        try {
+            const answer: StatsResult = {
+                type: "stats-result",
+                id: message.id,
+                cores: availableParallelism(),
+                memoryFree: freemem(),
+                ...(process.platform === "win32"
+                    ? {}
+                    : { load: Math.round(loadavg()[0]! * 100) / 100 }),
+            };
+            const disk = await statfs(homedir()).catch(() => undefined);
+            const diskFree = disk === undefined ? undefined : disk.bavail * disk.bsize;
+
+            if (diskFree !== undefined && Number.isSafeInteger(diskFree) && diskFree >= 0) {
+                answer.diskFree = diskFree;
+            }
+
+            if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify(answer));
+            }
+        } catch {
+            // No answer: the server stops waiting at its time limit.
+        }
+    }
+
     /** Check that the server may be reached this way (`transport.ts`), then connect; refused, it stops for good. */
     #connect(): void {
         if (this.#stopping) {
@@ -691,6 +727,7 @@ export class Runner {
                     tools,
                     extraFolders: 1,
                     extraFiles: 1,
+                    ...(this.#options.withoutStats ? {} : { stats: 1 }),
                     ...(this.#options.daemon === undefined ? { readSnapshot: true } : {}),
                     ...(allowHttp ? { allowHttp: true } : {}),
                 } satisfies ControlMessage),
@@ -765,7 +802,7 @@ export class Runner {
 
             if (unproven) {
                 this.#trouble(
-                    `${link.server} did not prove it is the server this computer linked to, so nothing was sent to it. Someone may be in the middle, or another server answers at this address. Trying again. If you replaced the server's data folder, link this computer again with a new code from Menu > Runners.`,
+                    `${link.server} did not prove it is the server this computer linked to, so nothing was sent to it. Someone may be in the middle, or another server answers at this address. Trying again. If you replaced the server's data folder, link this computer again with a new code from Menu > Access > Computer.`,
                 );
             }
 
@@ -877,6 +914,8 @@ export class Runner {
             }
         } else if (message?.type === "pi-sessions" && welcomed) {
             void this.#piSessions(message);
+        } else if (message?.type === "stats" && welcomed) {
+            void this.#stats(ws, message);
         } else if (message?.type === "task" && welcomed) {
             void this.#task(ws, message);
         } else if (message?.type === "net-open" && welcomed) {
@@ -921,7 +960,7 @@ export class Runner {
             case "removed":
                 return `${server} removed this computer. To link again, run ${command} and choose Link again.`;
             case "relinked":
-                return `${server} linked this computer again with a new key, so this runner's key no longer works. Run ${command} and choose Link again, with a new code from Menu > Runners.`;
+                return `${server} linked this computer again with a new key, so this runner's key no longer works. Run ${command} and choose Link again, with a new code from Menu > Access > Computer.`;
             case "replaced":
                 return "Another runner is using this computer's link. This runner has stopped. Stop the other runner before you start this one again.";
             case "protocol":

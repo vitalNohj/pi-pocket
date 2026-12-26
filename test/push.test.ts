@@ -15,6 +15,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { runInNewContext } from "node:vm";
 import { Auth } from "../src/server/auth.ts";
 import { ConfigStore } from "../src/server/config.ts";
+import { isOwner } from "../src/server/roles.ts";
 import { Readable } from "node:stream";
 import { test } from "node:test";
 import {
@@ -317,7 +318,7 @@ test("lockout notices and pushes go to the owner and managers who may manage the
     const plain = app.config.addUser("Plain user", "guest").user;
 
     for (const each of [manager, second]) {
-        app.setRight(first, { person: each.id, right: "managesUsers", on: true });
+        app.accessChanges.setRight(first, { person: each.id, right: "managesUsers", on: true });
     }
 
     const tabs = [first, manager, second, plain].map((each) => fakeTab(undefined, each));
@@ -396,7 +397,7 @@ test("push follows the browser sign-in across revocation and restart", async (t)
     const guest = config.addUser("Guest", "viewer").user;
     const credential = (id: string) => config.pushCredential(id);
     const store = new PushStore(directory, credential);
-    const auth = new Auth(config, undefined, undefined, undefined, store);
+    const auth = new Auth(config, store);
     const device = store.subscribe(owner.id, sub("a"));
     const other = store.subscribe(owner.id, sub("b"));
     const guestDevice = store.subscribe(guest.id, sub("c"));
@@ -432,10 +433,7 @@ test("push follows the browser sign-in across revocation and restart", async (t)
     );
     reopened.subscribe(owner.id, sub("fresh"));
     reopened.subscribe(owner.id, sub("fresh-other"));
-    new Auth(restored, undefined, undefined, undefined, reopened).endBrowserPush(
-        owner,
-        browserRequest(),
-    );
+    new Auth(restored, reopened).endBrowserPush(owner, browserRequest());
     assert.deepEqual(
         reopened.subscriptions().map((s) => s.device),
         [guestDevice],
@@ -444,7 +442,7 @@ test("push follows the browser sign-in across revocation and restart", async (t)
     const switched = reopened.subscribe(owner.id, sub("switch"));
     const ownerCookie = `pocket_auth=${restored.ownerToken}; pocket_push=${switched}`;
 
-    new Auth(restored, undefined, undefined, undefined, reopened).switchBrowser(
+    new Auth(restored, reopened).switchBrowser(
         { headers: { cookie: ownerCookie } } as IncomingMessage,
         guest,
     );
@@ -470,7 +468,7 @@ test("a surviving device cookie requires a known push state before sign-in", asy
     const owner = config.users[0]!;
     const { user: guest, token } = config.addUser("Guest", "guest");
     const store = new PushStore(directory, (id) => config.pushCredential(id));
-    const auth = new Auth(config, undefined, undefined, undefined, store);
+    const auth = new Auth(config, store);
     const device = store.subscribe(owner.id, sub("a"));
     const other = store.subscribe(owner.id, sub("b"));
     const unaffected = store.subscribe(guest.id, sub("c"));
@@ -545,15 +543,13 @@ test("push, approval, and logout routes use the server-issued browser binding", 
     const config = new ConfigStore(directory);
     const user = config.users[0]!;
     const store = new PushStore(directory, (id) => config.pushCredential(id));
-    const auth = new Auth(config, undefined, undefined, undefined, store);
+    const auth = new Auth(config, store);
     const decisions: string[] = [];
     const app = {
         config,
+        // What the routes ask of the access policy (`access.ts`): who the owner is, and which switches to offer.
+        policy: { isOwner, pushKinds: () => ({ security: false, folders: false }) },
         pushStore: store,
-        policy: {
-            isOwner: (person: { id: string }) => config.userById(person.id)?.role === "owner",
-            pushKinds: () => ({}),
-        },
         answerApproval: (id: string) => {
             decisions.push(id);
 

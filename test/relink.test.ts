@@ -141,7 +141,7 @@ test("owner removal pauses prompting and relinking restores Manage users", async
     const { user, token } = await addPerson(app, "Morgan", "guest");
 
     await link(token);
-    app.setRight(owner(app), { person: user.id, right: "managesUsers", on: true });
+    app.accessChanges.setRight(owner(app), { person: user.id, right: "managesUsers", on: true });
     await removeByOwner(user);
 
     assert.equal(current(user).role, "viewer");
@@ -167,7 +167,7 @@ test("self-removal with a code pauses a user until they relink", async () => {
     const { user, token } = app.config.addUser("Jordan", "guest");
     const secret = await link(token);
 
-    app.setRight(owner(app), { person: user.id, right: "managesUsers", on: true });
+    app.accessChanges.setRight(owner(app), { person: user.id, right: "managesUsers", on: true });
     ahead += STEP_MS; // A code is used once; the next one can remove the authenticator.
     assert.deepEqual(await call(token, "me/authenticator/remove", { code: codeOf(secret) }), {
         linked: false,
@@ -186,8 +186,8 @@ test("a real demotion survives removing and relinking an authenticator", async (
     const { user, token } = app.config.addUser("Robin", "guest");
 
     await link(token);
-    app.setRight(owner(app), { person: user.id, right: "managesUsers", on: true });
-    app.setAccess(owner(app), user.id, { role: "viewer" });
+    app.accessChanges.setRight(owner(app), { person: user.id, right: "managesUsers", on: true });
+    app.accessChanges.setAccess(owner(app), user.id, { role: "viewer" });
     await removeByOwner(user);
     await link(token);
 
@@ -203,7 +203,7 @@ test("Keep as viewer cancels the pause and prevents restoration", async () => {
     await removeByOwner(user);
     assert.deepEqual(current(user).paused, {});
 
-    app.setAccess(owner(app), user.id, { role: "viewer" });
+    app.accessChanges.setAccess(owner(app), user.id, { role: "viewer" });
     assert.equal(Object.hasOwn(current(user), "paused"), false);
     await link(token);
     assert.equal(current(user).role, "viewer");
@@ -228,7 +228,7 @@ test("a due schedule waits for its paused person and sends after relinking", asy
         text: "check the calendar",
     });
 
-    app.removeAuthenticator(user.id, owner(app));
+    app.accessChanges.removeAuthenticator(user.id, owner(app));
     ahead += 1_000;
     await until(async () => {
         const [item] = await app.schedules.list(id);
@@ -383,7 +383,7 @@ test("the people view shows only a pause flag, to the owner and the paused perso
     const other = app.config.addUser("Jean", "guest");
 
     await link(token);
-    app.setRight(owner(app), { person: user.id, right: "managesUsers", on: true });
+    app.accessChanges.setRight(owner(app), { person: user.id, right: "managesUsers", on: true });
     await removeByOwner(user);
 
     const person = async (token: string) => {
@@ -435,6 +435,6 @@ test("a paused person signs in another device with a link of their own, and link
     // Kept as a viewer, they are one: no link of their own.
     await removeByOwner(user);
     assert.equal((await deviceLink(token)).status, 200);
-    app.setAccess(owner(app), user.id, { role: "viewer" });
+    app.accessChanges.setAccess(owner(app), user.id, { role: "viewer" });
     assert.deepEqual(await deviceLink(token), refused);
 });

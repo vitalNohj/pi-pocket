@@ -14,6 +14,7 @@ import {
     Loader,
     Sheet,
     SheetBack,
+    SheetInfo,
     timeAgo,
 } from "../ui.js";
 import { prompts } from "../roles.js";
@@ -73,7 +74,7 @@ export function ArtifactsSheet() {
         (a, b) => (b.versions.at(-1)?.createdAt ?? 0) - (a.versions.at(-1)?.createdAt ?? 0),
     );
 
-    return html`<${Sheet} title="Artifacts" onClose=${closeSheet}>
+    return html`<${Sheet} title="Artifacts" onClose=${closeSheet} size="list">
         ${
             items.length === 0 &&
             html`<p class="muted">
@@ -85,7 +86,7 @@ export function ArtifactsSheet() {
                 [...artifact.versions].reverse().map(
                     (version) => html`<div class="artifact-tile">
                         <button
-                            class="artifact-card"
+                            class="artifact-card dialog-row"
                             onClick=${() => openSheet({ type: "viewer", id: artifact.id, version: version.version })}
                         >
                             <span class="artifact-cover" aria-hidden="true">
@@ -196,6 +197,92 @@ function useHeadLayout(ref, title) {
     useLayoutEffect(() => measure.current?.(), [title]);
 }
 
+/**
+ * The viewer as a dialog while it is open full screen (`active`): it holds focus, and Esc closes it. Minimized, or on
+ * its way out, it leaves both to the page.
+ */
+function useViewer(active = true) {
+    const ref = useRef(null);
+    const { navigationTrail, closing } = useContext(SheetInfo) ?? {};
+    const back = useContext(SheetBack);
+
+    useLayoutEffect(() => {
+        const box = ref.current;
+        const covered = () => store.state.launcher || store.state.auth;
+        let displaced = null;
+
+        // Focus that moves behind it comes back; a layer after it (the launcher, PiP, a notice) keeps its own.
+        const keepFocus = ({ target }) => {
+            if (
+                store.state.sheet &&
+                !covered() &&
+                box.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_PRECEDING
+            ) {
+                displaced = target;
+                box.focus({ preventScroll: true });
+            }
+        };
+
+        const escape = (event) => {
+            if (
+                event.key !== "Escape" ||
+                event.defaultPrevented ||
+                event.isComposing ||
+                event.keyCode === 229 ||
+                covered()
+            ) {
+                return;
+            }
+
+            event.preventDefault();
+            (navigationTrail && back ? back : closeSheet)();
+        };
+
+        if (closing || !active) {
+            return;
+        }
+
+        if (!box.contains(document.activeElement)) {
+            box.focus({ preventScroll: true });
+        }
+
+        document.addEventListener("focusin", keepFocus);
+        addEventListener("keydown", escape);
+
+        return () => {
+            document.removeEventListener("focusin", keepFocus);
+            removeEventListener("keydown", escape);
+
+            const now = document.activeElement;
+
+            // Closed with no opener to go back to (a session that All artifacts opened): its message box gets it.
+            if (
+                !store.state.sheet &&
+                displaced?.isConnected &&
+                (now === document.body || box.contains(now)) &&
+                !(
+                    matchMedia("(pointer: coarse)").matches &&
+                    displaced.matches("input, textarea, [contenteditable]")
+                )
+            ) {
+                displaced.focus({ preventScroll: true });
+            }
+        };
+    }, [navigationTrail, closing, back, active]);
+
+    return ref;
+}
+
+// Tab out of the page's frame lands here, not on the app behind: it goes round to the first control. Shift+Tab from
+// the first control (the shared Tab loop) lands here too, and goes to the frame.
+function wrapFocus(event) {
+    const stops = [
+        ...event.currentTarget.parentElement.querySelectorAll("a[href], button, select, iframe"),
+    ].filter((each) => !each.disabled && each.getClientRects().length > 0);
+
+    (event.relatedTarget === stops[0] ? stops.at(-1) : stops[0])?.focus({ preventScroll: true });
+}
+
 /** When the picker last opened another artifact: that viewer takes focus on its picker, and does not scale in. */
 let pickedAt = -Infinity;
 
@@ -211,6 +298,7 @@ let pickedAt = -Infinity;
 export function ArtifactViewer({ sheet, mini = false }) {
     const { id, version } = sheet;
     const { view, me } = store.state;
+    const viewer = useViewer(!mini);
     const artifact = view.artifacts.find((each) => each.id === id);
     const title = artifact?.title ?? id;
     const frame = useRef(null);
@@ -307,6 +395,11 @@ export function ArtifactViewer({ sheet, mini = false }) {
 
     return html`<div
         class=${`viewer ${fromPicker ? "picked" : ""} ${mini ? "mini" : ""}`}
+        ref=${viewer}
+        role=${mini ? undefined : "dialog"}
+        aria-modal=${mini ? undefined : "true"}
+        aria-label=${title}
+        tabindex="-1"
         inert=${mini}
         aria-hidden=${mini ? "true" : undefined}
     >
@@ -365,15 +458,16 @@ export function ArtifactViewer({ sheet, mini = false }) {
                             </button>`
                         }
                         ${
-                            shareable &&
+                            me?.role !== undefined &&
                             artifact &&
                             html`<button
                                 class="button small viewer-tool"
-                                title="Publish it to anyone with a link"
-                                onClick=${() => openSheet({ type: "artifact-share", id, version: shown })}
+                                title=${shareable ? "Download or publish this artifact" : "Download this artifact"}
+                                aria-label=${shareable ? "Share artifact" : "Download artifact"}
+                                onClick=${() => openSheet({ type: "artifact-share", id, version: shown, back: sheet })}
                             >
-                                <${Icon} name="globe" size=${16} />
-                                <span class="viewer-tool-label">Share</span>
+                                <${Icon} name=${shareable ? "globe" : "download"} size=${16} />
+                                <span class="viewer-tool-label">${shareable ? "Share" : "Download"}</span>
                             </button>`
                         }
                         <a
@@ -465,6 +559,7 @@ export function ArtifactViewer({ sheet, mini = false }) {
                       title=${title}
                   ></iframe>`
         }
+        <span tabindex="0" aria-hidden="true" onFocus=${wrapFocus}></span>
     </div>`;
 }
 
@@ -511,15 +606,13 @@ function ShareRow({ share, base, fresh, canEnd, onRevoke }) {
  * Share one artifact version: publish it to anyone with a link, which needs no sign-in. A version that is named stays as
  * it is; the newest one follows the artifact. Give both up by ending the link.
  */
-export function ArtifactShareSheet({ id, version }) {
+export function ArtifactShareSheet({ id, version, back }) {
     const { view, me } = store.state;
     const artifact = view.artifacts.find((each) => each.id === id);
-    // Return to the original viewer sheet, which owns its location and history. Design closes back to its canvas.
-    const fromDesign = store.state.sheet?.back === "design";
-    const sheetBack = useContext(SheetBack);
-    const close = fromDesign
-        ? closeSheet
-        : (sheetBack ?? (() => openSheet({ type: "viewer", id, version })));
+    // Close the app's sheet directly: browser Back may be on an entry made by the artifact's iframe.
+    // The original viewer sheet owns the version, location, and history to restore.
+    const close =
+        back === "design" ? closeSheet : () => openSheet(back ?? { type: "viewer", id, version });
     const [list, setList] = useState(null);
     const [base, setBase] = useState(null);
     const [life, setLife] = useState(0);
@@ -529,6 +622,17 @@ export function ArtifactShareSheet({ id, version }) {
     const makingNow = useRef(false);
     // As the server checks: only people who steer and see every session publish or end a link.
     const steer = prompts(me) && me.sessions === undefined;
+    const selectedVersion = version ?? artifact?.versions.at(-1)?.version;
+    const assets = artifact?.versions.find((each) => each.version === selectedVersion)?.assets ?? 0;
+    const downloadHref = `/api/c/${view.conversation.id}/artifacts/${encodeURIComponent(id)}/download${selectedVersion !== undefined ? `?version=${selectedVersion}` : ""}`;
+    const format =
+        assets > 0
+            ? `ZIP (${assets} ${assets === 1 ? "asset" : "assets"})`
+            : artifact?.type === "markdown"
+              ? "Markdown (.md)"
+              : artifact?.type === "svg"
+                ? "SVG (.svg)"
+                : "HTML (.html)";
 
     const load = () =>
         attempt(async () => {
@@ -538,7 +642,11 @@ export function ArtifactShareSheet({ id, version }) {
             setBase(result.base ?? null);
         });
 
-    useEffect(() => void load(), []);
+    useEffect(() => {
+        if (steer) {
+            void load();
+        }
+    }, [steer]);
 
     // One share per tap: a second tap while the first is on its way would publish another.
     const make = () => {
@@ -576,81 +684,103 @@ export function ArtifactShareSheet({ id, version }) {
             await load();
         });
 
-    return html`<${Sheet} title=${`Share ${artifact?.title ?? id}`} onClose=${close}>
-        <p class="muted small">
-            Anyone with the link can view this page without signing in. It runs sandboxed with no access to Pi Pocket.
-        </p>
+    return html`<${Sheet}
+        title=${`${steer ? "Share" : "Download"} ${artifact?.title ?? id}`}
+        size="form"
+        onClose=${close}
+    >
+        <div class="hook">
+            <div class="hook-head">
+                <strong class="grow">Download</strong>
+                <span class="muted small">${format}</span>
+            </div>
+            <div class="hook-actions">
+                <span class="muted small grow">
+                    Saves locally without publishing a link.
+                </span>
+                <a class="button" href=${downloadHref} download>
+                    ${selectedVersion !== undefined ? `Download v${selectedVersion}` : "Download"}
+                </a>
+            </div>
+        </div>
         ${
             steer &&
-            html`<div class="hook-form">
-                <div class="field">
-                    <div class="label">Shows</div>
-                    <div class="segmented">
-                        <button
-                            class=${pin ? "on" : ""}
-                            aria-pressed=${pin}
-                            onClick=${() => setPin(true)}
-                        >
-                            Version ${version ?? artifact?.versions.at(-1)?.version ?? 1}
-                        </button>
-                        <button
-                            class=${pin ? "" : "on"}
-                            aria-pressed=${!pin}
-                            onClick=${() => setPin(false)}
-                        >
-                            Newest
-                        </button>
-                    </div>
-                    <div class="muted small">
-                        ${pin ? "Pinned to this version." : "Always shows the latest version."}
-                    </div>
-                </div>
-                <div class="field">
-                    <div class="label">Lasts</div>
-                    <div class="segmented">
-                        ${SHARE_LIFE.map(
-                            ([hours, label]) => html`<button
-                                class=${life === hours ? "on" : ""}
-                                aria-pressed=${life === hours}
-                                onClick=${() => setLife(hours)}
+            html`<p class="muted small">
+                    Anyone with the link can view this page without signing in. It runs sandboxed with no access to Pi Pocket.
+                </p>
+                <div class="hook-form">
+                    <div class="field dialog-setting">
+                        <div class="label">Shows</div>
+                        <div class="segmented">
+                            <button
+                                class=${pin ? "on" : ""}
+                                aria-pressed=${pin}
+                                onClick=${() => setPin(true)}
                             >
-                                ${label}
-                            </button>`,
-                        )}
+                                Version ${version ?? artifact?.versions.at(-1)?.version ?? 1}
+                            </button>
+                            <button
+                                class=${pin ? "" : "on"}
+                                aria-pressed=${!pin}
+                                onClick=${() => setPin(false)}
+                            >
+                                Newest
+                            </button>
+                        </div>
+                        <p class="muted small">
+                            ${pin ? "Pinned to this version." : "Always shows the latest version."}
+                        </p>
                     </div>
+                    <div class="field dialog-setting">
+                        <div class="label">Lasts</div>
+                        <div class="segmented">
+                            ${SHARE_LIFE.map(
+                                ([hours, label]) => html`<button
+                                    class=${life === hours ? "on" : ""}
+                                    aria-pressed=${life === hours}
+                                    onClick=${() => setLife(hours)}
+                                >
+                                    ${label}
+                                </button>`,
+                            )}
+                        </div>
+                    </div>
+                    <button class="button primary" disabled=${making} onClick=${make}>
+                        ${making ? "Publishing…" : "Publish link"}
+                    </button>
                 </div>
-                <button class="button primary" disabled=${making} onClick=${make}>
-                    ${making ? "Publishing…" : "Publish link"}
-                </button>
-            </div>`
+                ${!list && html`<${Loader} label="Reading the links" />`}
+                ${list?.length === 0 && html`<p class="muted small">No published links yet.</p>`}
+                ${list?.map((share) =>
+                    ShareRow({
+                        share,
+                        base,
+                        fresh: fresh === share.token,
+                        canEnd: steer,
+                        onRevoke: () => revoke(share),
+                    }),
+                )}
+                ${
+                    base
+                        ? ""
+                        : html`<p class="muted small">
+                              Links use ${location.origin} and require network access to this server.
+                          </p>`
+                }`
         }
-        ${!list && html`<${Loader} label="Reading the links" />`}
-        ${list?.length === 0 && html`<p class="muted small">No published links yet.</p>`}
-        ${list?.map((share) =>
-            ShareRow({
-                share,
-                base,
-                fresh: fresh === share.token,
-                canEnd: steer,
-                onRevoke: () => revoke(share),
-            }),
-        )}
-        ${base ? "" : html`<p class="muted small">Links use ${location.origin} and require network access to this server.</p>`}
     <//>`;
 }
 
 /** An image full screen. Tap anywhere to close; Open shows it in its own tab to zoom, save, or share. */
 export function ImageViewer({ src, alt }) {
-    useEffect(() => {
-        const onKey = (event) => event.key === "Escape" && closeSheet();
-
-        addEventListener("keydown", onKey);
-
-        return () => removeEventListener("keydown", onKey);
-    }, []);
+    const info = useContext(SheetInfo);
+    const viewer = useViewer();
 
     return html`<div
         class="lightbox"
+        data-state=${info?.closing ? "closing" : undefined}
+        ref=${viewer}
+        tabindex="-1"
         role="dialog"
         aria-modal="true"
         aria-label=${alt || "Image"}

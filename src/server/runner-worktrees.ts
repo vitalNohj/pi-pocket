@@ -7,7 +7,7 @@ import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { RemoteInfo } from "@earendil-works/pi-env";
 import { describe, HttpError } from "./errors.ts";
 import { type FolderAccess, localAccess, remoteAccess } from "./folder-access.ts";
-import { GitError } from "./git.ts";
+import { GitError, removeWithoutRepoFilters } from "./git.ts";
 import { workspaceScheme } from "./paths.ts";
 
 import type { Worktree } from "./worktrees.ts";
@@ -150,7 +150,7 @@ export async function createRunnerWorktree(
     folder: string,
     label: string,
     access: WorktreeAccess = localWorktrees,
-    guard?: { root(): void; created(tree: Worktree): void; check(tree: Worktree): void },
+    guard?: { root?(): void; created(tree: Worktree): void; check(tree: Worktree): void },
 ): Promise<{ worktree: Worktree; cwd: string; skipped: string[] }> {
     if (workspaceScheme(cwd) !== undefined) {
         throw new HttpError(400, "Remote workspaces do not support worktrees.");
@@ -207,7 +207,7 @@ export async function createRunnerWorktree(
     if (guard === undefined) {
         await access.mkdir(folder);
     } else {
-        guard.root();
+        guard.root?.();
     }
 
     await access.git(root, ["worktree", "add", "-b", worktree.branch, worktree.path, "HEAD"]);
@@ -295,6 +295,7 @@ export async function removeRunnerWorktree(
     force: boolean,
     access: FolderAccess = localAccess,
     check?: () => void,
+    beforeRemove?: () => Promise<void>,
 ): Promise<void> {
     check?.();
 
@@ -321,16 +322,16 @@ export async function removeRunnerWorktree(
         throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
     }
 
-    check?.();
+    await beforeRemove?.();
 
     try {
-        await access.git(root, [
-            "worktree",
-            "remove",
-            ...(force ? ["--force"] : []),
-            worktree.path,
-        ]);
+        await removeWithoutRepoFilters(access.git, root, worktree.path, force, check);
     } catch (error) {
+        // What `check` refused, as it said it.
+        if (!(error instanceof GitError)) {
+            throw error;
+        }
+
         const message = describe(error);
 
         // Git runs in English here (see git.ts), so its words can be matched.

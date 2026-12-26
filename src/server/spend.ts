@@ -189,11 +189,7 @@ export class Spend {
     payer(id: ConversationId): string {
         const app = this.#app;
 
-        return (
-            app.attribution.requesterOf(id) ??
-            app.sessionMeta(app.rootOf(id))?.createdBy ??
-            app.config.owner!.id
-        );
+        return app.attribution.requesterOf(id) ?? app.starterOf(id);
     }
 
     /** Store the spend added to people, then stop work that went past a limit. */

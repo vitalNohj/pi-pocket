@@ -17,7 +17,6 @@ import {
     until,
     work,
 } from "./helpers.ts";
-import { clickNavigation } from "./navigation-click.ts";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -170,7 +169,7 @@ const shownParts = () =>
 
 /** Tap a button of the page shown. One that shows while its page still saves takes no click: wait for it. */
 async function tap(label: string): Promise<void> {
-    const found = `[...document.querySelectorAll(".pages-detail button")].find((each) => (each.getAttribute("aria-label") ?? each.textContent.trim()) === ${JSON.stringify(label)} && !each.disabled)`;
+    const found = `[...document.querySelectorAll(".pages-detail button")].find((each) => (each.getAttribute("aria-label") ?? each.textContent.trim()) === ${JSON.stringify(label)} && !each.disabled && each.getAttribute("aria-disabled") !== "true")`;
 
     await until(
         () => inPage<boolean>(`return JSON.stringify(${found} !== undefined)`),
@@ -179,12 +178,18 @@ async function tap(label: string): Promise<void> {
     await inPage(`${found}.click(); return JSON.stringify(true);`);
 }
 
+/** In the page: no row of the old "Share my new sessions" switch, and no group named for it. */
+const SHARE_NEW_GONE = `return JSON.stringify(
+    document.querySelector('[data-part="share-new"]') === null &&
+        ![...document.querySelectorAll(".pages-detail .group-title")].some((each) => each.textContent.trim() === "New sessions"),
+)`;
+
 /** The switches of the page shown, by what a screen reader calls them; a disabled one says so. */
 const switches = () =>
     inPage<string[]>(`
         return JSON.stringify(
             [...document.querySelectorAll(".pages-detail [role=switch]")].map(
-                (each) => each.getAttribute("aria-label") + (each.disabled ? " (disabled)" : ""),
+                (each) => each.getAttribute("aria-label") + (each.disabled || each.getAttribute("aria-disabled") === "true" ? " (disabled)" : ""),
             ),
         );
     `);
@@ -278,8 +283,8 @@ test(
     `);
 
         assert.deepEqual([people.sheet, computers.sheet], ["access", "access"], "the same sheet");
-        assert.deepEqual(computers.views, ["People", "Computer", "Settings"], "its three views");
-        assert.deepEqual([people.on, computers.on], ["People", "Computer"], "each opener's view");
+        assert.deepEqual(computers.views, ["People", "Computers", "Settings"], "its three views");
+        assert.deepEqual([people.on, computers.on], ["People", "Computers"], "each opener's view");
         assert.deepEqual(
             [people.columns, computers.columns],
             [2, 2],
@@ -302,7 +307,7 @@ const computerRows = () =>
     ]));
 `);
 
-async function view(label: "People" | "Computer" | "Settings"): Promise<void> {
+async function view(label: "People" | "Computers" | "Settings"): Promise<void> {
     await inPage(`
         [...document.querySelectorAll('.ac-views [role=tab]')].find((each) => each.textContent.trim() === ${JSON.stringify(label)}).click();
         return JSON.stringify(true);
@@ -312,7 +317,7 @@ async function view(label: "People" | "Computer" | "Settings"): Promise<void> {
 /** Jump from the person shown. The computer is selected without a click on its list item. */
 async function jump(name: string, computer = "This server"): Promise<void> {
     await showPart("Computers");
-    await tap(`${name} on ${computer}: open in Computer`);
+    await tap(`${name} on ${computer}: open in Computers`);
     await until(
         () =>
             inPage<boolean>(`
@@ -539,7 +544,7 @@ test(
         const second = app.config.addUser("Also chosen", "guest").user;
 
         try {
-            await app.choosePerson(THIS_SERVER, second.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, second.id, true);
             await open("people");
             await show("Gina");
             assert.deepEqual(await shownParts(), ["Computers (shown)", "Permissions", "Chat"]);
@@ -644,7 +649,7 @@ test(
                 "the level in her column",
             );
         } finally {
-            await app.removeUser(owner(app), second.id);
+            await app.accessChanges.removeUser(owner(app), second.id);
         }
     },
 );
@@ -841,7 +846,7 @@ test(
         );
 
         // One folder is taken from her alone: she stays chosen. The session she started in it goes with it, to who is
-        // in charge (`app.ts` `handOver`), which its Remove says first; the one shared with her elsewhere stays.
+        // in charge (`access-changes.ts` `handOver`), which its Remove says first; the one shared with her elsewhere stays.
         await open("people");
         await show("Gina");
         await jump("Gina");
@@ -872,7 +877,7 @@ test(
     "a computer's use record follows live, and links with no switch or column show everybody",
     real,
     async () => {
-        await app.choosePeople(runnerId, []);
+        await app.accessChanges.choosePeople(runnerId, []);
         await open("people");
         await show("Gina");
         assert.deepEqual(
@@ -886,7 +891,7 @@ test(
                 ),
             "the tab receives events",
         );
-        await app.choosePeople(runnerId, [guest.id]);
+        await app.accessChanges.choosePeople(runnerId, [guest.id]);
         await until(
             async () =>
                 (await computerRows()).find(([name]) => name === "Laptop")?.[1] ===
@@ -1042,8 +1047,8 @@ test("an invite on a laptop jumps to its one column and Revoke takes it back", r
     const owners = page;
 
     try {
-        await app.choosePerson(laptop, manager.user.id, true);
-        app.setRight(boss, {
+        await app.accessChanges.choosePerson(laptop, manager.user.id, true);
+        app.accessChanges.setRight(boss, {
             computer: laptop,
             person: manager.user.id,
             right: "manages",
@@ -1104,8 +1109,8 @@ test("an invite on a laptop jumps to its one column and Revoke takes it back", r
             delete (await tx.doc(SessionsDoc)).items[String(session)];
         }, context);
         await app.unlinkRunner(laptop);
-        await app.removeUser(boss, invited.id);
-        await app.removeUser(boss, manager.user.id);
+        await app.accessChanges.removeUser(boss, invited.id);
+        await app.accessChanges.removeUser(boss, manager.user.id);
     }
 });
 
@@ -1162,7 +1167,7 @@ test(
             assert.doesNotMatch(shown.text, /Vera/, "its people are not the owner's to know");
             assert.doesNotMatch(
                 shown.text,
-                /Tools on this computer|Start its runner|At a glance/,
+                /Tools on |Start its runner|At a glance/,
                 "no heading with nothing under it, and no step that is its linker's to take",
             );
 
@@ -1185,7 +1190,7 @@ test(
             await open("computers");
             await show("Gina's desktop");
             app.config.setUsers(ginas, [viewer.id, owner(app).id]);
-            app.setRight(guest, {
+            app.accessChanges.setRight(guest, {
                 computer: ginas,
                 person: owner(app).id,
                 right: "reshares",
@@ -1239,7 +1244,7 @@ test(
 
         try {
             // The owner makes Gina, who linked it, a viewer (`access.ts` `blocked`).
-            app.setAccess(owner(app), guest.id, { role: "viewer" });
+            app.accessChanges.setAccess(owner(app), guest.id, { role: "viewer" });
             assert.equal(app.policy.blocked(ginas), true);
             await open("computers");
             await show("Gina's desktop");
@@ -1299,22 +1304,7 @@ test(
         await flip("Tasks expire with the session");
         await until(() => app.config.server.tasksExpire !== true, "the choice to be taken back");
 
-        // An approval kept on the server is listed nowhere: not here, not on a person, not under a computer.
-        await inPage(`
-            const { store } = await import("/store.js");
-
-            store.set({
-                folderApprovals: [{
-                    session: "901", title: "Some session", folder: "/home/someone/project", computer: "this-server",
-                    lastUser: store.state.me.id, name: "Owner", method: "owner", usedAt: Date.now(), expiresAt: null,
-                    ended: false,
-                }],
-            });
-            await new Promise((resolve) => setTimeout(resolve, 200));
-
-            return JSON.stringify(true);
-        `);
-
+        // No approval kept on the server is listed: put one in the page's store while each page is drawn.
         for (const [sheet, item] of [
             ["settings", "Settings"],
             ["settings", "This server"],
@@ -1323,17 +1313,35 @@ test(
         ] as const) {
             await open(sheet);
             await show(item);
+
+            const { held, text } = await inPage<{ held: boolean; text: string }>(`
+                const { store } = await import("/store.js");
+
+                store.set({
+                    folderApprovals: [{
+                        session: "901", title: "Some session", folder: "/home/someone/project", computer: "this-server",
+                        lastUser: store.state.me.id, name: "Owner", method: "owner", usedAt: Date.now(), expiresAt: null,
+                        ended: false,
+                    }],
+                });
+                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+                return JSON.stringify({
+                    held: store.state.folderApprovals.some((each) => each.title === "Some session"),
+                    text: document.querySelector(".sheet").textContent,
+                });
+            `);
+
+            assert.equal(held, true, `${sheet}: ${item}: the approval is in the store`);
             assert.doesNotMatch(
-                await inPage<string>(
-                    `return JSON.stringify(document.querySelector(".sheet").textContent)`,
-                ),
+                text,
                 /Session approvals|Approvals\s*\d|allowed in the app|Some session/,
                 `${sheet}: ${item}`,
             );
         }
 
         // A computer's page in Settings: how long each person's approvals last, and the computer's own settings: here
-        // its downloads folder, and its tools once the server answers.
+        // its downloads folder, Stop asking, and its tools once the server answers.
         await open("settings");
         await show("This server");
 
@@ -1345,7 +1353,7 @@ test(
         await until(async () => (await titles()).length === 2, "its tools");
         assert.deepEqual(
             await titles(),
-            ["Approvals last", "Tools on this computer"],
+            ["Approvals last", "Tools on this server"],
             "a computer's settings",
         );
         assert.deepEqual(
@@ -1353,12 +1361,25 @@ test(
                 `return JSON.stringify([...document.querySelectorAll(".pages-detail .sheet-pane .setting")].map((each) => [...each.querySelectorAll(".small, button")].map((part) => part.textContent.trim())))`,
             ),
             [
+                ["Name", "Not named. It shows as This server.", "Change"],
                 [
                     "Downloads",
                     "Temporary folder, which can be cleared when the computer restarts",
                     "Change",
                 ],
+                [
+                    "Stop asking on new sessions",
+                    "New sessions in folders given to someone start without their code. Their sessions still lock after their approval time.",
+                    "",
+                ],
             ],
+        );
+        // Between Name and Downloads: the computer's shape, with every shape to choose (`computer-shapes-ui.test.ts`).
+        assert.deepEqual(
+            await inPage<string[]>(
+                `return JSON.stringify([...document.querySelectorAll(".pages-detail .sheet-pane > *")].map((each) => each.dataset.part ?? (each.classList.contains("setting") ? "setting" : "text")))`,
+            ),
+            ["server-name", "computer-shape", "setting", "text", "setting"],
         );
     },
 );
@@ -1422,10 +1443,25 @@ test(
         await until(async () => (await part("input.mono")) === null, "Gina's link to go");
         assert.equal(live(), 0, "used, so nothing is left");
 
-        // The invite sheet no longer signs the owner's device in.
+        // The invite sheet no longer signs the owner's device in, even after its invite is made.
+        const inviteSheet = '.sheet[aria-label="Invite someone"]';
+
+        await inPage(`
+            const { openSheet } = await import("/store.js");
+
+            openSheet({ type: "invite" });
+            return JSON.stringify(true);
+        `);
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(${JSON.stringify(`${inviteSheet} .invite-code-value`)}) !== null)`,
+                ),
+            "the invite code in the Invite sheet",
+        );
         assert.ok(
             !(await inPage<boolean>(
-                `const { openSheet } = await import("/store.js"); openSheet({ type: "invite" }); await new Promise((resolve) => setTimeout(resolve, 400)); return JSON.stringify(document.querySelector(".sheet").textContent.includes("Sign in as me"))`,
+                `return JSON.stringify(document.querySelector(${JSON.stringify(inviteSheet)}).textContent.includes("Sign in as me"))`,
             )),
         );
 
@@ -1578,8 +1614,8 @@ test(
             // Someone else's, as the owner sees it: every group of theirs, in each part of their page.
             await show("Gina");
             await until(
-                async () => (await titles()).some(([title]) => title === "New sessions"),
-                "Gina's New sessions group",
+                async () => (await titles()).some(([title]) => title === "Computers"),
+                "Gina's Computers group",
             );
 
             const places = await titles();
@@ -1594,7 +1630,7 @@ test(
 
             assert.deepEqual(
                 places.map(([title]) => title),
-                ["Computers", "New sessions"],
+                ["Computers"],
             );
             assert.deepEqual(
                 rules.map(([title]) => title),
@@ -1909,14 +1945,14 @@ test(
         const hal = app.config.addUser("Hal", "viewer").user;
         const on = `This server: 0 folders · ${app.sessions(owner(app)).filter((row) => !row.runner && !row.archived && row.createdBy === owner(app).id).length} sessions`;
 
-        await app.welcome(hal.id, owner(app).id);
+        await app.accessChanges.welcome(hal.id, owner(app).id);
         assert.ok(app.sessions(hal).length > 0, "the owner's sessions are shared with Hal");
         assert.deepEqual(await shown("Hal", on), [on, laptop]);
 
         // Its switch takes them back.
         const nothing = "This server: Not chosen";
 
-        await app.choosePerson(THIS_SERVER, hal.id, false);
+        await app.accessChanges.choosePerson(THIS_SERVER, hal.id, false);
         assert.equal(app.sessions(hal).length, 0, "off: nothing of it is his");
         assert.deepEqual(await shown("Hal", nothing), [nothing, laptop]);
 
@@ -1930,11 +1966,11 @@ test(
         });
         const only = "This server: Not chosen · 1 session shared";
 
-        await app.choosePerson(THIS_SERVER, greta.id, true);
+        await app.accessChanges.choosePerson(THIS_SERVER, greta.id, true);
         await app.harness.commit(async (tx) => {
             (await tx.doc(SessionsDoc)).items[String(id)]!.createdBy = greta.id;
         }, context);
-        await app.welcome(hank.id, greta.id);
+        await app.accessChanges.welcome(hank.id, greta.id);
         assert.equal(app.sessions(hank).length, 1, "Greta's session is shared with Hank");
         assert.deepEqual(await shown("Hank", only), [only, laptop]);
     },
@@ -2044,7 +2080,8 @@ test(
             assert.equal(app.config.userById(user.id)?.name, "Nora B");
             assert.equal(await saveOff(), true, "saved: nothing more to save");
 
-            // Account > Access from the rail starts on their own page too.
+            // The rail's Account place (since upstream 0.31's places rail), then its Your name row, opens People on
+            // their own page.
             await inPage(
                 `const { closeSheet } = await import("/store.js"); closeSheet(); return JSON.stringify(true);`,
             );
@@ -2055,8 +2092,25 @@ test(
                     ),
                 "People to close",
             );
-            await clickNavigation(page, { selector: '.desktop-rail [data-nav="account"]' });
-            await clickNavigation(page, { row: "Access" });
+            assert.equal(
+                await inPage<string>(
+                    `return JSON.stringify(document.querySelector('[data-nav="account"]').getAttribute("aria-label"))`,
+                ),
+                "Account",
+            );
+            await inPage(
+                `document.querySelector('[data-nav="account"]').click(); return JSON.stringify(true);`,
+            );
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        `return JSON.stringify([...document.querySelectorAll(".menu-row")].some((each) => each.textContent.startsWith("Your name")))`,
+                    ),
+                "the Account page",
+            );
+            await inPage(
+                `[...document.querySelectorAll(".menu-row")].find((each) => each.textContent.startsWith("Your name")).click(); return JSON.stringify(true);`,
+            );
             await until(
                 async () => (await rows()).includes("sign out"),
                 "their own page from the rail",
@@ -2175,7 +2229,7 @@ test(
 
             // Nor has another person's page, a user's, a viewer's, or the owner's: their title and role line, and no
             // line of what they do. Not under a chat either: Lee has none here, so no page is the chat alone.
-            app.setRight(owner(app), { person: user.id, right: "chats", on: false });
+            app.accessChanges.setRight(owner(app), { person: user.id, right: "chats", on: false });
             await ownPage();
 
             for (const [name, role] of [
@@ -2184,6 +2238,7 @@ test(
                 ["Owner", "owner"],
             ] as const) {
                 await show(name);
+                // For Lee, the loader goes only after the selected person's sharing request finishes.
                 await until(
                     () =>
                         inPage<boolean>(`
@@ -2198,8 +2253,6 @@ test(
                         `),
                     `${name}'s page, loaded`,
                 );
-                // Its parts are drawn: what the page has to say, it says now.
-                await new Promise((resolve) => setTimeout(resolve, 300));
                 assert.deepEqual((await ownLayout()).said, [], `no line of what ${name} does`);
             }
 
@@ -2283,7 +2336,7 @@ test(
         } finally {
             page = owners;
             await Promise.all(made.map((each) => each.closeAll({ final: true })));
-            await app.removeUser(owner(app), user.id);
+            await app.accessChanges.removeUser(owner(app), user.id);
         }
 
         // Someone else's page has no Sign out and no photo buttons, and its line comes under its parts.
@@ -2323,7 +2376,7 @@ test("a viewer's own page shows only their account essentials on a phone", real,
             "base64",
         ),
     );
-    app.setAccess(owner(app), full.user.id, { role: "viewer" });
+    app.accessChanges.setAccess(owner(app), full.user.id, { role: "viewer" });
 
     try {
         page = await theirs.open(1);
@@ -2349,7 +2402,7 @@ test("a viewer's own page shows only their account essentials on a phone", real,
             );
 
             if (user.temporary) {
-                // Give the sheet's authenticator request time to finish before checking that it showed nothing.
+                // A temporary status renders nothing, so this path has no completion marker.
                 await inPage(`
                     const { api } = await import("/store.js");
                     await api("me/authenticator");
@@ -2412,29 +2465,26 @@ test("a viewer's own page shows only their account essentials on a phone", real,
             assert.deepEqual([detail.width, detail.height], [390, 844]);
             assert.deepEqual(detail.wider, [], "nothing on the page is wider than the phone");
 
-            // The cookie ends before sign-out reloads the page. Finish that navigation before signing in again.
-            const signedInAt = await inPage<number>(
-                `return JSON.stringify(performance.timeOrigin)`,
-            );
-
+            // Signing out goes on after the cookie is gone: the app loads its sign-in page (without this mark), which
+            // then goes back past the closed sheet's history entry, a load too. Either would cancel the next pass's
+            // login link, so wait for both.
+            await inPage(`window.beforeSignOut = true; return JSON.stringify(true);`);
             await tap("Sign out");
             await until(
                 () =>
-                    inPage<boolean>(`
-                        return JSON.stringify(
-                            performance.timeOrigin !== ${signedInAt} &&
-                                document.querySelector('[data-part="sign-in"]') !== null &&
-                                (await fetch("/api/me")).status === 401,
-                        );
-                    `).catch(() => false),
+                    inPage<boolean>(`return JSON.stringify(window.beforeSignOut === undefined &&
+                        document.readyState === "complete" &&
+                        history.state?.pocket?.layers === 0 &&
+                        (await import("/store.js")).store.state.me === null &&
+                        (await fetch("/api/me")).status === 401)`).catch(() => false),
                 `${user.name} signed out`,
             );
         }
     } finally {
         page = owners;
         await theirs.closeAll({ final: true });
-        await app.removeUser(owner(app), full.user.id);
-        await app.removeUser(owner(app), temporary.user.id);
+        await app.accessChanges.removeUser(owner(app), full.user.id);
+        await app.accessChanges.removeUser(owner(app), temporary.user.id);
     }
 });
 
@@ -2461,7 +2511,7 @@ test(
 
         /** Tap a button of the page shown. One that shows while its page still saves takes no click: wait for it. */
         const tap = async (label: string) => {
-            const found = `[...document.querySelectorAll(".pages-detail button")].find((each) => (each.getAttribute("aria-label") ?? each.textContent.trim()) === ${JSON.stringify(label)} && !each.disabled)`;
+            const found = `[...document.querySelectorAll(".pages-detail button")].find((each) => (each.getAttribute("aria-label") ?? each.textContent.trim()) === ${JSON.stringify(label)} && !each.disabled && each.getAttribute("aria-disabled") !== "true")`;
 
             await until(
                 () => inPage<boolean>(`return JSON.stringify(${found} !== undefined)`),
@@ -2508,7 +2558,7 @@ test(
             assert.ok(!detail.includes("Keep as viewer"));
             assert.equal(app.config.userById(user.id)?.paused, undefined);
         } finally {
-            await app.removeUser(owner(app), user.id);
+            await app.accessChanges.removeUser(owner(app), user.id);
         }
     },
 );
@@ -2567,7 +2617,7 @@ test(
 
         /** Tap the button of `group` that says `label`, once it is there and takes a click. */
         const press = async (group: string, label: string) => {
-            const found = `[...document.querySelectorAll('.pages-detail ${group} button')].find((each) => each.textContent.trim() === ${JSON.stringify(label)} && !each.disabled)`;
+            const found = `[...document.querySelectorAll('.pages-detail ${group} button')].find((each) => each.textContent.trim() === ${JSON.stringify(label)} && !each.disabled && each.getAttribute("aria-disabled") !== "true")`;
 
             await until(
                 () => inPage<boolean>(`return JSON.stringify(${found} !== undefined)`),
@@ -2582,7 +2632,7 @@ test(
             );
 
         linkAuthenticator(app, user);
-        app.removeAuthenticator(user.id, owner(app));
+        app.accessChanges.removeAuthenticator(user.id, owner(app));
         assert.ok(app.config.userById(user.id)?.paused !== undefined, "paused");
 
         try {
@@ -2654,7 +2704,7 @@ test(
             // The tests share one page: the owner's again, whatever happened.
             page = owners;
             await theirs.closeAll({ final: true });
-            await app.removeUser(owner(app), user.id);
+            await app.accessChanges.removeUser(owner(app), user.id);
         }
     },
 );
@@ -2958,7 +3008,7 @@ test(
             const tias = await theirs.open(1);
 
             /** Their own page in People: what it says of an authenticator, or null when it offers none. */
-            const authenticator = async () => {
+            const authenticator = async ({ temporary }: { temporary: boolean }) => {
                 await page.navigate(`${base}/login?token=${encodeURIComponent(token)}`);
                 await ready();
                 await inPage(
@@ -2972,15 +3022,33 @@ test(
                     "their own page in People",
                 );
 
-                // Once the server has answered what the sheet itself asked.
+                if (temporary) {
+                    // A temporary status renders nothing, so this path has no completion marker.
+                    await inPage(`
+                        const { api } = await import("/store.js");
+
+                        await api("me/authenticator");
+                        await new Promise((resolve) => setTimeout(resolve, 300));
+                        return JSON.stringify(true);
+                    `);
+                } else {
+                    await until(
+                        () =>
+                            inPage<boolean>(
+                                `return JSON.stringify(document.querySelector(".my-authenticator .setting .muted.small") !== null)`,
+                            ),
+                        "the authenticator status and hint",
+                    );
+                }
+
                 return await inPage<string | null>(
-                    `const { api } = await import("/store.js"); await api("me/authenticator"); await new Promise((resolve) => setTimeout(resolve, 300)); return JSON.stringify(document.querySelector(".my-authenticator")?.textContent.replace(/\\s+/g, " ").trim() ?? null)`,
+                    `return JSON.stringify(document.querySelector(".my-authenticator")?.textContent.replace(/\\s+/g, " ").trim() ?? null)`,
                 );
             };
 
             page = tias;
             assert.equal(
-                await authenticator(),
+                await authenticator({ temporary: true }),
                 null,
                 "a temporary account is offered no authenticator",
             );
@@ -3035,7 +3103,7 @@ test(
             // Now their own sheet offers one, and says what it is for.
             page = tias;
             assert.match(
-                (await authenticator()) ?? "",
+                (await authenticator({ temporary: false })) ?? "",
                 /Not linked\s*Link an authenticator app to be made a user, who can prompt\./,
             );
         } finally {
@@ -3061,7 +3129,7 @@ test(
 
         /** Tap a button of the sheet. Wait until it takes a click. */
         const tap = async (label: string, where = ".sheet") => {
-            const found = `[...document.querySelectorAll(${JSON.stringify(where + " button")})].find((each) => (each.getAttribute("aria-label") ?? each.textContent.trim()) === ${JSON.stringify(label)} && !each.disabled)`;
+            const found = `[...document.querySelectorAll(${JSON.stringify(where + " button")})].find((each) => (each.getAttribute("aria-label") ?? each.textContent.trim()) === ${JSON.stringify(label)} && !each.disabled && each.getAttribute("aria-disabled") !== "true")`;
 
             await until(
                 () => inPage<boolean>(`return JSON.stringify(${found} !== undefined)`),
@@ -3080,8 +3148,15 @@ test(
             );
 
         const fitsPhone = async () => {
+            // A sheet that replaces another slides in from the side for a moment (`sheet-handoff`): measured after it.
             assert.deepEqual(
                 await inPage<string[]>(`
+                    const sheet = document.querySelector(".sheet");
+                    await Promise.all(
+                        (sheet?.getAnimations({ subtree: true }) ?? [])
+                            .filter((each) => each.effect?.getComputedTiming().iterations !== Infinity)
+                            .map((each) => each.finished.catch(() => undefined)),
+                    );
                     return JSON.stringify(
                         [...document.querySelectorAll(".sheet, .sheet *")]
                             .filter((each) => each.getBoundingClientRect().right > innerWidth + 0.5 || each.getBoundingClientRect().left < -0.5)
@@ -3189,7 +3264,7 @@ test(
             await page.setViewport(DESKTOP);
 
             if (viewer !== undefined) {
-                await app.removeUser(owner(app), viewer.id);
+                await app.accessChanges.removeUser(owner(app), viewer.id);
             }
         }
     },
@@ -3220,7 +3295,7 @@ test(
         assert.ok(token !== undefined);
         // Chosen for this server, so that starting sessions here is not what keeps her from inviting.
         app.config.setUsers(THIS_SERVER, [...new Set([...chosen, guest.id])]);
-        app.setRight(owner(app), { person: guest.id, right: "invites", on: false });
+        app.accessChanges.setRight(owner(app), { person: guest.id, right: "invites", on: false });
         app.accessChanged();
 
         try {
@@ -3272,7 +3347,11 @@ test(
             // The tests share one page: the owner's again, whatever happened.
             page = owners;
             await theirs.closeAll({ final: true });
-            app.setRight(owner(app), { person: guest.id, right: "invites", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "invites",
+                on: false,
+            });
             app.config.setUsers(THIS_SERVER, chosen);
             app.accessChanged();
         }
@@ -3306,7 +3385,7 @@ test(
         assert.ok(token !== undefined);
         // A session of the owner's, shared with her: she prompts in it, and so may change it.
         app.config.setUsers(THIS_SERVER, [...new Set([...chosen, guest.id])]);
-        app.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: false });
+        app.accessChanges.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: false });
         app.accessChanged();
 
         const id = await newSession(app);
@@ -3346,7 +3425,11 @@ test(
             );
 
             // The owner turns it on for her: her card offers every time, without a reload.
-            app.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: true });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "keepsWarm",
+                on: true,
+            });
             await until(
                 async () => (await card())?.times.length === every.length,
                 "her card to offer the times",
@@ -3356,7 +3439,11 @@ test(
             await until(() => app.sessionMeta(id)?.keepWarm === 1, "the session to be kept warm");
 
             // Taken back: the session keeps its time, and she can only turn it off.
-            app.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "keepsWarm",
+                on: false,
+            });
             await until(
                 async () => (await card())?.times.length === 0,
                 "her card to offer no time",
@@ -3375,7 +3462,11 @@ test(
             // The tests share one page: the owner's again, whatever happened.
             page = owners;
             await theirs.closeAll({ final: true });
-            app.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "keepsWarm",
+                on: false,
+            });
             app.config.setUsers(THIS_SERVER, chosen);
             app.accessChanged();
         }
@@ -3492,8 +3583,8 @@ test("a long folder's sessions scroll in the grid, without moving its tools", re
     };
 
     try {
-        await app.choosePerson(THIS_SERVER, ines.id, true);
-        await app.giveFolders(owner(app), THIS_SERVER, ines.id, [tall]);
+        await app.accessChanges.choosePerson(THIS_SERVER, ines.id, true);
+        await app.accessChanges.giveFolders(owner(app), THIS_SERVER, ines.id, [tall]);
         await more(2);
         await open("people");
         await show("Ines");
@@ -3509,7 +3600,7 @@ test("a long folder's sessions scroll in the grid, without moving its tools", re
         assert.ok(scrolls.last, "the last row is reachable");
         assert.ok(scrolls.toolsStay, "only the grid scrolled");
     } finally {
-        await app.removeUser(owner(app), ines.id);
+        await app.accessChanges.removeUser(owner(app), ines.id);
     }
 });
 
@@ -3520,13 +3611,13 @@ const managerSwitch = '[data-right="manages"] [role="switch"]';
 async function managerCase(name: string): Promise<ReturnType<App["config"]["addUser"]>> {
     const added = app.config.addUser(name, "guest");
 
-    await app.choosePerson(THIS_SERVER, added.user.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, added.user.id, true);
 
     return added;
 }
 
 function grantManagement(person: User): void {
-    app.setRight(owner(app), {
+    app.accessChanges.setRight(owner(app), {
         person: person.id,
         right: "manages",
         on: true,
@@ -3585,7 +3676,7 @@ test(
                 "Keep sessions warm",
             ]);
         } finally {
-            await app.removeUser(owner(app), user.id);
+            await app.accessChanges.removeUser(owner(app), user.id);
         }
     },
 );
@@ -3600,7 +3691,7 @@ test(
         return JSON.stringify([...document.querySelectorAll(${JSON.stringify(HERE + " [data-right]")})].map((row) => {
             const control = row.querySelector('[role="switch"]');
 
-            return { key: row.dataset.right, on: control.getAttribute("aria-checked") === "true", disabled: control.disabled, hint: row.querySelector(".muted").textContent.trim() };
+            return { key: row.dataset.right, on: control.getAttribute("aria-checked") === "true", disabled: control.disabled || control.getAttribute("aria-disabled") === "true", hint: row.querySelector(".muted").textContent.trim() };
         }));
     `);
         const switchOn = (answer: boolean) =>
@@ -3620,7 +3711,7 @@ test(
         }
     `);
         const question =
-            "Let Morgan manage This server? They see and prompt every session there, in any folder, choose who else may use it, change its settings, and set project trust.";
+            "Let Morgan manage this server? They see and prompt every session there, in any folder, choose who else may use it, change its settings, and set project trust.";
 
         try {
             await open("people");
@@ -3648,12 +3739,12 @@ test(
                         (row) =>
                             row.on &&
                             row.disabled &&
-                            row.hint === "Included in Manage this computer.",
+                            row.hint === "Included in Manage this server.",
                     ),
             );
             assert.equal(app.config.rightHolders(THIS_SERVER, "manages").includes(user.id), true);
         } finally {
-            await app.removeUser(owner(app), user.id);
+            await app.accessChanges.removeUser(owner(app), user.id);
         }
     },
 );
@@ -3689,7 +3780,7 @@ test("16: Choose replaces the not-chosen line with the switches", real, async ()
         );
         assert.equal(app.config.server.users?.includes(user.id), true);
     } finally {
-        await app.removeUser(owner(app), user.id);
+        await app.accessChanges.removeUser(owner(app), user.id);
     }
 });
 
@@ -3714,15 +3805,15 @@ test("17: a manager sees the card but not its management switch", real, async ()
     } finally {
         page = owners;
         await Promise.all(made.map((browser) => browser.closeAll({ final: true })));
-        await app.removeUser(owner(app), manager.user.id);
-        await app.removeUser(owner(app), target.user.id);
+        await app.accessChanges.removeUser(owner(app), manager.user.id);
+        await app.accessChanges.removeUser(owner(app), target.user.id);
     }
 });
 
 test("18: a viewer has no computer card even if chosen there", real, async () => {
     const { user } = app.config.addUser("Chosen viewer", "viewer");
 
-    await app.choosePerson(THIS_SERVER, user.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, user.id, true);
 
     try {
         await open("people");
@@ -3730,7 +3821,7 @@ test("18: a viewer has no computer card even if chosen there", real, async () =>
         await showPart("Permissions");
         assert.deepEqual(await ruleCards(), ["Account", "Pi Pocket", "Sign-in"]);
     } finally {
-        await app.removeUser(owner(app), user.id);
+        await app.accessChanges.removeUser(owner(app), user.id);
     }
 });
 
@@ -3756,7 +3847,7 @@ test("19: the computer cards fit a 390 px viewport", real, async () => {
         assert.deepEqual(edges, { width: 390, cards: 2, overflow: [] });
     } finally {
         await page.setViewport(DESKTOP);
-        await app.removeUser(owner(app), user.id);
+        await app.accessChanges.removeUser(owner(app), user.id);
     }
 });
 
@@ -3818,8 +3909,8 @@ test(
         } finally {
             page = owners;
             await Promise.all(made.map((browser) => browser.closeAll({ final: true })));
-            await app.removeUser(owner(app), manager.user.id);
-            await app.removeUser(owner(app), target.user.id);
+            await app.accessChanges.removeUser(owner(app), manager.user.id);
+            await app.accessChanges.removeUser(owner(app), target.user.id);
         }
     },
 );
@@ -3910,10 +4001,7 @@ test(
                 ],
             });
             await showPart("Computers");
-            assert.deepEqual(
-                (await switches()).filter((each) => !each.startsWith("Share my new sessions")),
-                [],
-            );
+            assert.deepEqual(await switches(), []);
             await showPart("Permissions");
 
             // On: her open session offers the wheel without a reload, and she takes it from the owner.
@@ -4018,10 +4106,18 @@ test(
 
         assert.ok(token !== undefined);
         // Gina has none of what a person can be given, and the usual approval time.
-        app.setRight(owner(app), { person: guest.id, right: "managesUsers", on: false });
-        app.setRight(owner(app), { person: guest.id, right: "linksRunners", on: false });
-        app.setRight(owner(app), { person: guest.id, right: "invites", on: false });
-        app.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: false });
+        app.accessChanges.setRight(owner(app), {
+            person: guest.id,
+            right: "managesUsers",
+            on: false,
+        });
+        app.accessChanges.setRight(owner(app), {
+            person: guest.id,
+            right: "linksRunners",
+            on: false,
+        });
+        app.accessChanges.setRight(owner(app), { person: guest.id, right: "invites", on: false });
+        app.accessChanges.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: false });
         app.setApprovalDays(owner(app), guest.id, null);
 
         try {
@@ -4041,17 +4137,24 @@ test(
                 "never ends",
             ]);
 
-            // Her own browser: she may share her new sessions, but may not change the other person's permissions.
+            // Her own browser: she may not change the other person's permissions, and no switch shares her new sessions.
             const ginas = await theirs.open(1);
 
             page = ginas;
             await page.navigate(`${base}/login?token=${encodeURIComponent(token)}`);
             await open("people");
             await show("Vera");
-            await showPart("Computers");
-            assert.deepEqual(await switches(), [
-                "Share my new sessions on This server with Vera: off",
-            ]);
+            // The server has answered what she can give Vera (nothing: the page waits no longer), so "no switch" is
+            // read from the page as it stays.
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        `return JSON.stringify(document.querySelector(".pages-detail .sheet-page-title")?.textContent.trim().startsWith("Vera") === true && document.querySelector(".pages-detail .loader") === null)`,
+                    ),
+                "Vera's page, as Gina reads it, loaded",
+            );
+            assert.deepEqual(await switches(), []);
+            assert.equal(await inPage<boolean>(SHARE_NEW_GONE), true);
             assert.equal(await removable(), false);
 
             // The owner turns it on, after a question.
@@ -4154,7 +4257,11 @@ test(
             assert.match((await asked())[0] ?? "", /^Remove Tom\?/);
 
             // Another who manages users is the owner's alone to change.
-            app.setRight(owner(app), { person: uma.id, right: "managesUsers", on: true });
+            app.accessChanges.setRight(owner(app), {
+                person: uma.id,
+                right: "managesUsers",
+                on: true,
+            });
             await show("Uma");
             await until(async () => (await switches()).length === 0, "Uma's switches to go");
             assert.equal(await removable(), false);
@@ -4174,15 +4281,15 @@ test(
             assert.ok((await switches()).includes("Gina manages users: on"));
             assert.deepEqual(await wider(), []);
 
-            // Taken back: she shares her own new sessions, but can no longer change Vera's permissions.
+            // Taken back: she can no longer change Vera's permissions, and no switch is left on the page.
             page = ginas;
-            app.setRight(owner(app), { person: guest.id, right: "managesUsers", on: false });
-            await until(
-                async () =>
-                    (await switches()).join() ===
-                    "Share my new sessions on This server with Vera: off",
-                "only the new sessions switch remains",
-            );
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "managesUsers",
+                on: false,
+            });
+            await until(async () => (await switches()).length === 0, "no switch remains");
+            assert.equal(await inPage<boolean>(SHARE_NEW_GONE), true);
             assert.equal(await removable(), false);
 
             // Settings, what holds for everyone, is for who manages Pi Pocket: not hers until the owner lets her.
@@ -4193,7 +4300,11 @@ test(
 
             await open("settings");
             assert.equal((await listed()).includes("Settings"), false);
-            app.setRight(owner(app), { person: guest.id, right: "managesServer", on: true });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "managesServer",
+                on: true,
+            });
             await until(async () => (await listed()).includes("Settings"), "Settings to be hers");
             await show("Settings");
             assert.deepEqual(await switches(), [
@@ -4209,7 +4320,11 @@ test(
             );
             await flip("Tasks expire with the session");
             await until(() => app.config.server.tasksExpire !== true, "it to be taken back");
-            app.setRight(owner(app), { person: guest.id, right: "managesServer", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "managesServer",
+                on: false,
+            });
             await until(async () => !(await listed()).includes("Settings"), "Settings to go");
         } finally {
             // The tests share one page: the owner's again, whatever happened.
@@ -4222,8 +4337,16 @@ test(
                 }
             }
 
-            app.setRight(owner(app), { person: guest.id, right: "managesUsers", on: false });
-            app.setRight(owner(app), { person: guest.id, right: "invites", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "managesUsers",
+                on: false,
+            });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "invites",
+                on: false,
+            });
             app.accessChanged();
         }
     },
@@ -4247,8 +4370,8 @@ test(
         const shared = (id: ConversationId) => app.sessionMeta(id)?.sharedWith ?? [];
 
         try {
-            await app.choosePerson(THIS_SERVER, dee.user.id, true);
-            await app.choosePerson(THIS_SERVER, eli.user.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, dee.user.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, eli.user.id, true);
             const first = await startedBy("reach: first", dee.user.id, folder);
             const second = await startedBy("reach: second", dee.user.id, folder);
             const owned = await startedBy("reach: the owner's", owner(app).id, folder, 1);
@@ -4327,7 +4450,13 @@ test(
             await press("Invite Eli to reach: the owner's");
             await until(() => shared(owned).includes(eli.user.id), "the owner's share");
             assert.deepEqual([...shared(owned)].sort(), [dee.user.id, eli.user.id].sort());
-            await app.setFolderLevel(owner(app), THIS_SERVER, eli.user.id, folder, "all");
+            await app.accessChanges.setFolderLevel(
+                owner(app),
+                THIS_SERVER,
+                eli.user.id,
+                folder,
+                "all",
+            );
             await until(
                 async () =>
                     (await gridCells("Eli")).some(
@@ -4352,7 +4481,13 @@ test(
             assert.equal(app.canSee(eli.user, owned), true);
             await press("Invite Eli to reach: first");
             await until(() => shared(first).includes(eli.user.id), "the separate share saved");
-            await app.setFolderLevel(owner(app), THIS_SERVER, eli.user.id, folder, "start");
+            await app.accessChanges.setFolderLevel(
+                owner(app),
+                THIS_SERVER,
+                eli.user.id,
+                folder,
+                "start",
+            );
             await until(
                 () => has("Invite Eli to reach: the owner's"),
                 "the folder no longer gives the owner's session",
@@ -4367,7 +4502,7 @@ test(
             await app.unlinkRunner(laptop);
 
             for (const each of [dee, eli, lin]) {
-                await app.removeUser(owner(app), each.user.id);
+                await app.accessChanges.removeUser(owner(app), each.user.id);
             }
         }
     },
@@ -4491,9 +4626,12 @@ test(
         try {
             mkdirSync(quartz);
             mkdirSync(topaz);
-            await app.choosePerson(THIS_SERVER, ann.user.id, true);
-            await app.choosePerson(THIS_SERVER, ben.user.id, true);
-            await app.giveFolders(owner(app), THIS_SERVER, ben.user.id, [quartz, topaz]);
+            await app.accessChanges.choosePerson(THIS_SERVER, ann.user.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, ben.user.id, true);
+            await app.accessChanges.giveFolders(owner(app), THIS_SERVER, ben.user.id, [
+                quartz,
+                topaz,
+            ]);
 
             // Three that the owner started, and last sent to Pi in two hours, three days, and forty days ago. Two that
             // someone else started, which the owner never sent in. One of Ben's that is archived.
@@ -4811,11 +4949,14 @@ test(
 
         try {
             for (const each of [kay, lou, vee]) {
-                await app.choosePerson(THIS_SERVER, each.user.id, true);
+                await app.accessChanges.choosePerson(THIS_SERVER, each.user.id, true);
             }
 
-            await app.giveFolders(owner(app), THIS_SERVER, kay.user.id, [amber, beryl]);
-            app.setRight(owner(app), {
+            await app.accessChanges.giveFolders(owner(app), THIS_SERVER, kay.user.id, [
+                amber,
+                beryl,
+            ]);
+            app.accessChanges.setRight(owner(app), {
                 computer: THIS_SERVER,
                 person: kay.user.id,
                 right: "reshares",
@@ -4898,14 +5039,14 @@ test(
             );
             page = kays;
             assert.equal((await access(beryl))?.disabled, false, "hers to give while he has none");
-            await app.giveFolder(owner(app), THIS_SERVER, lou.user.id, beryl, true);
+            await app.accessChanges.giveFolder(owner(app), THIS_SERVER, lou.user.id, beryl, true);
             // A folder he has from someone else is not hers to change: no menu for it, not a disabled one.
             await until(
                 async () => (await access(beryl)) === null,
                 "a folder given by someone else has no menu",
             );
             assert.equal((await access(amber))?.disabled, false);
-            app.setRight(owner(app), {
+            app.accessChanges.setRight(owner(app), {
                 computer: THIS_SERVER,
                 person: kay.user.id,
                 right: "reshares",
@@ -4936,110 +5077,9 @@ test(
 
             for (const each of [kay.user, lou.user, vee.user, moe]) {
                 if (each !== undefined) {
-                    await app.removeUser(owner(app), each.id);
+                    await app.accessChanges.removeUser(owner(app), each.id);
                 }
             }
-        }
-    },
-);
-
-test(
-    "a person's New sessions switch shares the next session, also for a giver not in charge",
-    real,
-    async () => {
-        const boss = owner(app);
-        const giver = app.config.addUser("Future giver", "guest");
-        const receiver = app.config.addUser("Future receiver", "viewer").user;
-        const previous = page;
-        const made: Browsers[] = [];
-        const row = `[data-part="share-new"][data-computer="${THIS_SERVER}"]`;
-        const readRow = () =>
-            inPage<{ label: string; on: string; text: string; group: string } | null>(`
-            const row = document.querySelector(${JSON.stringify(row)});
-            const button = row?.querySelector('[role="switch"]');
-
-            return JSON.stringify(button ? {
-                label: button.getAttribute("aria-label"),
-                on: button.getAttribute("aria-checked"),
-                text: row.textContent,
-                group: row.parentElement.querySelector(".group-title").textContent,
-            } : null);
-        `);
-        const label = "Share my new sessions on This server with Future receiver";
-
-        try {
-            await app.choosePerson(THIS_SERVER, giver.user.id, true);
-            await app.choosePerson(THIS_SERVER, receiver.id, true);
-            await app.giveFolders(boss, THIS_SERVER, giver.user.id, [work]);
-            await open("people");
-            await show(receiver.name);
-            await showPart("Computers");
-            await until(async () => (await readRow())?.label === `${label}: off`, "owner's switch");
-
-            page = await ownBrowser(made, giver.token);
-            await open("people");
-            await show(receiver.name);
-            await showPart("Computers");
-            await until(
-                async () => (await readRow())?.label === `${label}: off`,
-                "chosen user's switch",
-            );
-            const off = (await readRow())!;
-
-            assert.equal(off.group, "New sessions");
-            assert.equal(off.on, "false");
-            assert.match(off.text, /Share my new sessions on This server/);
-            assert.match(off.text, /Your new sessions there start private\./);
-            await inPage(`
-                const fetch = window.fetch.bind(window);
-                window.sharingCalls = [];
-                window.fetch = (url, options) => {
-                    if (typeof url === "string" && url.startsWith(${JSON.stringify(`/api/users/${receiver.id}/`)})) {
-                        window.sharingCalls.push(options.method + " " + url.split("/").pop());
-                    }
-
-                    return fetch(url, options);
-                };
-
-                return JSON.stringify(true);
-            `);
-            await tap(`${label}: off`);
-            await until(async () => (await readRow())?.label === `${label}: on`, "switch turns on");
-            assert.deepEqual(await inPage<string[]>("return JSON.stringify(window.sharingCalls)"), [
-                "POST share-new",
-            ]);
-            const on = (await readRow())!;
-
-            assert.equal(on.on, "true");
-            assert.match(
-                on.text,
-                /Each session you start there from now on is shared with Future receiver\./,
-            );
-            const stop = answerRequests(app, () => true);
-
-            try {
-                const id = await inPage<ConversationId>(`
-                const { actions } = await import("/store.js");
-                return JSON.stringify((await actions.createSession(${JSON.stringify(work)})).id);
-            `);
-                const meta = app.sessionMeta(id);
-
-                assert.equal(meta?.createdBy, giver.user.id);
-                assert.deepEqual(meta?.sharedWith, [receiver.id]);
-            } finally {
-                stop();
-            }
-        } finally {
-            page = previous;
-
-            for (const browser of made) {
-                await browser.closeAll({ final: true });
-            }
-
-            await app.choosePerson(THIS_SERVER, giver.user.id, false);
-            await app.choosePerson(THIS_SERVER, receiver.id, false);
-            await app.removeUser(boss, giver.user.id);
-            await app.removeUser(boss, receiver.id);
         }
     },
 );
@@ -5050,7 +5090,7 @@ const checks = () =>
         return JSON.stringify(Object.fromEntries(
             [...document.querySelectorAll(".pages-detail .sel-check > input[aria-label]")].map((each) => [
                 each.getAttribute("aria-label"),
-                (each.indeterminate ? "mixed" : each.checked ? "on" : "off") + (each.disabled ? " (disabled)" : ""),
+                (each.indeterminate ? "mixed" : each.checked ? "on" : "off") + (each.disabled || each.getAttribute("aria-disabled") === "true" ? " (disabled)" : ""),
             ]),
         ));
     `);
@@ -5076,13 +5116,13 @@ const bar = () =>
 
         return JSON.stringify(bar === null ? "" : [
             bar.querySelector(".sel-count").textContent.trim(),
-            ...[...bar.querySelectorAll("button")].map((each) => each.textContent.replace(/\\s+/g, " ").trim() + (each.disabled ? " (disabled)" : "")),
+            ...[...bar.querySelectorAll("button")].map((each) => each.textContent.replace(/\\s+/g, " ").trim() + (each.disabled || each.getAttribute("aria-disabled") === "true" ? " (disabled)" : "")),
         ].join(" | "));
     `);
 
 /** Press the button of the selection's bar that says `text`, once it takes a click; a question it asks is kept, and answered yes. */
 async function inBar(text: string): Promise<void> {
-    const found = `[...document.querySelectorAll('.pages-detail [data-part="select-bar"] button')].find((each) => each.textContent.replace(/\\s+/g, " ").trim() === ${JSON.stringify(text)} && !each.disabled)`;
+    const found = `[...document.querySelectorAll('.pages-detail [data-part="select-bar"] button')].find((each) => each.textContent.replace(/\\s+/g, " ").trim() === ${JSON.stringify(text)} && !each.disabled && each.getAttribute("aria-disabled") !== "true")`;
 
     await until(
         () => inPage<boolean>(`return JSON.stringify(${found} !== undefined)`),
@@ -5144,8 +5184,8 @@ test(
             app.canSee(app.config.userById(pia.id)!, id);
 
         try {
-            await app.choosePerson(THIS_SERVER, pia.id, true);
-            await app.choosePerson(THIS_SERVER, other.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, pia.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, other.id, true);
 
             const one = await startedBy("bulk one", owner(app).id, bulk);
             const two = await startedBy("bulk two zircon", owner(app).id, bulk);
@@ -5308,8 +5348,8 @@ test(
             );
 
             // One a folder still gives her after that: the question says so, and she keeps it.
-            await app.setFolderLevel(owner(app), THIS_SERVER, pia.id, bulk, "start");
-            await app.setFolderLevel(owner(app), THIS_SERVER, pia.id, bulk, "all");
+            await app.accessChanges.setFolderLevel(owner(app), THIS_SERVER, pia.id, bulk, "start");
+            await app.accessChanges.setFolderLevel(owner(app), THIS_SERVER, pia.id, bulk, "all");
             await until(
                 async () => (await bar()).startsWith("0 selected"),
                 "the selection cleared",
@@ -5369,8 +5409,8 @@ test(
             assert.equal(await says("Select"), false);
         } finally {
             await page.setViewport(DESKTOP);
-            await app.removeUser(owner(app), pia.id);
-            await app.removeUser(owner(app), other.id);
+            await app.accessChanges.removeUser(owner(app), pia.id);
+            await app.accessChanges.removeUser(owner(app), other.id);
         }
     },
 );
@@ -5388,14 +5428,14 @@ test(
             app.sessionMeta(id)?.sharedWith ?? [];
 
         try {
-            await app.choosePerson(THIS_SERVER, dee.user.id, true);
-            await app.choosePerson(THIS_SERVER, eli.user.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, dee.user.id, true);
+            await app.accessChanges.choosePerson(THIS_SERVER, eli.user.id, true);
 
             const first = await startedBy("deal: first", dee.user.id);
             const second = await startedBy("deal: second", dee.user.id);
             const third = await startedBy("deal: third", dee.user.id);
 
-            app.setRight(owner(app), {
+            app.accessChanges.setRight(owner(app), {
                 computer: THIS_SERVER,
                 person: dee.user.id,
                 right: "reshares",
@@ -5550,8 +5590,8 @@ test(
         const made: Browsers[] = [];
         const owners = page;
 
-        await app.choosePerson(THIS_SERVER, bea.user.id, true);
-        await app.choosePerson(THIS_SERVER, val.user.id, true);
+        await app.accessChanges.choosePerson(THIS_SERVER, bea.user.id, true);
+        await app.accessChanges.choosePerson(THIS_SERVER, val.user.id, true);
 
         /** The folders whose listing the page asked for, in order, of this test's own (`~` and in `place`). */
         const reads = () =>
@@ -5591,6 +5631,7 @@ test(
                 assert.equal(rows[0], "Open Home false");
                 assert.ok(rows.length > 2, "other folders before it");
                 assert.equal(rows.at(-1), "Open All folders of This server false");
+                // The collapsed row has no permitted folder read on this path until it opens.
                 await new Promise((resolve) => setTimeout(resolve, 300));
                 assert.deepEqual(await reads(), [], "nothing read before it opens");
 
@@ -5736,7 +5777,7 @@ test(
                 await jump("Val");
 
                 // Someone not chosen for a computer is given no folder there: no All folders.
-                await app.choosePerson(THIS_SERVER, val.user.id, false);
+                await app.accessChanges.choosePerson(THIS_SERVER, val.user.id, false);
                 await until(
                     async () => !(await says("All folders")),
                     "no All folders for who is not chosen",
@@ -5749,12 +5790,16 @@ test(
             await show("This server");
             await until(
                 () =>
-                    inPage<boolean>(
-                        `return JSON.stringify(Boolean(document.querySelector('[data-part="read-only"]')));`,
-                    ),
-                "the note for a giver",
+                    inPage<boolean>(`
+                        const detail = document.querySelector(".pages-detail");
+
+                        return JSON.stringify(
+                            detail.querySelector('[data-part="read-only"]') !== null &&
+                                detail.querySelector('[data-part="nothing-to-share"]') !== null,
+                        );
+                    `),
+                "the note for a giver and Bea's sharing answer",
             );
-            await new Promise((resolve) => setTimeout(resolve, 500));
             assert.equal(
                 await inPage<boolean>(
                     `return JSON.stringify(document.querySelector(".ag-all") !== null)`,
@@ -5796,7 +5841,7 @@ test(
 
         const pia = app.config.addUser("Pia", "guest");
 
-        await app.choosePerson(THIS_SERVER, pia.user.id, true);
+        await app.accessChanges.choosePerson(THIS_SERVER, pia.user.id, true);
 
         try {
             await asHome(place, async () => {
@@ -5879,8 +5924,8 @@ test(
             );
         const word = async (name: string) => (await rows())[name]?.split(" · ")[0];
 
-        app.setRight(owner(app), { person: ada.id, right: "managesUsers", on: true });
-        await app.choosePerson(THIS_SERVER, mia.id, true);
+        app.accessChanges.setRight(owner(app), { person: ada.id, right: "managesUsers", on: true });
+        await app.accessChanges.choosePerson(THIS_SERVER, mia.id, true);
         grantManagement(mia);
 
         try {
@@ -5907,13 +5952,29 @@ test(
             assert.match(await line(), /· in charge of This server$/);
 
             // Manage users given and taken back reaches the open tab, with no reload.
-            app.setRight(owner(app), { person: guest.id, right: "managesUsers", on: true });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "managesUsers",
+                on: true,
+            });
             await until(async () => (await word("Gina")) === "admin", "Gina an admin");
-            app.setRight(owner(app), { person: guest.id, right: "managesUsers", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "managesUsers",
+                on: false,
+            });
             await until(async () => (await word("Gina")) === "user", "Gina a user again");
         } finally {
-            app.setRight(owner(app), { person: guest.id, right: "managesUsers", on: false });
-            app.setRight(owner(app), { person: guest.id, right: "invites", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "managesUsers",
+                on: false,
+            });
+            app.accessChanges.setRight(owner(app), {
+                person: guest.id,
+                right: "invites",
+                on: false,
+            });
 
             for (const each of [ada, mia]) {
                 app.config.removeUser(each.id);

@@ -28,7 +28,13 @@ import type { FauxResponseStep, Message } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { AgentDoc, type ConversationId, type TaskId } from "@earendil-works/pi-durable";
 import type { User } from "../src/server/config.ts";
-import { AuthorsDoc, type PrWatch, ScheduleDoc, SessionsDoc } from "../src/server/docs.ts";
+import {
+    AuthorsDoc,
+    FollowsDoc,
+    type PrWatch,
+    ScheduleDoc,
+    SessionsDoc,
+} from "../src/server/docs.ts";
 import { prWatchLine, repoWatchLine } from "../src/server/extensions/pip.ts";
 import { CONTEXT_BLOCK } from "../src/server/entry-format.ts";
 import { quoted } from "../src/server/fence.ts";
@@ -872,7 +878,18 @@ test("a follow's report waits while PiP is off, and comes once it is back", asyn
     await until(() => app.isBusy(session), "the session at work");
     await app.setExtensionEnabled(me, "pip.ts", false);
     await until(() => !app.isBusy(session), "the session's run over", 10_000);
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // The follow decides there is no report while PiP is off (`pip.ts` `#report`): it sleeps to try again, in the report
+    // phase, with nothing sent. That decision is what the asserts below need.
+    const follow = Object.values(
+        (await app.harness.snapshot(FollowsDoc, id, context))?.items ?? {},
+    ).find((each) => each.session === Number(session))!;
+
+    await until(async () => {
+        const state = (await app.harness.getTask(follow.taskId as unknown as TaskId, context))
+            ?.state as { status: string; checkpoint?: { phase?: string } } | undefined;
+
+        return state?.status === "sleeping" && state.checkpoint?.phase === "report";
+    }, "the report held back while PiP is off");
     assert.equal(await reports(), 0, "no report, and no run without PiP's rules, while PiP is off");
     assert.ok(!app.isBusy(id));
 

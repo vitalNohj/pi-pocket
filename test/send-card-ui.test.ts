@@ -108,7 +108,7 @@ const sendEnabled = () =>
     until(
         () =>
             evaluate<boolean>(
-                `!!document.querySelector('.composer button[aria-label="Send"]:enabled')`,
+                `!!document.querySelector('.composer button[data-part="send-button"][data-state="ready"]:enabled')`,
             ),
         "the Send button to enable",
     );

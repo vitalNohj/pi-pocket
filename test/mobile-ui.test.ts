@@ -16,7 +16,8 @@ import {
 } from "./helpers.ts";
 import { clickNavigation } from "./navigation-click.ts";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -46,6 +47,12 @@ const route: FauxResponseStep = (request) => {
         return fauxAssistantMessage([fauxToolCall("browser", JSON.parse(browser[1]!))], {
             stopReason: "toolUse",
         });
+    }
+
+    if (text === "stream-500") {
+        return fauxAssistantMessage([
+            fauxText(`StreamBegin. ${"Inspect the batch of records. ".repeat(3200)}`),
+        ]);
     }
 
     if (text === "fail please") {
@@ -364,7 +371,12 @@ async function expectBrowserToolbar() {
         JSON.stringify(layout),
     );
 
-    for (const name of ["Back", "Reload", "Console", "Close the browser", ...viewportModes]) {
+    // Beside the conversation it closes with ×; over it (a phone), Done takes the person back.
+    const leave = layout.controls.includes("Close the browser")
+        ? "Close the browser"
+        : "Done: back to the conversation";
+
+    for (const name of ["Page back", "Reload", "Console", leave, ...viewportModes]) {
         assert.ok(layout.controls.includes(name), `the ${name} button is visible`);
     }
 }
@@ -447,7 +459,8 @@ test(
                 await expectBrowserSize(id, after, "Fit after both stage dimensions changed");
             }
 
-            await page.click({ selector: browserButton("Close the browser") });
+            // On a phone, Done closes the browser (no ×).
+            await page.click({ selector: browserButton("Done: back to the conversation") });
             await until(
                 () =>
                     inPage<boolean>(
@@ -593,6 +606,107 @@ test("the served SVG icon decodes as an image", real, async () => {
     assert.ok(width > 0 && height > 0, "the icon has image dimensions");
 });
 
+test("Home keeps New in place while sessions arrive", real, async () => {
+    await fresh();
+    await page.setViewport(VIEWPORTS.desktop);
+    assert.ok(await page.waitFor({ selector: ".splash-recent" }));
+    const positions = await inPage<number[][]>(`
+        const { store } = await import("/store.js");
+        const { sessions } = store.state;
+        const at = async (rows, loaded) => {
+            store.set({ sessions: rows, sessionsLoaded: loaded });
+            await new Promise(requestAnimationFrame);
+            const bar = document.querySelector(".splash-actions");
+            return [bar.offsetLeft, bar.offsetTop];
+        };
+        return JSON.stringify([await at([], false), await at([], true), await at(sessions, true)]);
+    `);
+
+    assert.deepEqual(positions[0], positions[1]);
+    assert.deepEqual(positions[1], positions[2]);
+});
+
+test("a sheet enters once per opening, not on a new level or Back", real, async () => {
+    // Read the CSS names even if a slow browser has already finished the animations.
+    const entrance = () =>
+        inPage<string[]>(`
+            const sheet = document.querySelector('.sheet-host .sheet');
+            const scrim = sheet.closest('.overlay');
+
+            return JSON.stringify([getComputedStyle(scrim).animationName, getComputedStyle(sheet).animationName]);
+        `);
+
+    await fresh();
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await tap('.topbar [aria-label="Menu"]');
+    await reach({ sheet: "menu", layers: 1 }, "the menu");
+    const initial = await entrance();
+
+    assert.ok(initial.every((name) => name !== "none"));
+    await clickNavigation(page, { row: "Appearance" });
+    await reach({ sheet: "appearance", layers: 2 }, "Appearance over the menu");
+    assert.deepEqual(await entrance(), ["none", "none"]);
+    await back();
+    await reach({ sheet: "menu", layers: 1 }, "back to the menu");
+    assert.deepEqual(await entrance(), ["none", "none"]);
+    assert.equal(
+        await page.evaluate("return document.activeElement.textContent.trim()"),
+        "Appearance",
+    );
+
+    await page.evaluate(`
+        const { closeSheet, openSheet } = await import('/store.js');
+
+        closeSheet();
+        openSheet({ type: 'menu' });
+    `);
+    assert.deepEqual(await entrance(), initial);
+    await back();
+    await reach({ sheet: null, layers: 0, path: `/s/${first}` }, "back to the conversation");
+});
+
+test(
+    "Pocket Models fits a phone and pairs the cards under Assistant on desktop",
+    real,
+    async () => {
+        await fresh();
+        await page.setViewport({ ...VIEWPORTS.mobile, width: 320 });
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "models" })`);
+        assert.ok(await page.waitFor({ selector: ".models-go" }));
+
+        const layout = () =>
+            inPage<{ rows: number[]; fits: boolean; full: boolean }>(`
+                await document.fonts.ready;
+                const body = document.querySelector(".models-sheet .sheet-body");
+                const hero = body.querySelector(".models-hero");
+                const cards = [...body.querySelectorAll(".models-card")];
+                const fields = [body, ...body.querySelectorAll("dd")];
+
+                return JSON.stringify({
+                    rows: cards.map(card => card.offsetTop),
+                    fits: fields.every(el => el.scrollWidth <= el.clientWidth),
+                    full: hero.offsetWidth === body.querySelector(".models-cards").offsetWidth,
+                });
+            `);
+        const phone = await layout();
+
+        assert.ok(phone.fits && phone.full);
+        assert.equal(new Set(phone.rows).size, 4);
+        await page.setViewport(VIEWPORTS.desktop);
+        const desktop = await layout();
+
+        assert.ok(desktop.fits && desktop.full);
+        const [hush, voice, pulse, guard] = desktop.rows;
+
+        assert.equal(hush, voice);
+        assert.equal(pulse, guard);
+        assert.ok(hush! < pulse!);
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
+        await page.setViewport(VIEWPORTS.mobile);
+    },
+);
+
 test("back closes the open file, then the Files tile, then leaves the session", real, async () => {
     await fresh();
     await tap(row(first));
@@ -608,6 +722,695 @@ test("back closes the open file, then the Files tile, then leaves the session", 
     await reach({ files: false, layers: 0, path: `/s/${first}` }, "back to the conversation");
     await back();
     await reach({ path: "/" }, "back to the list");
+});
+
+test("Escape from a short file search returns to the same part of the tree", real, async () => {
+    const dir = mkdtempSync(join(work, "survey-"));
+
+    for (let i = 0; i < 48; i++) {
+        writeFileSync(join(dir, `station-${i}.ts`), "");
+    }
+
+    const id = await newSession(app, dir);
+    const last = '.ft-row[data-path$="/station-47.ts"]';
+    const offset = `return document.querySelector(".ft-tree").scrollTop`;
+
+    await fresh();
+    await tap(row(id));
+    await reach({ path: `/s/${id}` }, "the survey");
+    await openFiles();
+    assert.ok(await page.waitFor({ selector: last }));
+    await page.evaluate('document.querySelector(".ft-tree").scrollTop = 420');
+    assert.equal(await page.evaluate(offset), "420");
+    await page.type({ selector: ".ft-filter" }, "station-23");
+    assert.ok(await page.waitFor({ selector: ".ft-row.match" }));
+    assert.equal(await page.evaluate(offset), "0");
+    await page.press("Escape");
+    assert.ok(await page.waitFor({ selector: last }));
+    assert.equal(await page.evaluate(offset), "420");
+    await back();
+    await reach({ files: false, layers: 0 }, "back to the survey");
+});
+
+test("clearing a Changes filter restores the file and its reading offset", real, async () => {
+    const cwd = mkdtempSync(join(work, "review-"));
+
+    execFileSync("git", ["init", "-q"], { cwd });
+
+    for (const name of ["first", "second", "third"]) {
+        writeFileSync(join(cwd, `${name}.txt`), "Station notes\n".repeat(42));
+    }
+
+    const id = await newSession(app, cwd);
+    const second = '.dr-file[data-path="second.txt"]';
+    const read = `
+        const file = document.querySelector('${second}');
+        const box = file.closest('.files-body');
+    `;
+    const offset = `return Math.round(file.getBoundingClientRect().top - box.getBoundingClientRect().top)`;
+
+    await fresh();
+    await tap(row(id));
+    await reach({ path: `/s/${id}` }, "the review session");
+    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
+    assert.ok(await page.waitFor({ selector: `${second} .dv-row` }));
+    const before = await page.evaluate(`
+        ${read}
+        file.scrollIntoView({ block: 'start', behavior: 'instant' });
+        box.scrollBy(0, 140);
+        await new Promise(requestAnimationFrame);
+        ${offset}
+    `);
+
+    assert.ok(Number(before) < 0, `start ${before}`);
+    await page.type({ selector: ".dr-filter" }, "absent");
+    assert.ok(await page.waitFor({ selector: ".dr [role=status]" }));
+    await page.press("Escape");
+    assert.ok(await page.waitFor({ selector: second }));
+    assert.equal(await page.evaluate(read + offset), before);
+    await back();
+    await reach({ files: false, layers: 0 }, "back to the session");
+});
+
+test("Changes keeps the reading line on wrap, split and rotation", real, async () => {
+    const cwd = mkdtempSync(join(work, "reflow-"));
+    const text = "Follow the path from the dry dock to the old ferry landing. ".repeat(3);
+
+    execFileSync("git", ["init", "-q"], { cwd });
+    writeFileSync(
+        join(cwd, "harbor.md"),
+        Array.from({ length: 100 }, (_, i) => `${i}. ${text}\n`).join(""),
+    );
+
+    const id = await newSession(app, cwd);
+    const read = `
+        const file = document.querySelector('.dr-file');
+        const box = file.closest('.files-body');
+        const line = file.querySelector('.dv-go[data-n="60"]');
+        const offset = () => Math.round(line.closest('tr').getBoundingClientRect().top -
+            box.getBoundingClientRect().top - file.querySelector('.dv-head').offsetHeight);
+        const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    `;
+
+    const check = async () => {
+        const top = Number(await page.evaluate(`${read} await settle(); return offset()`));
+
+        assert.ok(Math.abs(top - 3) <= 2, `line 60 at ${top}`);
+    };
+
+    await fresh();
+    await goTo(id);
+    await reach({ path: `/s/${id}` }, "the review session");
+    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
+    assert.ok(await page.waitFor({ selector: '.dr .dv-go[data-n="60"]' }));
+    await page.evaluate(`${read}
+        await document.fonts.ready;
+        await settle();
+        box.scrollTop += offset() - 3;
+        line.focus({ preventScroll: true });
+        await settle();
+    `);
+    await page.press("w");
+    await check();
+    await page.press("w");
+    await page.press("s");
+    assert.ok(await page.waitFor({ selector: ".dr .dv-table.split" }));
+    assert.equal(await page.evaluate("return document.activeElement.dataset.n"), "60");
+    await check();
+    await page.press("s");
+    await page.press("s");
+    await page.setViewport({ ...VIEWPORTS.mobile, width: 844, height: 390 });
+    await check();
+    await page.type({ selector: ".dr-filter" }, "absent");
+    assert.ok(await page.waitFor({ selector: ".dr [role=status]" }));
+    await page.setViewport(VIEWPORTS.mobile);
+    await page.press("Escape");
+    assert.ok(await page.waitFor({ selector: '.dr .dv-go[data-n="60"]' }));
+    await check();
+    await back();
+    await reach({ files: false, layers: 0 }, "back to the session");
+});
+
+test(
+    "500-file Changes paints diffs while streaming and restores deep filter offsets",
+    real,
+    async () => {
+        const cwd = mkdtempSync(join(work, "stream500-"));
+        const note = (tag: string) => `${tag}\n`.repeat(40);
+        const git = (...args: string[]) => execFileSync("git", args, { cwd });
+
+        git("init", "-q");
+        writeFileSync(join(cwd, "a-note.txt"), note("SEED_LINE"));
+        git("add", "a-note.txt");
+        git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "init");
+        writeFileSync(join(cwd, "a-note.txt"), note("LIVE_DIFF_V1"));
+
+        for (let i = 0; i < 500; i++) {
+            writeFileSync(join(cwd, `filler${String(i).padStart(3, "0")}.txt`), `Filler ${i}\n`);
+        }
+
+        const id = await newSession(app, cwd);
+
+        const bounded = <T>(label: string, script: string) => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+
+            return Promise.race([
+                inPage<T>(script),
+                new Promise<never>((_, rej) => {
+                    timer = setTimeout(() => rej(new Error(`stalled: ${label}`)), 4000);
+                }),
+            ]).finally(() => clearTimeout(timer));
+        };
+
+        const readState = (label: string) =>
+            bounded<{ diff: string; busy: boolean; text: string }>(
+                label,
+                `
+                const { store } = await import("/store.js");
+                return JSON.stringify({
+                    diff: document.querySelector('.dr-file[data-path="a-note.txt"] .dv-row.add')?.textContent ?? "",
+                    busy: store.state.view.live?.busy === true,
+                    text: document.querySelector(".transcript")?.innerText ?? "",
+                });
+            `,
+            );
+        const noteTop = (label: string) =>
+            bounded<number>(
+                label,
+                `
+                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                const el = document.querySelector('.dr-file[data-path="a-note.txt"]');
+                return JSON.stringify(Math.round(el.getBoundingClientRect().top - el.closest(".files-body").getBoundingClientRect().top));
+            `,
+            );
+
+        await fresh();
+        await goTo(id);
+        await reach({ path: `/s/${id}` }, "the 500-file session");
+        assert.ok(await page.waitFor({ selector: ".changes-button" }));
+
+        let closed = false;
+
+        try {
+            await app.commands.submit(id, owner(app), {
+                text: "stream-500",
+                requestId: crypto.randomUUID(),
+            });
+            await until(
+                async () => (await readState("stream")).text.includes("StreamBegin."),
+                "stream",
+                5000,
+            );
+            await tap(".changes-button");
+            let snap = { diff: "", busy: false, text: "" };
+
+            await until(
+                async () => (snap = await readState("live diff")).diff.includes("LIVE_DIFF_V1"),
+                "live diff",
+                5000,
+            );
+            assert.equal(snap.busy, true, "diff must paint before stream completes");
+            await until(
+                async () => (await readState("advances")).text.length > snap.text.length,
+                "advances",
+                4000,
+            );
+            await page.evaluate(`
+                const el = document.querySelector('.dr-file[data-path="a-note.txt"]');
+                el.scrollIntoView({ block: "start", behavior: "instant" });
+                el.closest(".files-body").scrollBy(0, 240);
+            `);
+            const beforeTop = await noteTop("before filter");
+
+            assert.ok(beforeTop < -180, `deep scroll ${beforeTop}`);
+            await page.type({ selector: ".dr-filter" }, "absent");
+            assert.ok(await page.waitFor({ selector: ".dr [role=status]" }));
+            await page.press("Escape");
+            assert.ok(await page.waitFor({ selector: '.dr-file[data-path="a-note.txt"]' }));
+            assert.ok(
+                Math.abs((await noteTop("after filter")) - beforeTop) <= 2,
+                "deep filter restore",
+            );
+            writeFileSync(join(cwd, "a-note.txt"), note("LIVE_DIFF_V2"));
+            await tap('.dr-actions [aria-label="Refresh"]');
+            await until(
+                async () => (await readState("refresh")).diff.includes("LIVE_DIFF_V2"),
+                "refresh",
+                5000,
+            );
+            await back();
+            await reach({ files: false, layers: 0 }, "back from 500-file Changes");
+            closed = true;
+        } finally {
+            await app.commands.abort(id, owner(app)).catch(() => undefined);
+
+            if (!closed) {
+                await page
+                    .evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`)
+                    .catch(() => undefined);
+            }
+        }
+    },
+);
+
+test(
+    "Changes updates the wide tree when a viewed file changes or matches again",
+    real,
+    async (t) => {
+        const cwd = mkdtempSync(join(work, "viewed-tree-"));
+
+        const write = (name: string, edition: number) => {
+            const path = join(cwd, name);
+
+            writeFileSync(path, `edition ${edition} of note\n`);
+            utimesSync(path, 1_700_000_000, 1_700_000_000);
+        };
+
+        execFileSync("git", ["init", "-q"], { cwd });
+        write("apple.txt", 1);
+        write("berry.txt", 1);
+
+        const id = await newSession(app, cwd);
+
+        type FileState = {
+            seen: boolean;
+            tail: string;
+            checked: boolean;
+            stale: boolean;
+            folded: boolean;
+            text: string;
+        };
+
+        const flags = ({ seen, tail, checked, stale, folded }: FileState) => ({
+            seen,
+            tail,
+            checked,
+            stale,
+            folded,
+        });
+        const snapshot = () =>
+            inPage<{ summary: string; apple: FileState; berry: FileState }>(`
+                const read = (name) => {
+                    const card = document.querySelector(\`.dr-file[data-path="\${name}"]\`);
+                    const row = document.querySelector(\`.dr.wide .dr-row[title="\${name}"]\`);
+
+                    return {
+                        seen: row?.classList.contains("seen") ?? false,
+                        tail: row?.querySelector(".dr-tail")?.textContent ?? "",
+                        checked: card?.querySelector(".dv-viewed input")?.checked ?? false,
+                        stale: card?.querySelector(".dv-chip.warn") !== null,
+                        folded: card?.querySelector(".dv.folded") !== null,
+                        text: card?.querySelector(".dv-table")?.textContent ?? "",
+                    };
+                };
+
+                return JSON.stringify({
+                    summary: document.querySelector(".dr-viewed")?.textContent ?? "",
+                    apple: read("apple.txt"),
+                    berry: read("berry.txt"),
+                });
+            `);
+
+        await fresh();
+        await page.setViewport(VIEWPORTS.tablet);
+        await goTo(id);
+        await reach({ path: `/s/${id}` }, "the viewed-tree session");
+        let closed = false;
+
+        t.after(async () => {
+            if (!closed) {
+                await page
+                    .evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`)
+                    .catch(() => undefined);
+            }
+        });
+        await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
+        assert.ok(await page.waitFor({ selector: '.dr.wide .dr-row[title="apple.txt"]' }));
+        assert.ok(await page.waitFor({ selector: '.dr-file[data-path="berry.txt"] .dv-row' }));
+
+        await tap('.dr-file[data-path="apple.txt"] .dv-viewed');
+        await tap('.dr-file[data-path="berry.txt"] .dv-viewed');
+        await until(
+            async () => (await snapshot()).summary === "2 of 2 viewed",
+            "both files marked viewed",
+        );
+
+        let state = await snapshot();
+
+        assert.equal(state.apple.seen, true);
+        assert.equal(state.berry.seen, true);
+
+        // Replace apple.txt with equal-size text and the same mtime, then Refresh (no new entry).
+        write("apple.txt", 2);
+        await tap('.dr-actions [aria-label="Refresh"]');
+        await until(
+            async () => (await snapshot()).apple.text.includes("edition 2"),
+            "apple.txt reloaded with edition 2",
+        );
+        state = await snapshot();
+        assert.equal(state.summary, "1 of 2 viewed");
+        assert.deepEqual(
+            flags(state.apple),
+            { seen: false, tail: "+1", checked: false, stale: true, folded: false },
+            "changed file clears its tree checkmark and reopens as changed",
+        );
+        assert.equal(state.berry.seen, true);
+
+        write("apple.txt", 1);
+        write("berry.txt", 2);
+        await tap('.dr-actions [aria-label="Refresh"]');
+        await until(async () => {
+            const next = await snapshot();
+
+            return next.berry.text.includes("edition 2") && next.apple.folded;
+        }, "swapped editions reloaded");
+        state = await snapshot();
+        assert.equal(state.summary, "1 of 2 viewed", "totals stay equal across the swap");
+        assert.deepEqual(
+            flags(state.apple),
+            { seen: true, tail: "", checked: true, stale: false, folded: true },
+            "reverted file regains its tree checkmark from the preserved mark",
+        );
+        assert.deepEqual(
+            flags(state.berry),
+            { seen: false, tail: "+1", checked: false, stale: true, folded: false },
+            "newly stale file clears its tree checkmark even when totals stay equal",
+        );
+
+        writeFileSync(join(cwd, "apple.txt"), "edition 1 of note\nsecond line\n");
+        // Changes looks again on its own after tool results, when the page shows again, and every 30 s
+        // (`changes-live.js`), not after every entry: the page showing again is the quickest of these.
+        await page.evaluate(`document.dispatchEvent(new Event("visibilitychange"))`);
+        await until(
+            async () => (await snapshot()).apple.text.includes("second line"),
+            "apple.txt reloaded automatically",
+        );
+        state = await snapshot();
+        assert.equal(state.summary, "0 of 2 viewed");
+        assert.deepEqual(
+            flags(state.apple),
+            { seen: false, tail: "+2", checked: false, stale: true, folded: false },
+            "automatic update clears the tree checkmark and shows the updated line count",
+        );
+        await back();
+        await reach({ files: false, layers: 0 }, "back from viewed-tree Changes");
+        closed = true;
+    },
+);
+
+function focusedField() {
+    return inPage(`
+        const box = document.activeElement;
+
+        return JSON.stringify([box.value, box.selectionStart, box.selectionEnd]);
+    `);
+}
+
+function waitPanePopin() {
+    return page.evaluate(`
+        await new Promise(requestAnimationFrame);
+        const pane = document.querySelector(".pane");
+        const popins = (pane?.getAnimations() ?? []).filter((each) => each.animationName === "popin");
+
+        await Promise.allSettled(popins.map((each) => each.finished));
+    `);
+}
+
+test("Alt+E sends typing to Go to file and returns to the selected draft", real, async () => {
+    const id = await newSession(app);
+    const draft = "Compare these steps";
+
+    await fresh();
+    await tap(row(id));
+    await reach({ path: `/s/${id}` }, "the session");
+    await page.setViewport(VIEWPORTS.desktop);
+    assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+    await waitPanePopin();
+    await page.type({ selector: ".composer textarea" }, draft);
+    await page.evaluate(`document.activeElement.setSelectionRange(8, 13)`);
+    await page.press("Alt+E");
+    await reach({ files: true, layers: 0 }, "the Files dock");
+    await page.type(undefined, "read", { append: true });
+    assert.equal(await page.evaluate(`return document.activeElement.value`), "read");
+    assert.ok(await page.waitFor({ selector: '.ft-row.match[title="README.md"]' }));
+    await page.press("Alt+E");
+    await reach({ files: false }, "back to the draft");
+    assert.deepEqual(await focusedField(), [draft, 8, 13]);
+});
+
+test(
+    "resizing Files keeps typing in its filter until Alt+E returns to the draft",
+    real,
+    async () => {
+        const id = await newSession(app);
+        const resize = (width: number) => page.setViewport({ ...VIEWPORTS.desktop, width });
+
+        await fresh();
+        await tap(row(id));
+        await resize(1099);
+        assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+        await waitPanePopin();
+        await page.type({ selector: ".composer textarea" }, "Keep this draft");
+        await page.evaluate(`document.activeElement.setSelectionRange(5, 9)`);
+        await page.press("Alt+E");
+        await reach({ files: true, layers: 1 }, "Files over the draft");
+        await page.type(undefined, "fe", { append: true });
+        await page.press("ArrowLeft");
+        await resize(1100);
+        await reach({ files: true, layers: 0 }, "Files beside the draft");
+        await page.type(undefined, "i", { append: true });
+        assert.deepEqual(await focusedField(), ["fie", 2, 2]);
+        await resize(1099);
+        await reach({ files: true, layers: 1 }, "Files over the draft again");
+        await page.type(undefined, "l", { append: true });
+        assert.deepEqual(await focusedField(), ["file", 3, 3]);
+        await page.press("Alt+E");
+        await reach({ files: false, layers: 0 }, "the selected draft");
+        assert.deepEqual(await focusedField(), ["Keep this draft", 5, 9]);
+    },
+);
+
+// The desktop menu is always a dropdown over the session (#88): it is never docked beside it, at any width.
+test("the menu does not stay as a closing modal when Files replaces it", real, async () => {
+    await fresh();
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await page.setViewport({ ...VIEWPORTS.desktop, width: 1200 });
+    await tap('.topbar [aria-label="Menu"]');
+
+    assert.ok(
+        await page.waitFor({
+            selector: '.sheet-host[data-navigation="over"] .sheet[role="dialog"]',
+        }),
+    );
+    // Files opens at once; the menu over the session leaves as a sheet does, and then is gone.
+    const replaced = await inPage(`
+        document.querySelector('.sheet-host [data-place="files"]').click();
+        await new Promise(requestAnimationFrame);
+
+        return JSON.stringify(!!document.querySelector('.files-tile') &&
+            !document.querySelector('.sheet-host:not(.leaving)'));
+    `);
+
+    assert.equal(replaced, true);
+    await until(
+        async () =>
+            (await inPage<boolean>(
+                `return JSON.stringify(!document.querySelector('.sheet-host'))`,
+            )) === true,
+        "the menu gone",
+    );
+    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`);
+});
+
+test("a swipe reversed at lift leaves Files open", real, async () => {
+    await fresh();
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await openFiles();
+    await reach({ files: true, layers: 1 }, "the Files tile");
+    const state = await inPage(`
+        const target = document.querySelector(".files-tile");
+        const fire = (type, clientX) => {
+            const finger = new Touch({ target, identifier: 1, clientX, clientY: 310 });
+
+            target.dispatchEvent(new TouchEvent(type, {
+                bubbles: true,
+                changedTouches: [finger],
+                touches: type === "touchend" ? [] : [finger],
+            }));
+        };
+
+        fire("touchstart", 70);
+        fire("touchmove", 190);
+        const moved = target.style.translate !== "";
+
+        // The browser can send the last position only with touchend.
+        fire("touchend", 83);
+        await new Promise(requestAnimationFrame);
+
+        return JSON.stringify([moved, target.style.translate, target.isConnected && !target.inert]);
+    `);
+
+    assert.deepEqual(state, [true, "", true]);
+    await back();
+    await reach({ files: false, layers: 0 }, "the conversation");
+});
+
+test("the Files dock releases its space and reverses in place", real, async () => {
+    await fresh();
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await page.setViewport({ ...VIEWPORTS.desktop, width: 1100, height: 560 });
+    assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+    const checks = await inPage(`
+        const { setFilesOpen } = await import("/files-panel.js");
+        const { setPrefs, prefs } = await import("/theme.js");
+        const { motion } = prefs();
+        const frame = () => new Promise(requestAnimationFrame);
+        const pane = document.querySelector(".pane");
+        const wide = pane.offsetWidth;
+
+        try {
+            setPrefs({ motion: "full" });
+            setFilesOpen(true, "files");
+            await frame();
+            await frame();
+            const dock = document.querySelector(".files-tile");
+            const tree = dock.querySelector(".ft-pane");
+            const width = dock.offsetWidth;
+            const fits = pane.offsetWidth >= 320 && dock.offsetLeft + width <= innerWidth;
+
+            setFilesOpen(false);
+            await frame();
+            const floats = dock.isConnected && dock.inert && dock.offsetWidth === width;
+            const released = pane.offsetWidth === wide;
+
+            setFilesOpen(true);
+            await frame();
+            const reversed = tree.isConnected && !dock.inert && pane.offsetWidth < wide;
+
+            setPrefs({ motion: "reduced" });
+            setFilesOpen(false);
+            await frame();
+
+            return JSON.stringify({ fits, floats, released, reversed, gone: !dock.isConnected });
+        } finally {
+            setFilesOpen(false);
+            setPrefs({ motion });
+        }
+    `);
+
+    assert.deepEqual(checks, {
+        fits: true,
+        floats: true,
+        released: true,
+        reversed: true,
+        gone: true,
+    });
+});
+
+test("Files keeps the reading line in a paragraph taller than the screen", real, async () => {
+    const id = await newSession(app);
+
+    await say(app, id, "Describe the coast.");
+    await fresh();
+    await page.setViewport({ ...VIEWPORTS.desktop, width: 1460, height: 760 });
+    await goTo(id);
+    assert.ok(await page.waitFor({ selector: ".reply .md p" }));
+    const positions = await inPage<number[]>(`
+        const { setFilesOpen } = await import("/files-panel.js");
+        const frame = () => new Promise(requestAnimationFrame);
+        const pane = document.querySelector(".scroller");
+        const paragraph = pane.querySelector(".reply .md p");
+        const text = "A headland of pale sandstone separates the beaches. ".repeat(120);
+        paragraph.textContent = text + text;
+        const word = document.createRange();
+        word.setStart(paragraph.firstChild, text.length);
+        word.collapse(true);
+        const line = () => Math.round(word.getBoundingClientRect().top - pane.getBoundingClientRect().top);
+        await document.fonts.ready;
+        // Measured at rest: the pane's entrance scales it, which moves the line with no scroll.
+        await Promise.all(
+            document
+                .getAnimations()
+                .filter((each) => each.effect?.getComputedTiming().endTime !== Infinity)
+                .map((each) => each.finished.catch(() => {})),
+        );
+        await frame();
+        await frame();
+        pane.scrollTop += line() - 4;
+        await frame();
+        await frame();
+        const before = line();
+        setFilesOpen(true, "files");
+        await frame();
+        await frame();
+        const during = line();
+        setFilesOpen(false);
+        await frame();
+        await frame();
+        return JSON.stringify([before, during, line()]);
+    `);
+
+    assert.ok(
+        positions.every((y) => Math.abs(y - 4) <= 25),
+        positions.join(", "),
+    );
+});
+
+test("Mention returns from the file and tree to the visible draft", real, async () => {
+    const id = await newSession(app);
+
+    await fresh();
+    await tap(row(id));
+    await reach({ path: `/s/${id}` }, "the session");
+    assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+    await page.type({ selector: ".composer textarea" }, "Read the opening of ");
+    await openFiles();
+    await tap('.ft-row[data-path$="/README.md"]');
+    await reach({ file: "README.md", layers: 2 }, "the file over the tree");
+    await tap('.file-tools [title="Mention it in the message box"]');
+    await reach({ path: `/s/${id}`, files: false, layers: 0 }, "back to the conversation");
+    await until(
+        () =>
+            inPage<boolean>(`
+                const box = document.querySelector(".composer textarea");
+                const r = box.getBoundingClientRect();
+
+                return JSON.stringify(document.activeElement === box &&
+                    document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === box &&
+                    box.value === "Read the opening of @README.md " &&
+                    box.selectionStart === box.value.length && box.selectionEnd === box.value.length);
+            `),
+        "one mention in the visible message box, with the caret after it",
+    );
+    await back();
+    await reach({ path: "/" }, "back to the list");
+});
+
+test("Assistant opens with the focused setup action in view on a short phone", real, async () => {
+    await fresh();
+
+    try {
+        await page.setViewport({ ...VIEWPORTS.mobile, width: 568, height: 320 });
+        await tap('[data-assistant-trigger="rail"]');
+        assert.ok(await page.waitFor({ selector: ".assistant-overlay.is-open" }));
+        const visible = await inPage<boolean>(`
+            const action = document.querySelector(".assistant-notice button");
+            const rect = action.getBoundingClientRect();
+            const x = rect.left + rect.width / 2;
+
+            return JSON.stringify(document.activeElement === action &&
+                action.contains(document.elementFromPoint(x, rect.top + 2)) &&
+                action.contains(document.elementFromPoint(x, rect.bottom - 2)));
+        `);
+
+        assert.ok(visible, "the setup action has focus and is visible from top to bottom");
+    } finally {
+        await page.evaluate(`(await import("/assistant-mode.js")).closeAssistant()`);
+        await fresh();
+    }
 });
 
 test(
@@ -643,9 +1446,15 @@ test(
             return JSON.stringify({ width: Math.round(rect.width), height: Math.round(rect.height), label: button.innerText.trim() });
         `);
 
+        // A square icon, the size of the top bar's other buttons (34 px in Pocket's look).
+        const others = await inPage<number[]>(`
+            const other = document.querySelector('.topbar button[aria-label="Files"]').getBoundingClientRect();
+            return JSON.stringify([Math.round(other.width), Math.round(other.height)]);
+        `);
+
         assert.deepEqual(
             button,
-            { width: 36, height: 36, label: "" },
+            { width: others[0], height: others[1], label: "" },
             "the menu button is an icon",
         );
         await page.click({ selector: menu });
@@ -758,21 +1567,23 @@ test(
                     }));
             `);
 
+        // 0.36's phone list: 44 px search and tabs under a 40 px head, and 44 px rows at the default density ("Keep a
+        // full tap"). The rail floats over the bottom edge, with 48 px places.
         assert.deepEqual(
             (await boxes(".home-list .session-row > .session"))[0],
-            [12, 187, 366, 40],
+            [12, 212, 366, 44],
         );
         assert.deepEqual(await boxes(".mobile-rail .rail-place"), [
-            [8, 796, 72, 44],
-            [84, 796, 72, 44],
-            [159, 796, 72, 44],
-            [235, 796, 72, 44],
-            [310, 796, 72, 44],
+            [15, 783, 70, 48],
+            [87, 783, 70, 48],
+            [160, 783, 70, 48],
+            [232, 783, 70, 48],
+            [305, 783, 70, 48],
         ]);
         await goTo(first);
         await reach({ path: `/s/${first}` }, "the session");
         assert.ok(await page.waitFor({ selector: '.topbar [aria-label="Menu"]' }));
-        assert.deepEqual(await boxes('.topbar [aria-label="Menu"]'), [[340, 7, 44, 44]]);
+        assert.deepEqual(await boxes('.topbar [aria-label="Menu"]'), [[338, 8, 44, 44]]);
         assert.equal(
             await inPage<string>(
                 `return JSON.stringify(document.querySelector('.topbar [aria-label="Menu"]').innerText.trim())`,
@@ -1048,8 +1859,14 @@ test(
             ),
         );
 
+        // The rail floats a few pixels over the bottom edge (Pocket's look).
+        const railBottom = await inPage<number>(
+            `return JSON.stringify(document.querySelector('${rail}').getBoundingClientRect().bottom)`,
+        );
+
         assert.ok(
-            buttons[0]!.y + buttons[0]!.height >= VIEWPORTS.mobile.height - 12,
+            railBottom >= VIEWPORTS.mobile.height - 12 &&
+                buttons[0]!.y + buttons[0]!.height <= railBottom,
             "the rail is at the bottom edge",
         );
 
@@ -1287,7 +2104,8 @@ test("failed replies show the stored message time", real, async () => {
     await until(
         () =>
             inPage<boolean>(`
-                const error = document.querySelector(".reply .error-box > div:first-child");
+                // 0.35: a heading, then the provider's words.
+                const error = document.querySelector(".reply .error-box > strong + div");
                 return JSON.stringify(error?.textContent === "Scripted request failed.");
             `),
         "the failed reply",
@@ -1880,6 +2698,7 @@ test(
             })()`);
 
         try {
+            // By default (on since the live trial), the newest call alone shows the card.
             await until(async () => (await cards()) === 1, "one card, at the newest call");
             assert.equal(
                 await inPage<string>(`
@@ -1974,6 +2793,8 @@ test(
         await page.setViewport(VIEWPORTS.desktop);
         await page.evaluate(`
         (await import("/person-storage.js")).personStorage.set("pip.draft", "a draft");
+        // Not tried again here: as after its 90 seconds, the words are given back.
+        (await import("/outbox.js")).sendLimits.waits = [1e6];
         const fetched = window.fetch;
         window.fetch = (url, init) =>
             String(url).endsWith("/submit") ? Promise.reject(new TypeError("offline")) : fetched(url, init);
@@ -2675,7 +3496,8 @@ test(
 
                 return JSON.stringify({
                     frames,
-                    enter: document.querySelectorAll('[data-part="transcript"] .user-row.enter').length,
+                    // Someone else's message enters; one this person sent enters as sent (0.35).
+                    enter: document.querySelectorAll('[data-part="transcript"] .user-row:is(.enter, .sent)').length,
                     came: text.includes(${JSON.stringify(long(n + 1))}),
                     held,
                 });
@@ -2739,6 +3561,124 @@ test(
         }
     },
 );
+test("a delayed Chat send clears only the draft it sent", real, async () => {
+    await fresh();
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await tap(".topbar .people-button");
+    assert.ok(await page.waitFor({ selector: ".chat-compose textarea" }));
+    const results = await inPage<string[][]>(`
+        const { actions, drafts, store } = await import("/store.js");
+        const chat = actions.chat;
+        const box = document.querySelector(".chat-compose textarea");
+        const button = document.querySelector(".chat-compose .send");
+        const tick = () => new Promise(requestAnimationFrame);
+        const edit = async (value) => {
+            box.value = value;
+            box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+            await tick();
+        };
+        const results = [];
+
+        try {
+            for (const replacement of ["next", "sent", null]) {
+                let finish;
+
+                actions.chat = () => new Promise((resolve) => { finish = resolve; });
+                await edit("sent");
+                button.click();
+                await tick();
+
+                if (replacement !== null) {
+                    await edit("");
+                    await edit(replacement);
+                }
+
+                finish({ ok: true });
+                await tick();
+                results.push([box.value, drafts.get("chat-" + store.state.conversationId)]);
+            }
+        } finally {
+            actions.chat = chat;
+        }
+
+        return JSON.stringify(results);
+    `);
+
+    assert.deepEqual(results, [
+        ["next", "next"],
+        ["sent", "sent"],
+        ["", ""],
+    ]);
+});
+
+test(
+    "a Chat notification focuses the docked Chat, an ordinary visit focuses Pi",
+    real,
+    async () => {
+        await fresh();
+        await page.setViewport(VIEWPORTS.desktop);
+        const session = `${base}/s/${first}`;
+        const focused = (selector: string) =>
+            inPage<boolean>(`return JSON.stringify(document.activeElement.matches("${selector}"))`);
+
+        await page.navigate(`${session}?chat=1`);
+        await until(() => focused(".chat-compose textarea"), "focus in Chat");
+        assert.equal(
+            await page.evaluate("return location.pathname + location.search"),
+            `/s/${first}`,
+        );
+
+        await page.navigate(session);
+        await until(() => focused(".composer textarea"), "focus in Pi's box");
+        assert.ok(await page.waitFor({ selector: ".people .chat-compose" }));
+        await tap(".people-head button");
+        await fresh();
+    },
+);
+
+test("Chat keeps the active mention and the field visible in a short sheet", real, async () => {
+    await fresh();
+    await page.setViewport({ width: 568, height: 320, scale: 1, mobile: true });
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await tap(".topbar .people-button");
+    assert.ok(await page.waitFor({ selector: ".chat-compose textarea" }));
+    await page.evaluate(`
+        const { store } = await import("/store.js");
+        const names = ["Jo", "Kay", "Lia", "Max", "Noor"];
+        const users = names.map(name => ({ name, id: name, role: "guest" }));
+
+        store.set({ users: [store.state.me, ...users] });
+        await new Promise(requestAnimationFrame);
+        const box = document.querySelector(".chat-compose textarea");
+
+        box.focus();
+        box.value = "@";
+        box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    `);
+    await page.press("ArrowUp");
+    await until(
+        () =>
+            inPage<boolean>(`
+                const box = document.activeElement;
+                const option = document.getElementById(box.getAttribute("aria-activedescendant"));
+                const visible = (element) => {
+                    const r = element.getBoundingClientRect();
+
+                    return [2, r.height - 2].every(y =>
+                        element.contains(document.elementFromPoint(r.x + r.width / 2, r.top + y)));
+                };
+
+                return JSON.stringify(!!option && option.textContent.includes("Noor") &&
+                    visible(option) && visible(box) && visible(document.querySelector(".chat-compose .send")));
+            `),
+        "the last mention, Chat field and Send button",
+    );
+    await page.press("Enter");
+    assert.equal(await page.evaluate("return document.activeElement.value"), "@Noor ");
+    await fresh();
+});
 
 test("a session no longer shared is not kept, whatever the tab hears first", real, async () => {
     const other = await newSession(app);
@@ -2832,7 +3772,9 @@ test("a session no longer shared is not kept, whatever the tab hears first", rea
             "the session, from the server",
         );
 
-        app.setAccess(owner(app), guest.user.id, { sessions: [String(other)] });
+        // The owner stops sharing it: the tab hears its new rights and list, not that the session is missing. Wherever
+        // it goes then, nothing of the session is kept.
+        app.accessChanges.setAccess(owner(app), guest.user.id, { sessions: [String(other)] });
         await until(
             async () =>
                 (await inPage<boolean>(`
@@ -2857,6 +3799,46 @@ test("a session no longer shared is not kept, whatever the tab hears first", rea
         page = owners;
         app.config.removeUser(guest.user.id);
     }
+});
+
+test("finishing streamed Markdown keeps a selection across unchanged blocks", real, async () => {
+    await fresh();
+    await goTo(first);
+    const kept = await inPage<boolean[]>(`
+        const { h, render } = await import("preact");
+        const { Markdown } = await import("/ui.js");
+        const box = document.body.appendChild(document.createElement("div"));
+        const selection = getSelection();
+        const draw = (text, cache, conversationId = 1) =>
+            render(h(Markdown, { text, cache, conversationId }), box);
+        const text = "Take the **ridge**.\\n\\nUse the *boardwalk*.\\n\\nReturn by";
+        const results = [];
+        for (const backwards of [false, true]) {
+            draw(text, false);
+            const start = box.querySelector("strong").firstChild;
+            const end = box.querySelector("em").firstChild;
+            const [anchor, focus] = backwards ? [end, start] : [start, end];
+            selection.setBaseAndExtent(anchor, 1, focus, 3);
+            const selected = selection.toString();
+            draw(text + " noon.", true);
+            results.push(selected.length > 0 && selection.toString() === selected &&
+                selection.anchorNode === anchor && selection.focusNode === focus &&
+                box.textContent.includes("noon."));
+        }
+        draw("See [map][link].", false);
+        selection.selectAllChildren(box.querySelector("p"));
+        draw("See [map][link].\\n\\n[link]: https://example.org/", true);
+        results.push(box.querySelector("a")?.textContent === "map");
+        draw(text, false);
+        selection.selectAllChildren(box.querySelector("strong"));
+        draw(text, true, 2);
+        results.push(selection.isCollapsed && !box.querySelector(".md-part"));
+        render(null, box);
+        box.remove();
+        return JSON.stringify(results);
+    `);
+
+    assert.deepEqual(kept, [true, true, true, true]);
 });
 
 test("the sanitizer still takes out what is unsafe, every time", real, async () => {
@@ -2927,7 +3909,18 @@ test("a call's mark keeps its circle while it waits for an approval", real, asyn
                 padding: shape.paddingTop, border: shape.borderTopWidth, size });
         `);
 
-    await until(async () => (await mark()) !== null, "the call waiting", 20_000);
+    // The approval card repeats the command, so its step arrives folded under "Pending command": open it.
+    await until(
+        async () =>
+            (await mark()) !== null ||
+            (await inPage<boolean>(`
+                const head = document.querySelector('[data-part="activity-head"][aria-expanded="false"]');
+                head?.click();
+                return JSON.stringify(false);
+            `)),
+        "the call waiting",
+        20_000,
+    );
     const shape = await mark();
 
     // The circle is the size the look gives every step mark (19px in the app's own, 20px in Pocket's).
@@ -3005,7 +3998,7 @@ test(
                 card: card && {
                     title: card.querySelector(".approval-ask").textContent.trim(),
                     buttons: [...card.querySelectorAll(".approval-actions button")].map((each) => each.textContent.trim()),
-                    note: /Only whoever is in charge of this computer can allow your command\. You can deny it\./.test(card.textContent),
+                    note: /Only whoever is in charge of this server can allow your command\. You can deny it\./.test(card.textContent),
                 },
                 waiting: waiting && [waiting.querySelector(".muted").textContent.trim(), waiting.querySelector("button").textContent.trim()],
                 entries: [...document.querySelectorAll(".shell-row:not(.pending)")].map((each) => each.querySelector(".shell-head .muted").textContent.trim()),
@@ -3101,7 +4094,7 @@ test(
             assert.equal(readFileSync(ran, "utf8"), "typed\n", "the cancelled one did not run");
 
             // With Allow their own calls on for her here, she allows her own: the guard still asks first.
-            app.setRight(owner(app), {
+            app.accessChanges.setRight(owner(app), {
                 computer: THIS_SERVER,
                 person: guest.id,
                 right: "allows",
@@ -3357,14 +4350,27 @@ async function checkTops(
             assert.ok(list.title >= inset + room, `${where}: the list's name is at ${list.title}`);
 
             await run(`(await import("/store.js")).navigate(${Number(first)})`);
-            await until(
-                () =>
-                    run<boolean>(`
-                        return !!document.querySelector(".topbar .title-main") && !document.querySelector(".mobile-rail")
-                            && document.getAnimations().every((each) => each.effect?.getComputedTiming().iterations === Infinity);
-                    `),
-                "the conversation",
-            );
+            // What is still missing, for the failure message: the title, a rail that should be gone, or running motion.
+            let waiting = "";
+
+            await until(async () => {
+                waiting = await run<string>(`
+                    const motion = document.getAnimations()
+                        .filter((each) => each.effect?.getComputedTiming().iterations !== Infinity)
+                        .map((each) => [each.animationName ?? each.transitionProperty ?? "script", each.playState,
+                            each.effect?.target?.className?.toString().slice(0, 40)].join(" "));
+
+                    return [
+                        document.querySelector(".topbar .title-main") ? "" : "no title",
+                        document.querySelector(".mobile-rail") ? "a mobile rail" : "",
+                        ...motion,
+                    ].filter(Boolean).join("; ");
+                `);
+
+                return waiting === "";
+            }, "the conversation").catch(() => {
+                assert.fail(`${where}: the conversation did not settle: ${waiting}`);
+            });
 
             const session = await top(run, ".topbar", ".title-main");
 
@@ -3594,8 +4600,9 @@ test(
                 `return parseFloat(getComputedStyle(document.querySelector(".home-list > .sessions")).paddingBottom);`,
             );
 
+            // The floating rail keeps its gap over the bottom edge, or the inset where that is more.
             const railPad = await run<number>(
-                `return parseFloat(getComputedStyle(document.querySelector(".mobile-rail")).paddingBottom);`,
+                `return Math.round(innerHeight - document.querySelector(".mobile-rail").getBoundingClientRect().bottom);`,
             );
 
             await run(`(await import("/store.js")).navigate(${Number(first)})`);
@@ -3657,7 +4664,7 @@ test(
 
         const requests = await inPage<{ before: number; after: number }>(`
         const { store } = await import("/store.js");
-        const { DiffReview, reloadChanges } = await import("/diff.js");
+        const { DiffReview } = await import("/diff.js");
         const { h, render } = await import("preact");
         const box = document.createElement("div");
         const fetched = window.fetch;
@@ -3677,35 +4684,35 @@ test(
 
             return fetched(url, ...args);
         };
-        document.body.append(box);
-        store.set({ conversationId: ${Number(first)} });
-        // The real app loads the list after the session view arrives. This fixture mounts only the review.
-        await reloadChanges();
-        const draw = () => render(h(DiffReview, { active: false }), box);
-        const unsubscribe = store.subscribe(draw);
-        const waitForDiff = async (expected) => {
-            const end = Date.now() + 6000;
+        /** Wait until \`done\` holds: at most 10 s. */
+        const until = async (done, what) => {
+            for (const end = Date.now() + 10_000; !done(); ) {
+                if (Date.now() > end) {
+                    throw new Error("Timed out waiting for " + what);
+                }
 
-            while (diffs < expected && Date.now() < end) {
-                await new Promise((resolve) => setTimeout(resolve, 40));
+                await new Promise((resolve) => setTimeout(resolve, 20));
             }
-
-            return diffs;
         };
 
-        try {
-            draw();
-            const before = await waitForDiff(1);
+        // In the app, the review scrolls in the Files tile's body (or a sheet's), which it reads its position from.
+        box.className = "files-body";
+        document.body.append(box);
+        render(h(DiffReview, { active: false }), box);
+        store.subscribe(() => render(h(DiffReview, { active: false }), box));
+        // Changes are read for a session whose view is there, as in the app.
+        (await import("/store.js")).navigate(${Number(first)});
+        await until(() => box.querySelector('[aria-label="Refresh"]') !== null && diffs > 0, "the diff on screen");
+        await new Promise((resolve) => setTimeout(resolve, 300));
 
-            box.querySelector('[aria-label="Refresh"]').click();
+        const before = diffs;
 
-            return JSON.stringify({ before, after: await waitForDiff(2) });
-        } finally {
-            unsubscribe();
-            render(null, box);
-            box.remove();
-            window.fetch = fetched;
-        }
+        box.querySelector('[aria-label="Refresh"]').click();
+        await until(() => diffs > before, "the diff read again");
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        window.fetch = fetched;
+
+        return JSON.stringify({ before, after: diffs });
     `);
 
         assert.equal(requests.before, 1);

@@ -23,7 +23,8 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/
 import { THIS_SERVER } from "../src/server/access.ts";
 import type { User } from "../src/server/config.ts";
 import { createHandler } from "../src/server/http.ts";
-import type { ProjectsView } from "../src/server/projects.ts";
+import { foldersWithTrust, type ProjectsView } from "../src/server/projects.ts";
+import type { FolderTrust } from "../src/server/skills.ts";
 import { TRUST_FILE, trustFile } from "../src/server/remote-context.ts";
 
 let app: App;
@@ -124,8 +125,8 @@ before(async () => {
     alex = await person("Alex", "guest");
     vera = await person("Vera", "viewer");
     manager = await person("Manager", "guest");
-    await app.choosePerson(THIS_SERVER, manager.id, true);
-    app.setRight(owner(app), {
+    await app.accessChanges.choosePerson(THIS_SERVER, manager.id, true);
+    app.accessChanges.setRight(owner(app), {
         person: manager.id,
         right: "manages",
         on: true,
@@ -140,7 +141,12 @@ before(async () => {
     app.config.setUsers(laptop, [owner(app).id, alex.id, vera.id]);
     desk = app.config.addRunner("Desk", owner(app).id, newIdentity().publicKey).id;
     app.config.setUsers(desk, [alex.id, manager.id]);
-    app.setRight(owner(app), { person: manager.id, right: "manages", on: true, computer: desk });
+    app.accessChanges.setRight(owner(app), {
+        person: manager.id,
+        right: "manages",
+        on: true,
+        computer: desk,
+    });
 
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -203,6 +209,154 @@ test("a project is a repository with its worktrees; a folder in no repository an
         { folder: alpha, parent: projects, trusted: false, saved: null },
         { folder: outside, parent: join(root, "worktrees"), trusted: false, saved: null },
     ]);
+});
+
+test("a folder in no project has a trust control only with a decision of its own, or skills that wait", async () => {
+    const path = `runners/${THIS_SERVER}/projects`;
+    const folders = async () =>
+        (await call<ProjectsView>(owner(app), path)).body.folders.map((each) => [
+            each.folder,
+            each.trust.saved,
+        ]);
+    const deep = join(root, "nest", "deep");
+
+    mkdirSync(deep, { recursive: true });
+    const session = await newSession(app, deep);
+
+    try {
+        // Nothing decided, nothing waits: no folder row has a control. Beta's skill waits, on its project's row.
+        assert.deepEqual(await folders(), []);
+
+        // A skill of its own in the folder in no repository: Pi asks there, so its row has the control.
+        mkdirSync(join(plain, ".agents", "skills", "loose"), { recursive: true });
+        writeFileSync(
+            join(plain, ".agents", "skills", "loose", "SKILL.md"),
+            "---\nname: loose\ndescription: A skill in no repository.\n---\n\nSteps.\n",
+        );
+        assert.deepEqual(await folders(), [[plain, null]]);
+
+        // Decided for the folder itself: its row says it. The answer to the save has it too.
+        const saved = await call<ProjectsView>(owner(app), `runners/${THIS_SERVER}/trust`, {
+            folders: [plain],
+            choice: "distrust",
+        });
+
+        assert.deepEqual(
+            saved.body.folders.map((each) => each.trust),
+            [
+                {
+                    folder: plain,
+                    parent: root,
+                    trusted: false,
+                    saved: { path: plain, trusted: false },
+                },
+            ],
+        );
+
+        // Decided for a folder above that has no row: the row under it says it, "through" that folder.
+        app.setFolderTrust(owner(app), THIS_SERVER, [join(root, "nest")], "trust");
+        assert.deepEqual(await folders(), [
+            [deep, { path: join(root, "nest"), trusted: true }],
+            [plain, { path: plain, trusted: false }],
+        ]);
+
+        // Decided for a folder with a row (the test folder, given to each person here): that row says it once, and
+        // the rows under it that go by it say nothing. The two with a nearer decision keep their own.
+        app.setFolderTrust(owner(app), THIS_SERVER, [root], "trust");
+        assert.deepEqual(await folders(), [
+            [root, { path: root, trusted: true }],
+            [deep, { path: join(root, "nest"), trusted: true }],
+            [plain, { path: plain, trusted: false }],
+        ]);
+        trustStore().setMany([{ path: join(root, "nest"), decision: null }]);
+        assert.deepEqual(await folders(), [
+            [root, { path: root, trusted: true }],
+            [plain, { path: plain, trusted: false }],
+        ]);
+
+        // Refused: someone not in charge learns no folder.
+        for (const by of [alex, vera]) {
+            const refused = await call<Partial<ProjectsView>>(by, path);
+
+            assert.equal(refused.status, 404, by.name);
+            assert.equal(refused.body.folders, undefined, by.name);
+        }
+    } finally {
+        trustStore().setMany(
+            [root, join(root, "nest"), plain].map((each) => ({ path: each, decision: null })),
+        );
+        rmSync(join(plain, ".agents"), { recursive: true, force: true });
+        await app.commands.updateSession(session, owner(app), { archived: true });
+    }
+});
+
+test("on a runner: a folder given there has a trust control once a decision is saved for it", async () => {
+    const path = `runners/${laptop}/projects`;
+    const file = join(app.dataDir, TRUST_FILE);
+
+    app.config.setGivenFolders(laptop, alex.id, ["/srv/app", "/srv/app/inner", "/data"]);
+
+    try {
+        // No session, no project, nothing saved: nothing has a control, so the page draws no column.
+        const empty = await call<ProjectsView>(host, path);
+
+        assert.deepEqual([empty.body.projects, empty.body.folders], [[], []]);
+
+        await call(host, `runners/${laptop}/trust`, { folders: ["/srv/app"], choice: "trust" });
+
+        const answer = await call<ProjectsView>(host, path);
+
+        // The folder under it goes by the same decision, and says nothing; the other folder has none.
+        assert.deepEqual(answer.body.folders, [
+            {
+                folder: "/srv/app",
+                trust: {
+                    folder: "/srv/app",
+                    parent: "/srv",
+                    trusted: true,
+                    saved: { path: "/srv/app", trusted: true },
+                },
+            },
+        ]);
+
+        // Refused: the owner is not in charge of a computer Host linked.
+        assert.equal((await call(owner(app), path)).status, 404);
+    } finally {
+        app.config.setGivenFolders(laptop, alex.id, []);
+        rmSync(file, { force: true });
+    }
+});
+
+test("a waiting folder under a waiting row says nothing; an unreadable store leaves a folder out; each folder is asked once", async () => {
+    const trust = (folder: string, saved: FolderTrust["saved"] = null): FolderTrust => ({
+        folder,
+        trusted: saved?.trusted === true,
+        saved,
+    });
+    const asked: string[] = [];
+    const found = await foldersWithTrust(
+        ["/a", "/a/b", "/c", "/c", "/d", "/e", "/f"],
+        (folder) =>
+            folder === "/d"
+                ? undefined
+                : trust(folder, folder === "/e" ? { path: "/e", trusted: false } : null),
+        async (folder) => {
+            asked.push(folder);
+
+            if (folder === "/f") {
+                throw new Error("cannot be read");
+            }
+
+            return folder !== "/c";
+        },
+    );
+
+    assert.deepEqual(
+        found.map((each) => each.folder),
+        ["/a", "/e"],
+    );
+    // Not the unreadable one, not the decided one, and the folder named twice only once.
+    assert.deepEqual(asked.sort(), ["/a", "/a/b", "/c", "/f"]);
 });
 
 test("trust for 2 folders is 1 save; the folder above shows as 'through' on 2 projects; 'trust-parent' takes 1 folder", async () => {
@@ -448,7 +602,7 @@ test("someone who loses charge while the projects are read gets 404, and no proj
         const answer = call<ProjectsView>(manager, `runners/${THIS_SERVER}/projects`);
 
         await reading;
-        app.setRight(owner(app), {
+        app.accessChanges.setRight(owner(app), {
             person: manager.id,
             right: "manages",
             on: false,
@@ -461,7 +615,7 @@ test("someone who loses charge while the projects are read gets 404, and no proj
     } finally {
         Reflect.deleteProperty(memory, "project");
         release();
-        app.setRight(owner(app), {
+        app.accessChanges.setRight(owner(app), {
             person: manager.id,
             right: "manages",
             on: true,

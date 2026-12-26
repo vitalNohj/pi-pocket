@@ -47,7 +47,13 @@ export class FolderFavorites {
 
         const doc = await this.#app.harness.snapshot(FolderFavoritesDoc, BACKGROUND_CONTEXT);
 
-        return [...(doc?.users[user.id] ?? [])];
+        return this.#foldersOf(doc, user);
+    }
+
+    #foldersOf(doc: Stored | null | undefined, user: User): string[] {
+        return this.#app.policy.mayBrowse(user, THIS_SERVER)
+            ? [...(doc?.users[user.id] ?? [])]
+            : [];
     }
 
     /** The favorites of `user` on each linked computer: only the computers they may use. */
@@ -144,10 +150,17 @@ export class FolderFavorites {
         }, BACKGROUND_CONTEXT);
     }
 
+    /** Send the saved lists again after an access change, with current browse rights. */
+    async refresh(): Promise<void> {
+        this.committed(
+            (await this.#app.harness.snapshot(FolderFavoritesDoc, BACKGROUND_CONTEXT)) ?? null,
+        );
+    }
+
     /** Only committed lists reach browsers, and only the lists belonging to the signed-in person. */
     committed(value: Stored | null): void {
         for (const client of this.#app.clients) {
-            client.send("folder-favorites", [...(value?.users[client.user.id] ?? [])]);
+            client.send("folder-favorites", this.#foldersOf(value, client.user));
             client.send("runner-favorites", this.#runnersOf(value, client.user));
         }
     }

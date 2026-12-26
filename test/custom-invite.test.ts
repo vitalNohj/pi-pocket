@@ -1,4 +1,4 @@
-// An invite to the sessions its maker chose (`api.ts` `inviteGrant`, `auth.ts` `redeem`, `app.ts` `welcome`): Custom in
+// An invite to the sessions its maker chose (`api.ts` `inviteGrant`, `auth.ts` `redeem`, `access-changes.ts` `welcome`): Custom in
 // the Invite sheet. Its maker gives a session only while they may share it (`access.ts` `mayShare`), judged when the
 // invite is made and again when someone joins with it. Each rule has someone who gets in and someone who is refused.
 import {
@@ -36,7 +36,7 @@ async function person(name: string, role: User["role"], chosen = true): Promise<
     tokens.set(user.id, token);
 
     if (chosen) {
-        await app.choosePerson(THIS_SERVER, user.id, true);
+        await app.accessChanges.choosePerson(THIS_SERVER, user.id, true);
     }
 
     return user;
@@ -160,7 +160,7 @@ test("a user who may invite gives a session they started; one of someone else's 
     const boss = owner(app);
     const gina = await person("Custom Gina", "guest");
 
-    app.setRight(boss, { person: gina.id, right: "invites", on: true });
+    app.accessChanges.setRight(boss, { person: gina.id, right: "invites", on: true });
 
     const hers = await session("custom: Gina's", gina);
     const shown = await session("custom: the owner's, shared with Gina", boss);
@@ -200,9 +200,14 @@ test("a session whose share its maker lost between making and joining is not giv
     const boss = owner(app);
     const lea = await person("Custom Lea", "guest");
 
-    app.setRight(boss, { person: lea.id, right: "invites", on: true });
+    app.accessChanges.setRight(boss, { person: lea.id, right: "invites", on: true });
     // She shares on what was shared with her here.
-    app.setRight(boss, { computer: THIS_SERVER, person: lea.id, right: "reshares", on: true });
+    app.accessChanges.setRight(boss, {
+        computer: THIS_SERVER,
+        person: lea.id,
+        right: "reshares",
+        on: true,
+    });
 
     const hers = await session("custom: Lea's", lea);
     const passed = await session("custom: the owner's, passed on by Lea", boss);
@@ -215,7 +220,12 @@ test("a session whose share its maker lost between making and joining is not giv
     assert.deepEqual(made.body.grant?.chosen, [String(hers), String(passed)]);
 
     // She still sees it, and no longer shares it on.
-    app.setRight(boss, { computer: THIS_SERVER, person: lea.id, right: "reshares", on: false });
+    app.accessChanges.setRight(boss, {
+        computer: THIS_SERVER,
+        person: lea.id,
+        right: "reshares",
+        on: false,
+    });
     assert.equal(app.canSee(app.config.userById(lea.id)!, passed), true);
 
     const max = await join(made.body.code!, "Custom Max");
@@ -231,7 +241,7 @@ test("a maker without Invite people, or who may start sessions nowhere, is refus
     // Invite people, and chosen for no computer: she may start sessions nowhere.
     const ora = await person("Custom Ora", "guest", false);
 
-    app.setRight(boss, { person: ora.id, right: "invites", on: true });
+    app.accessChanges.setRight(boss, { person: ora.id, right: "invites", on: true });
 
     const before = live();
     const without = await invite(nell, { sessions: [Number(owners)] });

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { browserModuleState } from "../extension-ui.js";
-import { api, closeSheet, store } from "../store.js";
-import { html, Icon, Loader, Sheet, shortPath } from "../ui.js";
+import { api, closeSheet, managesServer, store } from "../store.js";
+import { motionLevel } from "../theme.js";
+import { focusLost, html, Icon, Loader, Sheet, shortPath } from "../ui.js";
 import { ModuleInspector, SafeMode } from "./extension-inspector.js";
 import { groupOrder, iconOf, libraryRows, matchesRow } from "./extension-library-model.js";
 
@@ -76,6 +77,7 @@ export function ExtensionsContent({
     renderGalleryDetail,
     galleryProblem,
 }) {
+    const canManageServer = managesServer();
     const [data, setData] = useState(null);
     const [error, setError] = useState(null);
     const [query, setQuery] = useState(bookmark?.from?.query ?? "");
@@ -165,7 +167,7 @@ export function ExtensionsContent({
                 !event.isComposing &&
                 event.keyCode !== 229 &&
                 !event.defaultPrevented &&
-                !sheet.querySelector('[role="alertdialog"], .ext-dialog')
+                !sheet.querySelector(':is([role="alertdialog"], .ext-dialog):not([inert] *)')
             ) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -211,6 +213,13 @@ export function ExtensionsContent({
         (wide && !selectedFile && !row ? themes.find((each) => !each.own)?.name : null);
     const item = row?.installed ?? galleryInstalled?.find((each) => each.name === theme);
     const changed = () => Promise.all([load(), item && onChanged?.()]);
+    const gone = Boolean(selected && data && !row && !item);
+
+    useLayoutEffect(() => {
+        if (gone && focusLost()) {
+            detail.current.focus({ preventScroll: true });
+        }
+    }, [gone]);
 
     function changeList(nextQuery, nextFilter) {
         if (nextQuery === query && nextFilter === filter) {
@@ -243,6 +252,36 @@ export function ExtensionsContent({
         remember(`[data-file="${CSS.escape(row.file)}"]`);
         onSelect(row.file);
     };
+
+    const activeDetail = row?.file ?? item?.id ?? selectedGallery ?? null;
+    const prevDetail = useRef(activeDetail);
+    const detailAnim = useRef(null);
+
+    useLayoutEffect(() => {
+        const previous = prevDetail.current;
+
+        prevDetail.current = activeDetail;
+
+        if (!wide || !activeDetail || previous === null || previous === activeDetail) {
+            return;
+        }
+
+        detailAnim.current?.cancel();
+        detailAnim.current = null;
+
+        if (motionLevel() === "reduced" || typeof detail.current?.animate !== "function") {
+            return;
+        }
+
+        detailAnim.current = detail.current.animate(
+            [
+                { opacity: 0.72, transform: "translateY(4px)" },
+                { opacity: 1, transform: "none" },
+            ],
+            { duration: 150, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
+        );
+    }, [activeDetail, wide]);
+    useEffect(() => () => detailAnim.current?.cancel(), []);
 
     const management =
         row?.module &&
@@ -334,6 +373,7 @@ export function ExtensionsContent({
                 ${data && !visible.length && !themes.length && html`<p class="library-empty">No installed extensions match.</p>`}
                 ${galleryProblem}
                 ${
+                    canManageServer &&
                     data?.dropIns &&
                     html`<details class="library-guide">
                     <summary>Add your own extension</summary>

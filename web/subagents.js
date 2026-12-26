@@ -12,7 +12,8 @@ export { modelText };
 export const newest = (agent) => Math.max(agent.askedAt ?? 0, agent.answeredAt ?? 0);
 
 /** Unfold the work bar, as the top bar's count of working subagents does: for this session only. */
-export const openSubagents = () => store.set({ teamOpen: store.state.conversationId });
+export const openSubagents = () =>
+    store.set((state) => ({ teamOpen: { ...state.teamOpen, [state.conversationId]: true } }));
 
 /** Where a subagent is: waiting for approval, working, done, stopped, or failed. */
 export const stateOf = (agent) =>
@@ -80,6 +81,16 @@ export function ordered(agents) {
                 ? (b.askedAt ?? 0) - (a.askedAt ?? 0)
                 : (b.answeredAt ?? 0) - (a.answeredAt ?? 0)),
     );
+}
+
+/**
+ * The computer a subagent runs on, in words: "↗ Laptop" when it is not its session's computer. Nothing on a server with
+ * no linked computer, where the server names none.
+ */
+export function computerText(agent) {
+    const computer = agent.computer;
+
+    return computer ? `${computer.other ? "↗ " : ""}${computer.name}` : "";
 }
 
 /**

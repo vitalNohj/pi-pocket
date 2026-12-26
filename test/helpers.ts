@@ -16,11 +16,20 @@ import type { OpenOptions } from "../src/server/app.ts";
 import type { LimitTuning } from "../src/server/limit-gate.ts";
 import { STEP_MS, totp } from "../src/server/totp.ts";
 import type { Client } from "../src/server/room.ts";
+import { sweepFolders } from "./temp-sweep.ts";
 
 export const context = BACKGROUND_CONTEXT;
 
-// Match the app's real paths: expand `/var` on macOS and short names such as `RUNNER~1` on Windows.
-export const root = realpathSync.native(mkdtempSync(join(tmpdir(), "pi-pocket-test-")));
+const temporary = tmpdir();
+
+// Recover folders whose test process was killed before it could clean up.
+sweepFolders(temporary, /^pi-pocket-test-(?:home-)?([1-9]\d*)-[A-Za-z0-9]{6}$/);
+
+// Match the app's real paths: expand `/var` on macOS (a link to `/private/var`) and short names such as `RUNNER~1` on
+// Windows. The app gives the real path of the folders it works in.
+export const root = realpathSync.native(
+    mkdtempSync(join(temporary, `pi-pocket-test-${process.pid}-`)),
+);
 /**
  * A loopback address of its own for a test's server, apart from other tests' `127.0.0.1`. macOS answers only on
  * `127.0.0.1`: a listen on `127.0.0.2` fails there.
@@ -39,9 +48,9 @@ mkdirSync(work);
  * The home folder the app finds `~/.agents/skills` in, for the same isolation. Beside `root`, not in it, so the folder
  * `addPerson` gives people (`root`) does not hold it.
  */
-export const home = mkdtempSync(join(tmpdir(), "pi-pocket-test-home-"));
+export const home = mkdtempSync(join(temporary, `pi-pocket-test-home-${process.pid}-`));
 
-const { SessionsDoc } = await import("../src/server/docs.ts");
+process.once("exit", cleanUp);
 
 export type App = Awaited<ReturnType<typeof PocketApp.open>>;
 
@@ -91,9 +100,9 @@ export function scriptedModel(route: FauxResponseStep = echo) {
 
 /** Open the app on `dataDir` with the scripted model. Opening the same folder again is a restart; `now` moves its clock. */
 /**
- * Open the app for a test. The owner is never asked for an approval (`config.ts` `approvalDays` 0), so tests of
- * something else start sessions on runners without waiting; tests of approvals set the time they need. The owner's
- * first-start prompt is dismissed (`setupDismissed`), so no browser test finds it over the app; its own test clears it.
+ * The owner is never asked for an approval (`config.ts` `approvalDays` 0), so tests of something else start sessions on
+ * runners without waiting; tests of approvals set the time they need. The owner's first-start prompt is dismissed
+ * (`setupDismissed`), so no browser test finds it over the app; its own test clears it.
  */
 export async function openApp(
     model: ReturnType<typeof scriptedModel>,
@@ -264,8 +273,9 @@ export function linkAuthenticator(app: App, person: Pick<User, "id" | "name">): 
 
 /**
  * Add a person with what everyone with access to the whole server had before the access policy (`access.ts`): chosen
- * for this server, with every session here shared with them, the ones there are now and the ones started later, the test
- * folder given to them, and approvals that never end once used by them (approval time "never"): every session here gets
+ * for this server, with every session that is here now shared with them (one started later is its starter's alone, as
+ * for anyone: share it, or add them again), the test folder (or `folder`) given to them, and approvals that never end once used by
+ * them (approval time "never"): every session here gets
  * a live approval as they use it (`approveSession` for one that has none). A person invited to `sessions` gets only
  * those, as `addUser` gives. For tests of something else than who may see what; the policy's own tests choose, share,
  * and approve by hand.
@@ -275,6 +285,7 @@ export async function addPerson(
     name: string,
     role: User["role"],
     sessions?: string[],
+    folder = root,
 ): Promise<{ user: User; token: string }> {
     const added = app.config.addUser(name, role, sessions);
 
@@ -286,19 +297,15 @@ export async function addPerson(
 
     app.config.setUsers(THIS_SERVER, chosen);
 
-    for (const giver of [owner(app).id, ...chosen]) {
-        for (const receiver of chosen) {
-            if (app.policy.mayShareNew({ id: giver }, THIS_SERVER, { id: receiver })) {
-                app.config.setSharesNew(THIS_SERVER, giver, receiver, true);
-            }
-        }
-    }
-
-    app.config.setGivenFolders(THIS_SERVER, added.user.id, [realpathSync(root)]);
+    // The test folder with every session in it, the ones started later too ("All sessions"): what the tests of
+    // something else than access count on, that a person added here reaches a session whoever started it.
+    app.config.setGivenFolders(THIS_SERVER, added.user.id, [realpathSync(folder)]);
+    app.config.setSeenFolder(THIS_SERVER, added.user.id, realpathSync(folder), true);
     app.config.updateUser(added.user.id, { approvalDays: 0 });
     allowNeverAsked(app);
 
     const shared: string[] = [];
+    const { SessionsDoc } = await import("../src/server/docs.ts");
 
     await app.harness.commit(async (tx) => {
         for (const [id, meta] of Object.entries((await tx.doc(SessionsDoc)).items)) {
@@ -364,8 +371,10 @@ export async function say(
     id: ConversationId,
     text: string,
     attachments?: Attachment[],
+    /** The files are the session's already (a draft that Undo gave back): sent as they are, not issued here. */
+    issued = false,
 ): Promise<void> {
-    if (attachments !== undefined) {
+    if (attachments !== undefined && !issued) {
         const { issueUpload } = await import("../src/server/upload-references.ts");
 
         for (const file of attachments) {
@@ -411,7 +420,7 @@ export function fakeTab(id: ConversationId | undefined, user: User, protocol = 2
     return { client, events, last, field };
 }
 
-/** Remove the temporary folder: call from `after`, once the app is closed. */
+/** Remove both temporary folders: call from `after`, once the app is closed. Also runs at exit. */
 export function cleanUp(): void {
     // A browser's helper processes can still write to its profile here for a moment after it closes: retry, and a
     // folder that stays only warns, so a slow exit does not fail the file.

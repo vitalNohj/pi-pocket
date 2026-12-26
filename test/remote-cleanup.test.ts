@@ -24,7 +24,7 @@ import { after, before, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { Runner } from "../packages/runner/src/runner.ts";
 import type { User } from "../src/server/config.ts";
-import { BackgroundDoc, DeletedDoc } from "../src/server/docs.ts";
+import { BackgroundDoc, DeletedDoc, SessionsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 
 const repo = join(root, "computer-repo");
@@ -91,7 +91,7 @@ before(async () => {
     ({ id: computer, runner } = await link("Cleanup laptop", owner(app)));
     // The owner lets Lina link a computer of her own; she does, and chooses the owner for it.
     lina = app.config.addUser("Lina", "guest").user;
-    app.setRight(owner(app), { person: lina.id, right: "linksRunners", on: true });
+    app.accessChanges.setRight(owner(app), { person: lina.id, right: "linksRunners", on: true });
     ({ id: linas, runner: linasRunner } = await link("Lina's laptop", lina));
     app.config.setUsers(linas, [owner(app).id]);
     app.config.setGivenFolders(linas, owner(app).id, [root]);
@@ -208,6 +208,7 @@ test("a session on another computer leaves with its worktree and its tasks there
     // This server's own session in a folder of the same path is on another computer: it does not share the worktree.
     const here = await newSession(app, worktree.path);
 
+    // The server makes its own worktrees folder when it starts (0.31, `managed-storage.ts`): nothing is in it.
     assert.deepEqual(readdirSync(join(app.dataDir, "worktrees")), [], "no worktree on the server");
     assert.equal(running(pid), true);
     await archive(id);
@@ -247,6 +248,39 @@ test("a session on another computer leaves with its worktree and its tasks there
     assert.equal(record.runner, computer);
     assert.equal(record.worktree, undefined, "nothing of it is looked for on this machine");
     assert.ok(record.done !== undefined);
+});
+
+test("removing an archived linked session refuses a worktree replaced during task cleanup", async (t) => {
+    const id = await there("Worktree changes during cleanup", true);
+    const inspected = app.sessionMeta(id)!.worktree!;
+    // A reused path does not make this the worktree the plan inspected.
+    const replacement = { ...inspected, branch: `${inspected.branch}-replacement` };
+
+    await archive(id);
+    const forgetFiles = app.background.forgetFiles.bind(app.background);
+    const hooked = t.mock.method(
+        app.background,
+        "forgetFiles",
+        async (each: ConversationId, ids: readonly string[]) => {
+            await forgetFiles(each, ids);
+
+            if (each === id) {
+                await app.commit(async (tx) => {
+                    (await tx.doc(SessionsDoc)).items[String(id)]!.worktree = replacement;
+                }, context);
+            }
+        },
+    );
+
+    const removed = await call("remove", { ids: [id] });
+
+    assert.equal(hooked.mock.callCount(), 1, "the plan reached linked-computer cleanup");
+    assert.deepEqual(removed.data.outcomes, [
+        { id: Number(id), done: false, why: "The session worktree changed during cleanup." },
+    ]);
+    assert.equal(app.sessionMeta(id)?.archived, true, "the session stays archived");
+    assert.deepEqual(app.sessionMeta(id)?.worktree, replacement);
+    assert.equal(existsSync(replacement.path), true, "no worktree folder was removed");
 });
 
 test("a session on another computer that the owner may not see is not theirs to plan or remove", async () => {

@@ -51,6 +51,7 @@ import {
     type Stop,
     type PiSessionsQuery,
     type PiSessionsResult,
+    type StatsResult,
     type TaskRequest,
     type TaskResult,
     SESSION_FIELD,
@@ -61,13 +62,20 @@ import { MAX_SNAPSHOT_BYTES, READ_SNAPSHOT } from "./runner-link/read-snapshot.t
 import { LinkNetwork, NetError, type OpenOptions } from "./runner-network.ts";
 import { BACKGROUND_CONTEXT as BACKGROUND, type Context } from "@earendil-works/chord/context";
 import type { FileInfo } from "@earendil-works/pi-durable/env";
-import type { ConfigStore, StoredRunner, User } from "./config.ts";
+import {
+    cleanComputerName,
+    UNNAMED_SERVER,
+    type ConfigStore,
+    type StoredRunner,
+    type User,
+} from "./config.ts";
 import { COMPUTER_RIGHTS, roleWord, type ComputerRight, type RoleWord } from "./rights.ts";
 import { HttpError } from "./errors.ts";
 import { isOwner, roleSaid, type RoleSaid } from "./roles.ts";
 import { limitParallel } from "./folder-access.ts";
 import { LinkLimits, type LinkLocks, WRONG_CODE } from "./link-limits.ts";
 import { runnerPin } from "./versions.ts";
+import { RUNNER_SHAPE } from "../../web/computer-shapes.js";
 
 /**
  * The built-in extensions a session on another computer runs with: exactly these, in order. Drop-ins that say they work
@@ -142,6 +150,8 @@ const SILENT_MS = 30_000;
 const HELLO_MS = 10_000;
 /** How long the server waits for a computer to read its Pi sessions: a list of hundreds can take a few seconds. */
 const PI_SESSIONS_MS = 60_000;
+/** How long the server waits for a computer to report its load, free memory, and free disk. */
+const STATS_MS = 2_000;
 
 /** The link socket a runner talks over, sealed with the link's keys (`secure-link.ts`). */
 type WebSocket = ServerLinkSocket;
@@ -150,6 +160,11 @@ type WebSocket = ServerLinkSocket;
 export type RunnerView = {
     id: string;
     name: string;
+    /**
+     * The shape its sessions are marked with (`ConfigStore.computerShape`), left out when it is a linked computer's
+     * default, the triangle. For everyone it is listed for: each of its sessions says the same.
+     */
+    shape?: string;
     online: boolean;
     /** Linked before the secure link: it must link again, with a code made for it (`makeCode` with its id). */
     relink?: true;
@@ -170,6 +185,8 @@ export type RunnerView = {
     given?: Record<string, string[]>;
     /** Of those, the folders in which that person sees every session, by person id; only in the owner's list. */
     sees?: Record<string, string[]>;
+    /** The given session-visibility grant roots the policy accepts for each person; only for a manager. */
+    seen?: Record<string, string[]>;
     /** Of those, the ones that person sees only the sessions made up to a time in: that time, by folder. */
     seesUntil?: Record<string, Record<string, number>>;
     /** Of those, the ones that person sees only the sessions made from a time on in: that time, by folder. */
@@ -180,6 +197,8 @@ export type RunnerView = {
     gives?: ComputerRight[];
     /** The reader may unlink this runner. */
     mayUnlink?: true;
+    /** The reader may link it again (`access.ts` `mayRelink`). */
+    mayRelink?: true;
     /**
      * False when this person may not start sessions there: a viewer, anyone while it is blocked, and the owner on a
      * runner someone else linked that they are not chosen for.
@@ -192,6 +211,10 @@ export type RunnerView = {
     mayUse?: false;
     /** Its sessions' browsers use its network (on unless turned off); only in the managers' list. */
     network?: boolean;
+    /** "Let sessions start helpers here" (`StoredRunner.settings.helpers`, off by default); only in the managers' list. */
+    helpers?: boolean;
+    /** Stop asking for approval of new sessions in given folders; only in the managers' list. */
+    stopAsking?: true;
     /** Where its sessions' browser downloads go, when not its temporary folder; only in the managers' list. */
     downloads?: string;
     /** Its runner allows plain HTTP to this server (set when it was linked, there). */
@@ -254,12 +277,14 @@ class LinkSession {
     readonly readSnapshot: boolean;
     readonly extraFolders: boolean;
     readonly extraFiles: boolean;
+    readonly stats: boolean;
 
     constructor(number: number, hello: Hello) {
         this.number = number;
         this.readSnapshot = hello.readSnapshot === true;
         this.extraFolders = hello.extraFolders === 1;
         this.extraFiles = hello.extraFiles === 1;
+        this.stats = hello.stats === 1;
     }
 }
 
@@ -281,12 +306,15 @@ export class RunnerLink {
         string,
         { resolve: (message: PiSessionsResult) => void; reject: (error: Error) => void }
     >();
+    readonly #statsResults = new Map<string, (result: StatsResult) => void>();
     readonly #taskRequests = new Map<
         string,
         {
             message: TaskRequest;
             resolve: (result: TaskResult) => void;
             reject: (error: Error) => void;
+            /** Throws when the request must not go (again): run before each send (`taskStart`). */
+            guard?: () => void;
         }
     >();
     /** The network streams of the current connection. Its runner refuses them when its network is not shared. */
@@ -295,6 +323,11 @@ export class RunnerLink {
     allowHttp = false;
     /** Who waits for the computer to be online with a daemon that said hello (`whenOnline`). */
     readonly #waiting = new Set<{ resolve: () => void; reject: (error: Error) => void }>();
+    /**
+     * Since when it is offline (`Date.now()`), for a session's live line (`web/live-offline.js`); undefined while it is
+     * online. A link starts offline: from when this server first asked for it, until its runner connects.
+     */
+    #offlineSince: number | undefined = Date.now();
 
     constructor(id: string, runners: Runners) {
         this.id = id;
@@ -342,6 +375,11 @@ export class RunnerLink {
 
     get online(): boolean {
         return this.#socket !== undefined;
+    }
+
+    /** Since when the computer is offline (`Date.now()`); undefined while it is online. */
+    get offlineSince(): number | undefined {
+        return this.online ? undefined : this.#offlineSince;
     }
 
     /** Offline with work waiting: its daemon session is kept until it is back. */
@@ -698,6 +736,7 @@ export class RunnerLink {
         }
 
         this.#socket = socket;
+        this.#offlineSince = undefined;
         this.allowHttp = hello.allowHttp === true;
         this.#runners.toolsSeen(this.id, hello.tools);
 
@@ -775,7 +814,17 @@ export class RunnerLink {
         void session.ready
             .then(() => {
                 if (this.#socket === socket) {
-                    for (const pending of this.#taskRequests.values()) {
+                    for (const [id, pending] of this.#taskRequests) {
+                        try {
+                            pending.guard?.();
+                        } catch (error) {
+                            // Not sent again. Should the lost connection have started it, the stop that refused it
+                            // ends it (`background.ts` ends a task that is still starting by its marker).
+                            this.#taskRequests.delete(id);
+                            pending.reject(error as Error);
+                            continue;
+                        }
+
                         this.#control(pending.message);
                     }
                 }
@@ -845,6 +894,7 @@ export class RunnerLink {
             }
 
             this.#socket = undefined;
+            this.#offlineSince = Date.now();
             this.#network = undefined;
             this.#runners.changed();
 
@@ -863,6 +913,8 @@ export class RunnerLink {
             }
         } else if (message?.type === "pi-sessions-result") {
             this.#piResults.get(message.id)?.resolve(message);
+        } else if (message?.type === "stats-result") {
+            this.#statsResults.get(message.id)?.(message);
         } else if (message?.type === "task-result") {
             this.#taskRequests.get(message.id)?.resolve(message);
         } else if (message?.type === "bye") {
@@ -1013,22 +1065,71 @@ export class RunnerLink {
         }
     }
 
-    /** Start a background task for the session `scope` names, in its folder there (`tasks.ts`). */
+    /**
+     * How busy this computer is now, for a list an agent reads before it chooses a computer. Undefined when it is offline,
+     * when its runner is older than the request, or when it does not answer in `STATS_MS`: the list then has no numbers
+     * for it. It never throws and never waits for a computer to come back.
+     */
+    async stats(): Promise<Omit<StatsResult, "type" | "id"> | undefined> {
+        const session = this.#session;
+
+        if (!this.online || session?.live !== true || !session.stats) {
+            return undefined;
+        }
+
+        try {
+            const id = randomUUID();
+            let timer: NodeJS.Timeout | undefined;
+            const answer = await new Promise<StatsResult | undefined>((resolve) => {
+                timer = setTimeout(() => resolve(undefined), STATS_MS);
+                this.#statsResults.set(id, resolve);
+                this.#control({ type: "stats", id });
+            }).finally(() => {
+                clearTimeout(timer);
+                this.#statsResults.delete(id);
+            });
+
+            if (answer === undefined) {
+                return undefined;
+            }
+
+            const { cores, memoryFree, load, diskFree } = answer;
+
+            return {
+                cores,
+                memoryFree,
+                ...(load === undefined ? {} : { load }),
+                ...(diskFree === undefined ? {} : { diskFree }),
+            };
+        } catch {
+            return undefined;
+        }
+    }
+
+    /**
+     * Start a background task for the session `scope` names, in its folder there (`tasks.ts`). `guard` runs before the
+     * request goes, once the computer is online, and before each send again after a lost connection: when it throws,
+     * the start is refused with its error (a session fenced meanwhile: `app.ts` `fenced`).
+     */
     async taskStart(
         scope: SessionScope,
         request: Omit<
             Extract<TaskRequest, { op: "start" }>,
             "type" | "id" | "op" | "permission" | "scope"
         >,
+        guard?: () => void,
     ): Promise<number> {
-        const result = await this.#taskRequest({
-            ...request,
-            type: "task",
-            id: randomUUID(),
-            op: "start",
-            permission: scope.id,
-            scope,
-        });
+        const result = await this.#taskRequest(
+            {
+                ...request,
+                type: "task",
+                id: randomUUID(),
+                op: "start",
+                permission: scope.id,
+                scope,
+            },
+            guard,
+        );
 
         if (result.pid === undefined) {
             throw new Error("The background task did not return its process id.");
@@ -1064,11 +1165,12 @@ export class RunnerLink {
         });
     }
 
-    async #taskRequest(message: TaskRequest): Promise<TaskResult> {
+    async #taskRequest(message: TaskRequest, guard?: () => void): Promise<TaskResult> {
         await this.whenOnline();
+        guard?.();
 
         const result = await new Promise<TaskResult>((resolve, reject) => {
-            this.#taskRequests.set(message.id, { message, resolve, reject });
+            this.#taskRequests.set(message.id, { message, resolve, reject, guard });
             this.#control(message);
         }).finally(() => this.#taskRequests.delete(message.id));
 
@@ -1285,8 +1387,10 @@ export class Runners {
     readonly #mayUnlink: (id: string, user: User) => boolean;
     readonly #mayStart: (id: string, user: User) => boolean;
     readonly #mayUse: (id: string, user: User) => boolean;
-    /** May the person with this id still link a computer, or link `runner` again (`access.ts` `mayLink`, `mayManage`). */
+    readonly #seenRoots: (id: string, person: string) => string[];
+    /** May the person with this id still link a computer, or link `runner` again (`access.ts` `mayLink`, `mayRelink`). */
     readonly #mayLink: (by: string, runner?: string) => boolean;
+    readonly #mayRelink: (id: string, user: User) => boolean;
     /** Is computer `id` blocked: its linker was made a viewer (`access.ts` `blocked`). */
     readonly #blocked: (id: string) => boolean;
     readonly #managers: (id: string) => string[];
@@ -1315,11 +1419,14 @@ export class Runners {
         mayStart?: (id: string, user: User) => boolean;
         /** The access policy's "may use it" (in charge of it, or chosen for it); absent: as `mayList`. */
         mayUse?: (id: string, user: User) => boolean;
+        /** The access policy's visibility grant roots; absent in link-only tests: none. */
+        seenRoots?: (id: string, person: string) => string[];
         /**
          * May the person with id `by` link a computer now, or link `runner` again: asked when their code is used, so a
          * code does not outlive its maker's right. Absent (tests of the link alone): yes.
          */
         mayLink?: (by: string, runner?: string) => boolean;
+        mayRelink?: (id: string, user: User) => boolean;
         /** The access policy's "is blocked" (its linker is a viewer now); absent: never. */
         blocked?: (id: string) => boolean;
         /** The ids of the people in charge of `id` by Manage this computer; absent: none. */
@@ -1341,7 +1448,11 @@ export class Runners {
         this.#mayUnlink = options.mayUnlink ?? ownerOnly;
         this.#mayStart = options.mayStart ?? this.#mayList;
         this.#mayUse = options.mayUse ?? this.#mayList;
+        this.#seenRoots = options.seenRoots ?? (() => []);
         this.#mayLink = options.mayLink ?? (() => true);
+        // Without a policy (a test of this class alone): its linker.
+        this.#mayRelink =
+            options.mayRelink ?? ((id, user) => this.#config.runnerById(id)?.createdBy === user.id);
         this.#blocked = options.blocked ?? (() => false);
         this.#managers = options.managers ?? (() => []);
 
@@ -1364,8 +1475,11 @@ export class Runners {
         return this.#blocked(id);
     }
 
-    /** What a person is told about blocked computer `id`: its name, and whose role it waits for. */
-    blockedReason(id: string): string {
+    /**
+     * What a person is told about blocked computer `id`: its name (`name`, as the reader is told it where it starts a
+     * sentence: `app.ts` `computerFor`), and whose role it waits for.
+     */
+    blockedReason(id: string, name?: string): string {
         const runner = this.#config.runnerById(id);
         const linker =
             runner === undefined ? undefined : this.#config.userById(runner.createdBy)?.name;
@@ -1374,7 +1488,7 @@ export class Runners {
                 ? "the person who linked it is a viewer now"
                 : `${linker}, who linked it, is a viewer now`;
 
-        return `${runner?.name ?? "This computer"} is blocked: ${who}. It works again when they are made a user.`;
+        return `${name ?? runner?.name ?? "This computer"} is blocked: ${who}. It works again when they are made a user.`;
     }
 
     /** Stop what runs for the server on each blocked computer (`RunnerLink.block`): called when access changed. */
@@ -1646,12 +1760,19 @@ export class Runners {
                 // may use it. The owner lists a computer someone else linked only to unlink it, and learns none of it.
                 const uses = user === undefined || this.#mayUse(runner.id, user);
 
+                const shape = this.#config.computerShape(runner.id);
+
                 return {
                     id: runner.id,
                     name: runner.name,
+                    ...(shape === RUNNER_SHAPE ? {} : { shape }),
                     createdBy: runner.createdBy,
                     ...(user !== undefined && this.#mayUnlink(runner.id, user)
                         ? { mayUnlink: true as const }
+                        : {}),
+                    // Who may link it again (`access.ts` `mayRelink`): the page draws Link again for them alone.
+                    ...(user !== undefined && this.#mayRelink(runner.id, user)
+                        ? { mayRelink: true as const }
                         : {}),
                     ...(runner.publicKey === undefined
                         ? { relink: true as const }
@@ -1686,6 +1807,12 @@ export class Runners {
                                       [...this.#config.seenFolders(runner.id, id)],
                                   ]),
                               ),
+                              seen: Object.fromEntries(
+                                  (runner.users ?? []).map((id) => [
+                                      id,
+                                      this.#seenRoots(runner.id, id),
+                                  ]),
+                              ),
                               seesUntil: Object.fromEntries(
                                   (runner.users ?? []).map((id) => [
                                       id,
@@ -1711,6 +1838,8 @@ export class Runners {
                     ...(manages
                         ? {
                               network: runner.settings?.network !== false,
+                              helpers: runner.settings?.helpers === true,
+                              ...(runner.stopAsking === true ? { stopAsking: true as const } : {}),
                               ...(runner.settings?.downloads === undefined
                                   ? {}
                                   : { downloads: runner.settings.downloads }),
@@ -1747,7 +1876,7 @@ export class Runners {
             throw new HttpError(404, "No such computer");
         }
 
-        const clean = again?.name ?? name.replace(/\s+/g, " ").trim().slice(0, 60);
+        const clean = again?.name ?? cleanComputerName(name);
 
         if (clean === "") {
             throw new HttpError(400, "Give the computer a name.");
@@ -1758,6 +1887,11 @@ export class Runners {
                 409,
                 `A computer named ${clean} is already linked. Choose another name.`,
             );
+        }
+
+        // Nor the name this server shows, given or not: two rows of one name in a list tell nobody which is which.
+        if (again === undefined && clean === (this.#config.serverName ?? UNNAMED_SERVER.name)) {
+            throw new HttpError(409, `This server is named ${clean}. Choose another name.`);
         }
 
         // 12 characters of an alphabet without look-alikes (no 0/O, 1/I/L): 60 bits, easy to read out and type.

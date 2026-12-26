@@ -4,6 +4,7 @@
 // `pocket.themeCache`, the theme's stylesheets included, so a reload never flashes another look.
 import { applyIcons, reportIconsAs } from "./app-icon.js";
 import { THEMES } from "./themes.js";
+import { pinMoves, placedPin } from "./pin-order.js";
 import { onSafeModeEnd, safeMode } from "./safe-mode.js";
 import { api, managesServer, notify, store } from "./store.js";
 
@@ -69,8 +70,6 @@ const DEFAULTS = {
     width: "comfortable",
     /** The sidebar on wide screens: "open", or "rail" (icons and numbered sessions only). */
     sidebar: "open",
-    /** The open sidebar's width: the rail, its borders, and the list, which keeps one line per session. A saved width still wins. */
-    sidebarWidth: SIDEBAR_WIDTH,
     /**
      * How sessions are switched: false for the sidebar's list; true for tabs, a strip of the numbered sessions above the
      * conversation (`session-tabs.js`), which Appearance pairs with the folded sidebar.
@@ -87,12 +86,20 @@ const DEFAULTS = {
     peeks: false,
     /** How fast the last answer came, in the status line under the message box. Off until turned on. */
     speed: false,
-    /** Pi's current thought above the live line, and its finished thoughts open. Off until turned on. */
-    showThinking: false,
+    /** Extra folders for a new session, among the folder picker's places (`folder.js`). Off until turned on. */
+    pickerExtraFolders: false,
+    /**
+     * Pi's thinking, as "off" (none drawn), "folded" (drawn as a line, or the live thought's chevron, and its words
+     * once opened by hand), or "open" (the live thought as it streams, and the finished ones' words). Off until turned
+     * on.
+     */
+    showThinking: "off",
+    /** The mode Alt+T and the launcher turn Show thinking on to: the last one that showed it ("folded" or "open"). */
+    showThinkingLast: "open",
     /**
      * Pi's thinking and tool calls stay folded into their one line until opened, also while they run and in the newest
-     * turn; off, the newest turn's groups open as they come. A group opened or closed by hand keeps that choice, and a
-     * thought alone in its group still follows Show thinking. Off until turned on.
+     * turn, and a thought alone in its group keeps its words shut; off, the newest turn's groups open as they come. A
+     * group opened or closed by hand keeps that choice. Off until turned on.
      */
     foldActivity: false,
     /**
@@ -144,43 +151,63 @@ const lightQuery = matchMedia("(prefers-color-scheme: light)");
 
 /** Set once this browser's saved look has the sidebar's width for the rail beside the list. */
 const RAIL_KEY = "pocket.railBeside";
-/** Set once this browser's saved look has the soft tiles' text size and sidebar. */
+/** Version 1 moved to soft tiles, 2 retired the Places width, 3 saves only explicit resizes. */
 const SOFT_KEY = "pocket.softTiles";
 /** Set once this browser's saved look has the narrow sidebar again, after 0.31's wide one. */
 const NARROW_KEY = "pocket.narrowSidebar";
 
 /**
  * What this browser saved. The sidebar's usual width was 300 before the rail went beside the list, then 324, 312 with
- * soft tiles, 432 in 0.31, and is 312 again. Every change of a setting saved the usual width with it, so a usual width
- * moves to today's once. The text size was the whole app's, 12 to 16; it is now the conversation's, a step larger.
+ * soft tiles, 432 in 0.31, and is 312 again. A width is saved only when someone resizes the sidebar (version 3): earlier
+ * versions saved the usual width with every change of a setting, so a width that was the usual one then is dropped once
+ * and today's usual width shows. The text size was the whole app's, 12 to 16; it is now the conversation's, a step
+ * larger.
  */
 function savedPrefs() {
     let saved = readJson(KEY, {});
 
-    if (localStorage.getItem(SOFT_KEY) === null) {
-        // Either usual width, the one from before the rail went beside the list too.
-        const usual =
-            saved.sidebarWidth === 324 ||
-            (saved.sidebarWidth === 300 && !localStorage.getItem(RAIL_KEY));
-
-        saved = {
-            ...saved,
-            ...(usual && { sidebarWidth: DEFAULTS.sidebarWidth }),
-            ...(typeof saved.text === "number" && { text: saved.text + 1 }),
-        };
-        localStorage.setItem(RAIL_KEY, "1");
-        localStorage.setItem(SOFT_KEY, "1");
+    // Show thinking was a switch until it had three choices: true showed every thought open.
+    if (typeof saved.showThinking === "boolean") {
+        saved.showThinking = saved.showThinking ? "open" : "off";
         localStorage.setItem(KEY, JSON.stringify(saved));
     }
 
-    if (localStorage.getItem(NARROW_KEY) === null) {
-        if (saved.sidebarWidth === 432) {
-            saved = { ...saved, sidebarWidth: DEFAULTS.sidebarWidth };
-            localStorage.setItem(KEY, JSON.stringify(saved));
+    const version = localStorage.getItem(SOFT_KEY);
+
+    if (version === "3") {
+        return saved;
+    }
+
+    if (version === null) {
+        // Either usual width, the one from before the rail went beside the list too.
+        if (
+            saved.sidebarWidth === 324 ||
+            (saved.sidebarWidth === 300 && !localStorage.getItem(RAIL_KEY))
+        ) {
+            delete saved.sidebarWidth;
         }
 
-        localStorage.setItem(NARROW_KEY, "1");
+        if (typeof saved.text === "number") {
+            saved.text += 1;
+        }
+
+        localStorage.setItem(RAIL_KEY, "1");
     }
+
+    // A width that was the usual one in the version that saved it was not chosen. This fork's version 1 saved 432
+    // (0.31) until it narrowed the sidebar again (NARROW_KEY), then 312; upstream's version 2 saved 344.
+    const narrowed = localStorage.getItem(NARROW_KEY) !== null;
+
+    if (
+        (version === "1" && saved.sidebarWidth === (narrowed ? 312 : 432)) ||
+        (version === "2" && saved.sidebarWidth === 344)
+    ) {
+        delete saved.sidebarWidth;
+    }
+
+    localStorage.setItem(KEY, JSON.stringify(saved));
+    localStorage.setItem(SOFT_KEY, "3");
+    localStorage.removeItem(NARROW_KEY);
 
     return saved;
 }
@@ -225,6 +252,7 @@ function inForce() {
 
     return {
         ...own,
+        sidebarWidth: own.sidebarWidth ?? SIDEBAR_WIDTH,
         ...(fallback && !chosen.look ? { look: fallback.look } : {}),
         // Colors nobody chose are the owner's default, or else the app's: what this browser saved before it chose none
         // (the desktop's colors, once the default) does not stand.
@@ -240,6 +268,30 @@ store.set({
 });
 
 export const prefs = () => store.state.appearance;
+
+/** Show thinking's choices, as Appearance lists them: its mode, and its name there. */
+export const THINKING_MODES = [
+    ["off", "Off"],
+    ["folded", "Folded"],
+    ["open", "Open"],
+];
+
+/** Show thinking's name in a notice: "Show thinking: Folded." */
+export const thinkingName = (mode) =>
+    THINKING_MODES.find(([value]) => value === mode)?.[1] ?? "Off";
+
+/**
+ * Show thinking off, or back to the way it showed last (Appearance's Folded or Open), for Alt+T and the launcher. Returns
+ * the mode it is now, for the notice.
+ */
+export function toggleThinking() {
+    const mode = prefs().showThinking;
+    const next = mode === "off" ? (prefs().showThinkingLast ?? "open") : "off";
+
+    setPrefs({ showThinking: next, showThinkingLast: mode === "off" ? next : mode });
+
+    return next;
+}
 
 /** The settings that move the windows: with Fluid motion, changing one morphs the layout (`morph`). */
 const MORPHS = new Set(["sidebar", "width", "tiling"]);
@@ -347,6 +399,13 @@ export function movePin(id, last) {
     const pinned = last ? [...others, id] : [id, ...others];
 
     changePins(pinned);
+}
+
+/** Put `id` at `index` among the other pins (`pin-order.js`), pinning it if it was not: a drag, or Alt+Shift+←/→. */
+export function placePin(id, index) {
+    if (pinMoves(store.state.pinned, id, index)) {
+        changePins(placedPin(store.state.pinned, id, index));
+    }
 }
 
 /** Pins change at once on the screen; with syncing on, the whole list goes to the server after. */

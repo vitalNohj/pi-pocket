@@ -17,7 +17,7 @@ import type { PocketApp } from "./app.ts";
 import { gitDirOf } from "./branches.ts";
 import { APP_ROOT } from "./config.ts";
 import type { SessionMeta } from "./docs.ts";
-import { git, GitError } from "./git.ts";
+import { git, GitError, gitWithoutRepoFilters } from "./git.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -578,8 +578,13 @@ export class WorkMaps {
                 wt.headTime = head === undefined ? null : hourOf(head.time);
                 wt.subject = (head?.subject ?? "").slice(0, 120);
 
+                // The worktree's own filters stay off: the Work map reads files as Pocket.
                 const status = wt.exists
-                    ? run(wt.id, ["status", "--porcelain=v1", "-z"]).catch(() => "")
+                    ? this.#git(() =>
+                          gitWithoutRepoFilters(git, wt.id, ["status", "--porcelain=v1", "-z"], {
+                              timeoutMs: GIT_TIMEOUT_MS,
+                          }),
+                      ).catch(() => "")
                     : Promise.resolve("");
 
                 if (wt.isMain || head === undefined) {

@@ -62,7 +62,7 @@ const cachedAll = (paths: string[]) =>
     `);
 
 const closePicker = async () => {
-    await page.evaluate(`window.__delay = 0`);
+    await page.evaluate(`window.__releaseListings()`);
     await page.evaluate(`(await import("/store.js")).closeSheet()`);
     await see(
         `return JSON.stringify(document.querySelector(".folder-sheet") === null)`,
@@ -101,18 +101,30 @@ before(async () => {
         `return JSON.stringify((await import("/store.js")).store.state.me?.role === "owner")`,
         "signed in",
     );
-    // Every folder listing this page asks for, and a delay the test can set for them.
+    // Record folder reads and hold them until the test has checked the cached view.
     await page.evaluate(`
         const real = window.fetch;
 
         window.__listings = [];
-        window.__delay = 0;
+        window.__listingGate = null;
+        window.__holdListings = () => {
+            let release;
+            const promise = new Promise((resolve) => { release = resolve; });
+
+            window.__listingGate = { promise, release };
+        };
+        window.__releaseListings = () => {
+            window.__listingGate?.release();
+            window.__listingGate = null;
+        };
         window.fetch = async function (input, init) {
             const url = String(input);
 
             if (url.includes("/api/fs?")) {
                 window.__listings.push(decodeURIComponent(url.replace(/^.*[?&]path=([^&]*).*$/, "$1")));
-                await new Promise((resolve) => setTimeout(resolve, window.__delay));
+                const gate = window.__listingGate;
+
+                if (gate) await gate.promise;
             }
 
             return real.call(this, input, init);
@@ -139,11 +151,13 @@ test(
         );
         await closePicker();
 
-        // A slow server: the picker shows what it read before, with no "Opening…" between.
-        await page.evaluate(`window.__delay = 3000; window.__listings = []`);
-        await openPicker(tree);
+        // A held server read: the picker shows what it read before, with no "Opening…" between.
+        await page.evaluate(`window.__holdListings(); window.__listings = []`);
 
-        const shown = await inPage<{ rows: number; opening: boolean }>(`
+        try {
+            await openPicker(tree);
+
+            const shown = await inPage<{ rows: number; opening: boolean }>(`
         await new Promise((resolve) => requestAnimationFrame(resolve));
 
         return JSON.stringify({
@@ -152,13 +166,18 @@ test(
         });
     `);
 
-        assert.deepEqual(shown, { rows: 4, opening: false });
-        assert.ok(
-            (await inPage<string[]>(`return JSON.stringify(window.__listings)`)).includes(tree),
-            "a fresh read of the folder went out",
-        );
-        await page.evaluate(`window.__delay = 0`);
-        await closePicker();
+            assert.deepEqual(shown, { rows: 4, opening: false });
+            await see(
+                `return JSON.stringify(window.__listings.includes(${JSON.stringify(tree)}))`,
+                "the fresh folder read is held",
+            );
+            assert.ok(
+                (await inPage<string[]>(`return JSON.stringify(window.__listings)`)).includes(tree),
+                "a fresh read of the folder went out",
+            );
+        } finally {
+            await closePicker();
+        }
     },
 );
 
@@ -181,10 +200,11 @@ test(
             "the parent and the first folders read ahead",
         );
 
-        // Going into one shows its folders in the same frame, while the server takes its time.
-        await page.evaluate(`window.__delay = 3000`);
+        // Going into one shows its folders in the same frame, while its fresh read is held.
+        await page.evaluate(`window.__holdListings(); window.__listings = []`);
 
-        const inner = await inPage<string[]>(`
+        try {
+            const inner = await inPage<string[]>(`
         const row = document.querySelector(${JSON.stringify(`.fp-row[data-path="${join(tree, "alpha")}"]`)});
 
         row.click();
@@ -194,9 +214,14 @@ test(
         return JSON.stringify([...document.querySelectorAll(".fp-row")].map((each) => each.dataset.path));
     `);
 
-        assert.deepEqual(inner, [join(tree, "alpha", "inner")]);
-        await page.evaluate(`window.__delay = 0`);
-        await closePicker();
+            assert.deepEqual(inner, [join(tree, "alpha", "inner")]);
+            await see(
+                `return JSON.stringify(window.__listings.includes(${JSON.stringify(join(tree, "alpha"))}))`,
+                "the fresh inner-folder read is held",
+            );
+        } finally {
+            await closePicker();
+        }
     },
 );
 

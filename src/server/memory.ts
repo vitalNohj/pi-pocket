@@ -14,6 +14,7 @@ import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, Tx } from "@earendil-works/pi-durable";
+import { THIS_SERVER } from "./access.ts";
 import type { PocketApp } from "./app.ts";
 import { addActivity } from "./collab.ts";
 import type { User } from "./config.ts";
@@ -513,7 +514,7 @@ export class Memory {
         conversationId: ConversationId,
         cwd: string | undefined,
         writer: Writer,
-        request: { text: unknown; scope: LessonScope; key?: string },
+        request: { text: unknown; scope: LessonScope; key?: string; context?: Context },
     ): Promise<Lesson> {
         const app = this.#app;
         const text = this.#text(request.text);
@@ -610,7 +611,7 @@ export class Memory {
             );
 
             return copy(lesson);
-        }, context);
+        }, request.context ?? context);
     }
 
     /**
@@ -630,6 +631,8 @@ export class Memory {
         change: { text: unknown } | "remove" | "approve" | "discard",
         expected?: { text?: string; forget?: boolean },
         pendingOnly = false,
+        // A tool call's own: stopped, it changes nothing.
+        callContext: Context = context,
     ): Promise<Lesson> {
         const app = this.#app;
 
@@ -823,7 +826,7 @@ export class Memory {
             );
 
             return copy(lesson);
-        }, context);
+        }, callContext);
     }
 
     /** What waits for the owner stays with the parent: the owner approves it once, there. */
@@ -961,10 +964,9 @@ export class Memory {
                     others.push({
                         project: key,
                         name: noted.name,
-                        computer:
-                            noted.runner === undefined
-                                ? "this server"
-                                : app.runners.name(noted.runner),
+                        // As this reader is told it: a person who sees this session, and is not told of the computer
+                        // of the other copy, reads "another computer".
+                        computer: app.computerFor(user, noted.runner ?? THIS_SERVER),
                         lessons: different,
                     });
                 }

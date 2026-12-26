@@ -4,8 +4,10 @@ import { fromServer } from "./seen.js";
 import { actions, attempt, canSteer, notify, openSheet, store } from "./store.js";
 import { prefs } from "./theme.js";
 import { formatDuration, html, Icon } from "./ui.js";
-import { clock, COARSE, keep, Memo } from "./transcript-shared.js";
+import { clock, COARSE, keep, Memo, settledFor } from "./transcript-shared.js";
 import { allowsOwn } from "./store.js";
+import { isOwner, isViewer } from "./roles.js";
+import { runnerWait } from "./live-offline.js";
 
 /** When the runs this tab saw started, per conversation: the newest message then, and the time. */
 const runsSeen = new Map();
@@ -54,47 +56,73 @@ export function runStart(conversationId, entries, busy) {
     return seen.at;
 }
 
-/** Whether this person can answer one of the approvals waiting: one who can steer, and for a call not of their own asking where that needs someone else. */
-function canAnswer(approvals) {
-    const { me, server, view } = store.state;
+/** A question can be yours to answer without the call beside it being yours to allow. */
+function pendingText(approvals) {
+    const { me, server, users, view } = store.state;
     const inCharge = view.conversation?.inCharge === true;
+    const questions = approvals.some((each) => each.form);
 
-    return (
+    if (questions && approvals.some((each) => !each.form)) {
+        return "Question and approval pending";
+    }
+
+    if (questions) {
+        const yours = me && canSteer() && approvals.some((each) => each.requestedBy === me.id);
+
+        return yours ? "Waiting for your answer" : "Waiting for an answer";
+    }
+
+    const yours =
+        me &&
         canSteer() &&
-        approvals.some((approval) =>
-            // An ask (`host.ask`) is for the person Pi works for, or who is in charge of this computer when nobody is known.
-            approval.form
-                ? approval.requestedBy === undefined
-                    ? inCharge
-                    : approval.requestedBy === me?.id
-                : approval.typedBy !== undefined
-                  ? // A command someone typed: who is in charge of this computer allows it, and its person where let.
-                    inCharge || (approval.typedBy === me?.id && allowsOwn(view.conversation))
-                  : !(
-                        server?.approvalRule === "others" &&
-                        !allowsOwn(view.conversation) &&
-                        approval.requestedBy === me?.id
-                    ),
-        )
-    );
+        approvals.some(
+            (approval) =>
+                // Nobody known to have asked, or one who can no longer steer here: nobody allows it (`App.cannotAllow`).
+                approval.requestedBy !== undefined &&
+                users?.some((user) => user.id === approval.requestedBy && !isViewer(user)) &&
+                (approval.ownerOnly !== true || isOwner(me)) &&
+                (approval.typedBy !== undefined
+                    ? // A command someone typed: who is in charge of this computer allows it, and its person where let.
+                      inCharge || (approval.typedBy === me.id && allowsOwn(view.conversation))
+                    : !(
+                          server?.approvalRule === "others" &&
+                          !allowsOwn(view.conversation) &&
+                          approval.requestedBy === me.id
+                      )),
+        );
+
+    return yours ? "Waiting for your approval" : "Waiting for approval";
 }
 
 /**
- * The sessions whose live thinking is folded, in this tab. With Show thinking on, the thought shows until folded, and a
- * fold holds from one run to the next, and over a reload.
+ * The live thinking of the sessions in this tab: the ones someone opened or folded by hand (true open, false folded).
+ * Show thinking says how it starts (open, or folded until opened), and a hand's choice holds from one run to the next,
+ * and over a reload.
  */
+const THINKING_CHOICE_KEY = "pocket.thinkingChoice";
+/** The sessions folded by hand before Show thinking had three modes: a list of ids. */
 const THINKING_FOLDED_KEY = "pocket.thinkingFolded";
-const thinkingFolded = new Set(
-    (() => {
-        try {
-            const saved = JSON.parse(sessionStorage.getItem(THINKING_FOLDED_KEY) ?? "[]");
 
-            return Array.isArray(saved) ? saved : [];
-        } catch {
-            return [];
-        }
-    })(),
-);
+/** What this tab kept of those choices, as `[id, open]` pairs. */
+function keptThinkingChoices() {
+    try {
+        const kept = JSON.parse(sessionStorage.getItem(THINKING_CHOICE_KEY) ?? "[]");
+        const folded = JSON.parse(sessionStorage.getItem(THINKING_FOLDED_KEY) ?? "[]");
+
+        return [
+            ...(Array.isArray(folded) ? folded.map((id) => [id, false]) : []),
+            ...(Array.isArray(kept) ? kept.filter((pair) => Array.isArray(pair)) : []),
+        ];
+    } catch {
+        return [];
+    }
+}
+
+const thinkingChoices = new Map(keptThinkingChoices());
+
+/** Whether a session's live thought shows: opened or folded by hand, else as Show thinking says. */
+const showsLiveThought = (conversationId) =>
+    thinkingChoices.get(conversationId) ?? prefs().showThinking === "open";
 
 /**
  * The active response is authoritative, even before it shares any thinking: never pass an old thought off as the new
@@ -117,7 +145,6 @@ function newestThought(generation, entries) {
             key: `live:${previous}:${generation.attempt}:${index}`,
             handoff: `${previous}:${index}`,
             writing: true,
-            streaming: index === blocks.length - 1,
         };
     }
 
@@ -144,7 +171,6 @@ function newestThought(generation, entries) {
                   key: `entry:${entry.id}:${at}`,
                   handoff: `${previous}:${at}`,
                   writing: false,
-                  streaming: false,
               };
     }
 
@@ -156,7 +182,8 @@ function newestThought(generation, entries) {
  * reader scrolls up; follow again for a new thought, but not when the current response is saved for the tool phase.
  * Mounted only when open, and memoized away from the live timer: no selection, text diff, or layout work while hidden.
  */
-function LiveThought({ generation, entries, id }) {
+function LiveThought({ generation, entries, id, arriving }) {
+    const [fresh] = useState(arriving);
     const box = useRef(null);
     const follow = useRef(true);
     const previous = useRef(null);
@@ -187,7 +214,6 @@ function LiveThought({ generation, entries, id }) {
     };
 
     const empty = text === "";
-    const streaming = thought?.streaming && !empty;
     const label = empty ? "Thinking" : thought.writing ? "Current thought" : "Latest thought";
     const shown = !empty
         ? text
@@ -197,10 +223,14 @@ function LiveThought({ generation, entries, id }) {
             ? "Waiting for thinking text…"
             : "No thinking text shared for this response.";
 
-    return html`<section class="live-thought" id=${id} aria-label="Pi's thinking">
+    return html`<section
+        class=${`live-thought ${fresh ? "arriving" : ""}`}
+        id=${id}
+        aria-label="Pi's thinking"
+    >
         <div class="live-thought-label">${label}</div>
         <div
-            class=${`live-thought-text ${empty ? "is-empty" : ""} ${streaming ? "streaming" : ""}`}
+            class=${`live-thought-text ${empty ? "is-empty" : ""}`}
             ref=${box}
             onScroll=${onScroll}
             tabindex="0"
@@ -213,12 +243,25 @@ function LiveThought({ generation, entries, id }) {
 /**
  * The end of the live turn, in one line: what Pi does (thinks, works, waits for an approval, retries a failed request,
  * compacts its context), for how long, and how to stop it. Screen readers hear what it does when that changes, not the
- * seconds counting. With Appearance → Show thinking on, Pi's newest thought shows above the line, and a chevron before
- * the line's dot folds it; folded, nothing of the thought is drawn or looked for.
+ * seconds counting. With Show thinking on (Open or Folded), Pi's newest thought shows above the line, and a chevron
+ * before the line's dot folds it; folded, nothing of the thought is drawn or looked for.
  */
-export function LiveLine({ live, approvals, start, entries, conversationId }) {
+export function LiveLine({
+    live,
+    approvals,
+    cardWaiting = "",
+    start,
+    entries,
+    conversationId,
+    sending,
+}) {
+    const [fresh] = useState(() => settledFor === conversationId);
     const [, tick] = useState(0);
     const [whyOpen, setWhyOpen] = useState(false);
+    // A press of Retry now on its way to the server: a second press would only be refused. The ref holds before the
+    // next draw, so two taps in one frame send one request.
+    const [retrySending, setRetrySending] = useState(false);
+    const retryOut = useRef(false);
     const line = useRef(null);
     /** Where the line was on screen as the thought above it opened or closed, to keep it there. */
     const was = useRef(null);
@@ -235,8 +278,8 @@ export function LiveLine({ live, approvals, start, entries, conversationId }) {
         setWhyOpen(false);
     }, [whyText]);
 
-    const thinking = prefs().showThinking === true;
-    const open = thinking && !thinkingFolded.has(conversationId);
+    const thinking = prefs().showThinking !== "off" && (live.busy || !sending);
+    const open = thinking && showsLiveThought(conversationId);
 
     // Only as the thought opens or closes: not on the line's every tick.
     useLayoutEffect(() => {
@@ -251,17 +294,12 @@ export function LiveLine({ live, approvals, start, entries, conversationId }) {
 
     const fold = () => {
         was.current = line.current.getBoundingClientRect().top;
-
-        if (open) {
-            thinkingFolded.add(conversationId);
-        } else {
-            thinkingFolded.delete(conversationId);
-        }
+        thinkingChoices.set(conversationId, !open);
 
         try {
-            sessionStorage.setItem(THINKING_FOLDED_KEY, JSON.stringify([...thinkingFolded]));
+            sessionStorage.setItem(THINKING_CHOICE_KEY, JSON.stringify([...thinkingChoices]));
         } catch {
-            // Storage is full or off: the fold still holds in this page.
+            // Storage is full or off: the choice still holds in this page.
         }
 
         tick((n) => n + 1);
@@ -272,42 +310,88 @@ export function LiveLine({ live, approvals, start, entries, conversationId }) {
     // The request waits to retry (`limit-gate.ts`), with a fixed reason from the server.
     const limit = live.limit;
     const working = (live.tools ?? []).some((slot) => slot.status !== "done");
-    const waiting = approvals.length > 0;
+    const waiting = approvals.length > 0 || cardWaiting !== "";
     const seconds = retry ? Math.ceil((fromServer(retry.at) - Date.now()) / 1000) : 0;
+    // The session's computer is offline and the run waits for it (`live-offline.js`): not Thinking. An approval, a
+    // limit, or a retry says what it waits for first.
+    const away =
+        waiting || limit || retry
+            ? undefined
+            : runnerWait(live, store.state.view.conversation, Date.now(), fromServer);
     let state;
 
-    if (waiting) {
-        // Questions from extensions (`host.ask`) wait for an answer, not an approval.
-        const asks = approvals.every((approval) => approval.form);
-
-        state = canAnswer(approvals)
-            ? asks
-                ? "Waiting for your answer"
-                : "Waiting for your approval"
-            : asks
-              ? "Waiting for an answer"
-              : "Waiting for approval";
+    if (approvals.length > 0) {
+        state = pendingText(approvals);
+    } else if (cardWaiting) {
+        state = cardWaiting;
     } else if (limit) {
         state = "Waiting to retry";
     } else if (retry) {
         state = "Retrying";
+    } else if (away) {
+        state = `Waiting for ${away.name} to reconnect`;
     } else if ((live.compactions ?? []).length > 0) {
         state = "Compacting context";
+    } else if (sending && !live.busy) {
+        // A message on its way (`outbox.js`) while Pi is idle: until it shows, this line says so, where Thinking
+        // will. While Pi works, the line stays the run's: the message box alone shows the send.
+        state = "Sending…";
     } else if (working || (partial.length > 0 && partial.at(-1).type !== "thinking")) {
         state = "Working";
     } else {
         state = "Thinking";
     }
 
+    // Retry now goes when the gate takes it: not while its request is out, nor within the gap after a person's try.
+    const retryLeft =
+        limit?.retryNowAt === undefined ? 0 : fromServer(limit.retryNowAt) - Date.now();
+    const retryHeld = limit?.probing === true || retryLeft > 0 || retrySending;
+    const retryTitle = limit?.probing
+        ? "A retry is already in progress."
+        : retryLeft > 0
+          ? `You can retry again in ${Math.ceil(retryLeft / 1000)}s.`
+          : "Send the request now. Stop ends the wait.";
+
+    const retryNow = async () => {
+        if (retryHeld || retryOut.current) {
+            return;
+        }
+
+        retryOut.current = true;
+        setRetrySending(true);
+
+        const result = await attempt(() => actions.retryLimit(conversationId));
+
+        retryOut.current = false;
+        setRetrySending(false);
+
+        // The gate changed between the view and the press: the line shows its new state soon.
+        if (result?.ok === false) {
+            notify("info", "Retry now is not available yet: wait a moment.");
+        }
+    };
+
+    // The message's last try did not go: the next one comes by itself, and the line says why meanwhile, beside what
+    // Pi does when it works.
+    const trying = sending?.error;
     const thoughtId = `live-thought-${conversationId}`;
 
     return html`${
         open &&
         html`<${Memo} deps=${[live.generation, entries, conversationId]}>
-            <${LiveThought} generation=${live.generation} entries=${entries} id=${thoughtId} />
+            <${LiveThought}
+                generation=${live.generation}
+                entries=${entries}
+                id=${thoughtId}
+                arriving=${fresh || was.current !== null}
+            />
         <//>`
     }
-        <div class=${`live-line ${waiting ? "waiting" : ""}`} data-part="live-line" ref=${line}>
+        <div
+            class=${`live-line ${waiting || away ? "waiting" : ""} ${fresh ? "arriving" : ""}`}
+            data-part="live-line"
+            ref=${line}
+        >
         ${
             thinking &&
             html`<button
@@ -332,7 +416,26 @@ export function LiveLine({ live, approvals, start, entries, conversationId }) {
                 }
             </span>`
         }
-        ${start !== undefined && html`<span class="live-time" aria-hidden="true">${formatDuration(Date.now() - start)}</span>`}
+        ${
+            away
+                ? away.since !== undefined &&
+                  html`<span
+                      class="live-time"
+                      data-part="live-offline-time"
+                      title="How long the computer is offline"
+                      aria-hidden="true"
+                  >
+                      ${formatDuration(Date.now() - away.since)}
+                  </span>`
+                : start !== undefined &&
+                  html`<span class="live-time" aria-hidden="true">${limit && !waiting ? "run time " : ""}${formatDuration(Date.now() - start)}</span>`
+        }
+        ${
+            trying !== undefined &&
+            html`<span class="live-why" data-part="live-sending" title=${`Trying again, after: ${trying}`}>
+                ${live.busy ? "Your message: trying again" : "Trying again"}: ${trying}
+            </span>`
+        }
         ${
             limit &&
             !waiting &&
@@ -350,18 +453,13 @@ export function LiveLine({ live, approvals, start, entries, conversationId }) {
             limit &&
             !waiting &&
             canSteer() &&
-            !limit.probing &&
             html`<button
+                type="button"
                 class="live-retry"
                 data-part="live-retry"
-                title="Send the request now. Stop ends the wait."
-                onClick=${() =>
-                    attempt(async () => {
-                        // The gate takes one try each 30 seconds: a press it ignores says so.
-                        if ((await actions.retryLimit(conversationId))?.ok === false) {
-                            notify("info", "Already trying: wait a moment.");
-                        }
-                    })}
+                disabled=${retryHeld}
+                title=${retryTitle}
+                onClick=${retryNow}
             >Retry now</button>`
         }
         ${
@@ -375,12 +473,38 @@ export function LiveLine({ live, approvals, start, entries, conversationId }) {
             >Switch model</button>`
         }
         ${
+            limit?.nextAccount &&
+            !waiting &&
+            canSteer() &&
+            html`<button
+                type="button"
+                class="live-retry"
+                data-part="live-next-account"
+                onClick=${() =>
+                    attempt(async () => {
+                        if ((await actions.useNextAccount(conversationId))?.ok === false) {
+                            notify("info", "No other account is available now.");
+                        }
+                    })}
+            >Use next account</button>`
+        }
+        ${
             limit &&
             !waiting &&
             canSteer() &&
             html`<button
                 class="live-retry live-stop"
                 data-part="live-stop"
+                onClick=${() => attempt(() => actions.abort(conversationId))}
+            >Stop</button>`
+        }
+        ${
+            away?.offerStop &&
+            canSteer() &&
+            html`<button
+                class="live-retry live-stop"
+                data-part="live-offline-stop"
+                title=${`Stop this run. Nothing waits for ${away.name} then.`}
                 onClick=${() => attempt(actions.abort)}
             >Stop</button>`
         }

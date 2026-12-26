@@ -202,7 +202,10 @@ before(async () => {
         load: async () => undefined,
         save: () => {},
     });
-    page = await browsers.open(1);
+    // The size these tests' fixtures are measured for (the Desktop preset until upstream 0.31 made it 1920×1080).
+    page = await browsers.open(1, {
+        viewport: { width: 1280, height: 800, scale: 1, mobile: false },
+    });
     await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
     await ready();
 });
@@ -219,7 +222,7 @@ after(async () => {
     cleanUp();
 });
 
-async function ready({ reloading = false } = {}): Promise<void> {
+async function ready(): Promise<void> {
     const owner = app.config.users[0]!.id;
 
     await until(
@@ -228,18 +231,7 @@ async function ready({ reloading = false } = {}): Promise<void> {
                 const state = globalThis.openProbe?.state();
 
                 return JSON.stringify(state?.me?.id === ${JSON.stringify(owner)} && state.sessionsLoaded && state.connection === "open");
-            })()`).catch((error) => {
-                // A read can land while the account-change reload replaces the document.
-                if (
-                    reloading &&
-                    error instanceof Error &&
-                    error.message === "Inspected target navigated or closed"
-                ) {
-                    return false;
-                }
-
-                throw error;
-            }),
+            })()`),
         "the owner signed in and connected",
         20_000,
     );
@@ -725,7 +717,7 @@ test(
         await until(
             () =>
                 inPage<boolean>(
-                    `return JSON.stringify(document.querySelector('.scroller .jump') !== null);`,
+                    `return JSON.stringify(document.querySelector('.topbar .jump') !== null);`,
                 ),
             "the button back to the bottom",
         );
@@ -878,7 +870,10 @@ test(
     `);
 
         await find(output);
-        await until(() => sheetSays("Nothing here says"), "no session Find result for tool output");
+        await until(
+            () => sheetSays(`No matches for “${output}”`),
+            "no session Find result for tool output",
+        );
         await inPage(`(await import('/store.js')).closeSheet(); return 'null';`);
         await until(
             () =>
@@ -1186,16 +1181,25 @@ async function nearFixture(withLateContent = false, conversation?: ConversationI
     return { id, ids, word, last: word(ids.length - 1), lesson };
 }
 
+/** Where the reader is, from the layout: the pane scales up as it opens, which moves every painted position for a while. */
 const scrollerState = () =>
     inPage<{ gap: number; count: number; spacer: boolean; row: string; offset: number }>(`
     const box = document.querySelector('.pane > .scroller');
     const rows = [...box.querySelectorAll('.transcript > [id^="entry-"]')];
-    const top = box.getBoundingClientRect().top;
-    const first = rows.find((row) => row.getBoundingClientRect().bottom > top + 2);
+    const offset = (row) => {
+        let top = -box.scrollTop;
+
+        for (let each = row; each !== box; each = each.offsetParent) {
+            top += each.offsetTop;
+        }
+
+        return top;
+    };
+    const first = rows.find((row) => row.offsetParent && offset(row) + row.offsetHeight > 2);
     return JSON.stringify({
         gap: box.scrollHeight - box.clientHeight - box.scrollTop,
         count: rows.length, spacer: !!box.querySelector('.near-gap[aria-hidden="true"]'),
-        row: first?.id ?? '', offset: first?.getBoundingClientRect().top - top
+        row: first?.id ?? '', offset: first && offset(first)
     });
 `);
 
@@ -2111,6 +2115,10 @@ for (const changed of [false, true]) {
                     !changed,
                     "revalidation precedes any session connection response",
                 );
+
+                if (changed) {
+                    await page.evaluate(`window.beforeTheChange = true`);
+                }
             } finally {
                 retryMe = undefined;
                 events.release();
@@ -2118,7 +2126,17 @@ for (const changed of [false, true]) {
             }
 
             if (changed) {
-                await ready({ reloading: true });
+                // The held stream and poll answer as the signed-in person, not the one the retry gave the page: the
+                // page reloads itself to start again. A read during that reload fails, so wait for its end first.
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            `return JSON.stringify(window.beforeTheChange !== true)`,
+                        ).catch(() => false),
+                    "the page's reload for the change of person",
+                    15_000,
+                );
+                await ready();
             }
 
             await leave();

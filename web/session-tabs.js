@@ -1,13 +1,23 @@
 // Session tabs: Appearance's "Tabs" switcher puts the sessions in a strip of segments above the conversation's top bar,
 // as the folded sidebar numbers them (`workspaceOrder`: Alt+1…9). One segment each, in the session's folder color; the
-// open one fills, one that works pulses, one that waits for you shows in the warning color.
+// open one fills, one that works pulses, one that waits for you shows in the warning color. A tab drags into another
+// place among the pinned ones, pinning it there if it was not (`pin-drag.js`); linked shortcuts in front stay put.
 import { useEffect, useRef } from "preact/hooks";
 import { folderColor } from "./avatar.js";
+import { finishedUnseen } from "./seen.js";
 import { isUnread, navigate, openId, sessionReadEvents, store, workspaceOrder } from "./store.js";
 import { TAB_MAX, tabSessions, tabState } from "./tab-order.js";
+import { pinTouchMove, startPinDrag, tabDrags, tabDropAt } from "./pin-drag.js";
+import { motionLevel } from "./theme.js";
 import { drawnFor, html } from "./ui.js";
 
-const STATE_WORDS = { waiting: ", needs you", working: ", working", unread: ", unread", idle: "" };
+const STATE_WORDS = {
+    waiting: ", needs you",
+    working: ", working",
+    failed: ", failed",
+    unread: ", unread",
+    idle: "",
+};
 
 function Tabs() {
     // Under a route opened over a session (PiP's board), that session's tab stays the open one.
@@ -15,37 +25,107 @@ function Tabs() {
     const order = workspaceOrder();
     const tabs = tabSessions(order, conversationId, TAB_MAX, store.state.sessions);
     const strip = useRef(null);
+    const previous = useRef(conversationId);
 
-    // A strip that scrolls (a phone, many tabs) keeps the open one in view.
     useEffect(() => {
-        strip.current
-            ?.querySelector('[aria-current="page"]')
-            ?.scrollIntoView({ inline: "center", block: "nearest" });
-    }, [conversationId]);
+        const smooth = previous.current !== conversationId && motionLevel() !== "reduced";
+
+        previous.current = conversationId;
+        strip.current?.querySelector('[aria-current="page"]')?.scrollIntoView({
+            inline: "center",
+            block: "nearest",
+            behavior: smooth ? "smooth" : "instant",
+        });
+        edges();
+    }, [conversationId, tabs.length > 0]);
+
+    const edges = () => {
+        const box = strip.current;
+
+        if (!box) {
+            return;
+        }
+
+        const more = [
+            box.scrollLeft > 1 && "start",
+            box.scrollLeft + box.clientWidth < box.scrollWidth - 1 && "end",
+        ].filter(Boolean);
+
+        if (more.length > 0) {
+            box.dataset.more = more.join(" ");
+        } else {
+            delete box.dataset.more;
+        }
+    };
+
+    useEffect(() => {
+        const resized = new ResizeObserver(() => {
+            const box = strip.current;
+
+            // Opening a dock can put the selected tab outside a previously full-width strip.
+            if (box && box.scrollWidth > box.clientWidth) {
+                box.querySelector('[aria-current="page"]')?.scrollIntoView({
+                    inline: "nearest",
+                    block: "nearest",
+                    behavior: "instant",
+                });
+            }
+
+            edges();
+        });
+
+        resized.observe(strip.current);
+
+        return () => resized.disconnect();
+    }, []);
 
     return html`<nav
         class="tabstrip"
         data-part="tabstrip"
         aria-label="Sessions"
         ref=${strip}
+        onScroll=${edges}
     >
         ${tabs.map((session) => {
             const open = session.id === conversationId;
-            const state = tabState(session, open, isUnread(session.id));
+            const state = tabState(session, open, isUnread(session.id) || finishedUnseen(session));
             const title = session.title ?? "New session";
             const number = order.findIndex((each) => each.id === session.id) + 1;
+            const drags = tabDrags(order, session.id);
 
             return html`<button
                 key=${session.id}
                 class=${`tabstrip-tab ${open ? "on" : ""}`}
                 data-part="tabstrip-tab"
                 data-state=${state}
+                data-id=${session.id}
+                data-drags=${drags ? "" : undefined}
+                aria-keyshortcuts=${drags ? "Alt+Shift+ArrowLeft Alt+Shift+ArrowRight" : undefined}
                 aria-current=${open ? "page" : undefined}
                 aria-label=${`${title}${STATE_WORDS[state]}`}
                 title=${`${title}${number > 0 && number <= TAB_MAX ? ` (Alt+${number})` : ""}`}
                 style=${`--folder:${folderColor(session.cwd, session.runner)}`}
-                ...${sessionReadEvents(session.id)}
+                ...${sessionReadEvents(session.id, {
+                    onPress: (event) => {
+                        // The strip pressed in, not the ref: once it leaves the screen, the ref is null.
+                        const here = strip.current;
+
+                        if (drags && here) {
+                            startPinDrag(event, {
+                                id: session.id,
+                                axis: "x",
+                                slots: () =>
+                                    here.isConnected
+                                        ? [...here.querySelectorAll(".tabstrip-tab")]
+                                        : [],
+                                scroller: here,
+                                drop: (ids, gap) => tabDropAt(ids, session.id, gap),
+                            });
+                        }
+                    },
+                })}
                 onClick=${() => navigate(session.id)}
+                onTouchMove=${drags ? pinTouchMove : undefined}
             >
                 <span class="tabstrip-bar" aria-hidden="true"></span>
                 <span class="tabstrip-name" data-part="tabstrip-name">${title}</span>

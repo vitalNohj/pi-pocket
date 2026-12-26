@@ -15,8 +15,18 @@ import {
     notify,
     openSheet,
     store,
+    worktreeReleasedOf,
 } from "../store.js";
-import { copyText, html, Loader, replyText, Sheet, writtenText } from "../ui.js";
+import {
+    copyText,
+    html,
+    Loader,
+    plainText,
+    replyText,
+    Sheet,
+    Spinner,
+    writtenText,
+} from "../ui.js";
 import {
     choosePresentationMode,
     onPresentationMode,
@@ -39,6 +49,12 @@ import { memoryAvailable } from "./memory.js";
 
 /** What each mode is called where a person chooses it. */
 const MODE_NAMES = { open: "Show", folded: "Fold", hidden: "Hide" };
+
+// An unfinished edit of a message, kept for that message alone until it is sent (`OwnMessageSheet`): closing the sheet,
+// or a session switch that unmounts it, loses nothing. Kept at input time, per person, session, and message.
+const edits = new Map();
+
+addEventListener("pocket:signedOut", () => edits.clear());
 
 /**
  * How this browser shows inputs of one kind a module presents: as messages, folded to a line, or hidden until Find.
@@ -123,16 +139,17 @@ function answerFailed(view, entryId) {
 }
 
 /**
- * Undo on the newest message to Pi (Retry when Pi's answer failed), for a person who may start sessions here: `null`
- * where it is not offered, else whether it reads Retry, and `blocked`: why it cannot be pressed now. A blocked one
- * shows greyed out with that reason under it, rather than not at all, so nobody is left looking for it.
+ * Undo on the newest message to Pi (Retry when Pi's answer failed), for a person who may start sessions where the
+ * session runs (this server, or its computer): `null` where it is not offered, else whether it reads Retry, and
+ * `blocked`: why it cannot be pressed now. A blocked one shows greyed out with that reason under it, rather than not at
+ * all, so nobody is left looking for it.
  */
 function undoOffer(view, entry) {
     const { conversation } = view;
 
     if (
         !resendable(entry) ||
-        !canStart() ||
+        !canStart(conversation.runner ?? null) ||
         (conversation.kind !== "session" && conversation.kind !== "subagent") ||
         newestPrompt(view, store.state.history) !== entry.id
     ) {
@@ -141,20 +158,18 @@ function undoOffer(view, entry) {
 
     return {
         retry: answerFailed(view, entry.id),
-        // The server refuses the same: only sessions are copied, PiP's never, and only on this server.
+        // The server refuses the same: only sessions are copied, PiP's never.
         blocked:
             conversation.kind === "subagent"
                 ? "Not in a subagent"
                 : conversation.pip
                   ? "Not in PiP"
-                  : conversation.runner !== undefined
-                    ? "Not on a linked computer"
-                    : view.live.busy || view.live.compactions?.length
-                      ? "Pi is working"
-                      : // Stopped with messages held in the queue: an undo would drop them.
-                        view.inbox.length > 0
-                        ? "A message is queued"
-                        : undefined,
+                  : view.live.busy || view.live.compactions?.length
+                    ? "Pi is working"
+                    : // Stopped with messages held in the queue: an undo would drop them.
+                      view.inbox.length > 0
+                      ? "A message is queued"
+                      : undefined,
     };
 }
 
@@ -263,13 +278,16 @@ export function MessageSheet({ entryId }) {
         <//>`;
     }
 
-    // Only sessions have copies. The place rows decide where this person may start one.
-    const canBranch = view.conversation?.kind === "session";
+    // Only sessions have copies, and not one whose worktree was released: its folder is gone. The place rows decide
+    // where this person may start one.
+    const released = Boolean(worktreeReleasedOf(store.state.conversationId));
+    const canBranch = view.conversation?.kind === "session" && !released;
 
     if (entry.kind === "assistant") {
-        return html`<${ReplySheet} entry=${entry} canBranch=${canBranch} />`;
+        return html`<${ReplySheet} entry=${entry} canBranch=${canBranch} released=${released} />`;
     }
 
+    // What an agent or the app sent shows as a card; here is the exact text Pi received.
     const fromAgent =
         parseAgentMessage({
             text: entry.text,
@@ -291,6 +309,7 @@ export function MessageSheet({ entryId }) {
     return html`<${OwnMessageSheet}
         entry=${entry}
         canBranch=${canBranch}
+        released=${released}
         text=${whole?.written ?? writtenText(entry)}
         waiting=${clipped && whole === undefined}
     />`;
@@ -333,11 +352,12 @@ function RawSheet({ entry, text, waiting, failed, retry }) {
 }
 
 /** Pi's reply: a short preview, fork from here with its place rows, then Remember and Copy. */
-function ReplySheet({ entry, canBranch }) {
+function ReplySheet({ entry, canBranch, released = false }) {
     const { view } = store.state;
     const sessionId = view.conversation.id;
     const text = replyText(entry);
-    const empty = text.trim() === "";
+    // Markup alone (a lone rule, an empty heading) is no words either.
+    const empty = plainText(text).trim() === "";
     const { draft, choices } = usePlace(sessionId, `reply:${sessionId}:${entry.id}`, {
         enabled: canBranch,
     });
@@ -359,12 +379,18 @@ function ReplySheet({ entry, canBranch }) {
     useMainKey("message", go);
 
     return html`<${Sheet} title="Reply" size="dialog" onClose=${closeSheet} className="copy-sheet">
-        <div class="copy-what copy-preview">${empty ? "(no text)" : text}</div>
+        <div class="copy-what copy-preview">${empty ? "(no text)" : plainText(text)}</div>
+        ${
+            released &&
+            html`<p class="muted small copy-asks">
+                Worktree released. Start a new session or worker to continue.
+            </p>`
+        }
         ${
             canBranch &&
             html`<${PlaceRows} sessionId=${sessionId} draft=${draft} choices=${choices} verb="Fork" />
                 <${CopyAction}
-                    label="Fork from here"
+                    label=${busy ? html`<${Spinner} hidden /> Opening the fork…` : "Fork from here"}
                     choices=${choices}
                     disabled=${busy || !copyReady(draft)}
                     onClick=${go}
@@ -393,16 +419,19 @@ function ReplySheet({ entry, canBranch }) {
  * A message to Pi: its text, editable at once, send it again in a new session with its place rows, then Copy. An input
  * a module stored as its own kind is shown and copied, never sent again.
  */
-function OwnMessageSheet({ entry, canBranch, text, waiting }) {
+function OwnMessageSheet({ entry, canBranch, released = false, text, waiting }) {
     const { view } = store.state;
     const sessionId = view.conversation.id;
     const again = canBranch && resendable(entry) && !waiting;
     const offer = undoOffer(view, entry);
     // A message of files alone has no words: there is nothing to copy.
     const filesAlone = text.trim() === "";
+    const key = `${store.state.me?.id}:${sessionId}:${entry.id}`;
+    // An edit kept from before, while the message it edits is still the same.
+    const kept = edits.get(key);
     const { draft, choices } = usePlace(sessionId, `message:${sessionId}:${entry.id}`, {
         enabled: again,
-        extra: () => ({ text: null }),
+        extra: () => ({ text: kept?.source === text ? kept.value : null }),
     });
     // The text as the person has it now: the original until they type (or until its whole text comes).
     const written = draft.text ?? text;
@@ -418,19 +447,23 @@ function OwnMessageSheet({ entry, canBranch, text, waiting }) {
         }
 
         setBusy(true);
-        startCopy(
-            (signal) =>
-                actions.resend(
-                    entry.id,
-                    {
-                        ...(outgoing === text ? {} : { text: outgoing }),
-                        place: placeOf(now),
-                    },
-                    signal,
-                ),
-            "Opened the new session. The original is unchanged.",
-        ).finally(() => setBusy(false));
-    }, [again, busy, draft, entry.id, text]);
+        startCopy(async (signal) => {
+            const created = await actions.resend(
+                entry.id,
+                {
+                    ...(outgoing === text ? {} : { text: outgoing }),
+                    place: placeOf(now),
+                },
+                signal,
+            );
+
+            if (created) {
+                edits.delete(key);
+            }
+
+            return created;
+        }, "Opened the new session. The original is unchanged.").finally(() => setBusy(false));
+    }, [again, busy, draft, entry.id, key, text]);
 
     useMainKey("message", go);
 
@@ -449,7 +482,18 @@ function OwnMessageSheet({ entry, canBranch, text, waiting }) {
                       aria-label="Your message"
                       placeholder=${filesAlone ? "(attachments only)" : ""}
                       value=${written}
-                      onInput=${(event) => updateDraft({ text: event.currentTarget.value })}
+                      disabled=${busy}
+                      onInput=${(event) => {
+                          const value = event.currentTarget.value;
+
+                          if (value === text) {
+                              edits.delete(key);
+                          } else {
+                              edits.set(key, { source: text, value });
+                          }
+
+                          updateDraft({ text: value });
+                      }}
                   ></textarea>`
                 : html`<div class="copy-what copy-preview">
                       ${filesAlone ? "(attachments)" : waiting ? "…" : text}
@@ -457,10 +501,22 @@ function OwnMessageSheet({ entry, canBranch, text, waiting }) {
         }
         ${entry.presentation && html`<${PresentationChoice} presentation=${entry.presentation} />`}
         ${
+            released &&
+            html`<p class="muted small copy-asks">
+                Worktree released. Start a new session or worker to continue.
+            </p>`
+        }
+        ${
             again &&
             html`<${PlaceRows} sessionId=${sessionId} draft=${draft} choices=${choices} verb="Send again" />
                 <${CopyAction}
-                    label=${edited ? "Send edited in a new session" : "Send again in a new session"}
+                    label=${
+                        busy
+                            ? html`<${Spinner} hidden /> Opening new session…`
+                            : edited
+                              ? "Send edited in a new session"
+                              : "Send again in a new session"
+                    }
                     choices=${choices}
                     disabled=${busy || !copyReady(draft) || written.trim() === ""}
                     onClick=${go}

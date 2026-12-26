@@ -8,9 +8,10 @@ import {
     navigate,
     notify,
     openSheet,
+    serverInSentence,
     store,
 } from "../store.js";
-import { html, Icon, Loader, Sheet, shortPath, timeAgo } from "../ui.js";
+import { DESKTOP, html, Icon, Loader, Sheet, shortPath, timeAgo } from "../ui.js";
 
 /**
  * Local sessions are for whoever is in charge of this server. A runner's list is for whoever may start sessions there
@@ -44,12 +45,13 @@ function byFolder(sessions) {
     return [...folders];
 }
 
-function SessionRow({ session, runner }) {
+function SessionRow({ session, current, choose }) {
     const pocket = session.pocket;
 
     return html`<button
         class="pi-session"
-        onClick=${() => openSheet({ type: "pi-session", id: session.path, runner })}
+        aria-current=${current ? "true" : undefined}
+        onClick=${() => choose(session.path)}
     >
         <span class="pi-session-text">
             <span class="pi-session-title">${session.title}</span>
@@ -72,6 +74,7 @@ export function PiSessionsSheet({ runner }) {
     const computer = store.state.runners.find((each) => each.id === runner);
     const home = runner ? computer?.home : store.state.server?.home;
     const [sessions, setSessions] = useState(null);
+    const [selected, setSelected] = useState(null);
     // Whether Pi has any at all, from the first list: a search that finds none is not "no sessions".
     const [any, setAny] = useState(null);
     const [problem, setProblem] = useState(null);
@@ -105,10 +108,21 @@ export function PiSessionsSheet({ runner }) {
         };
     }, [needle, runner]);
     const folders = byFolder(sessions ?? []);
+    const preview = DESKTOP.matches
+        ? (sessions?.find((session) => session.path === selected) ?? sessions?.[0])
+        : null;
+
+    const choose = (path) => {
+        if (DESKTOP.matches) {
+            setSelected(path);
+        } else {
+            openSheet({ type: "pi-session", id: path, runner });
+        }
+    };
 
     useLayoutEffect(() => {
         if (floor === 0 && needle === "" && sessions?.length > 0 && results.current) {
-            setFloor(results.current.offsetHeight);
+            setFloor(results.current.scrollHeight);
         }
     }, [sessions]);
     // Straight to the search where there are keys to type it with.
@@ -118,13 +132,20 @@ export function PiSessionsSheet({ runner }) {
         }
     }, [any]);
 
-    return html`<${Sheet} title="Continue a Pi session" onClose=${closeSheet}>
+    // The computer inside a sentence: a linked computer's name, or this server's.
+    const where = runner ? (computer?.name ?? "another computer") : serverInSentence();
+
+    return html`<${Sheet}
+        title="Continue a Pi session"
+        onClose=${closeSheet}
+        size=${any === false ? "form" : "wide"}
+    >
         <p class="muted small">
-            ${`Sessions of Pi in the terminal on ${runner ? (computer?.name ?? "another computer") : "this computer"}. One continues here as a new session; its file stays as it is.`}
+            ${`Sessions of Pi in the terminal on ${where}. One continues here as a new session; its file stays as it is.`}
         </p>
         ${problem && html`<div class="error-box small">${problem}</div>`}
         ${sessions === null && problem === null && html`<${Loader} label="Finding Pi's sessions" />`}
-        ${any === false && html`<p class="muted">Pi has no sessions on this computer yet.</p>`}
+        ${any === false && html`<p class="muted">Pi has no sessions on ${where} yet.</p>`}
         ${
             any === true &&
             html`<input
@@ -140,7 +161,7 @@ export function PiSessionsSheet({ runner }) {
         <div
             class="pi-results"
             ref=${results}
-            style=${floor > 0 ? `min-height:${floor}px` : ""}
+            style=${needle && floor > 0 ? `flex-basis:${floor}px` : ""}
         >
             ${folders.map(([cwd, list]) => {
                 const { name, parent } = folderParts(cwd, home);
@@ -152,7 +173,14 @@ export function PiSessionsSheet({ runner }) {
                         ${parent && html`<span class="pi-folder-parent">${parent}</span>`}
                     </div>
                     <div class="pi-folder-list">
-                        ${list.map((session) => html`<${SessionRow} key=${session.path} session=${session} runner=${runner} />`)}
+                        ${list.map(
+                            (session) => html`<${SessionRow}
+                                key=${session.path}
+                                session=${session}
+                                current=${session === preview}
+                                choose=${choose}
+                            />`,
+                        )}
                     </div>
                 </section>`;
             })}
@@ -163,11 +191,28 @@ export function PiSessionsSheet({ runner }) {
                 html`<p class="muted">No session matches “${needle}”.</p>`
             }
         </div>
+        ${
+            preview &&
+            html`<section
+                class="pi-preview"
+                key=${preview.path}
+                aria-label="Session preview"
+                tabindex="0"
+            >
+                <${PiPreview} path=${preview.path} runner=${runner} />
+            </section>`
+        }
     <//>`;
 }
 
 /** One of Pi's sessions: where it worked and with what, its last messages, and continuing it here. */
 export function PiSessionSheet({ path, runner }) {
+    return html`<${Sheet} title="Pi session" onClose=${closeSheet} size="form">
+        <${PiPreview} path=${path} runner=${runner} />
+    <//>`;
+}
+
+function PiPreview({ path, runner }) {
     const computer = store.state.runners.find((each) => each.id === runner);
     const home = runner ? computer?.home : store.state.server?.home;
     const [info, setInfo] = useState(null);
@@ -239,17 +284,12 @@ export function PiSessionSheet({ path, runner }) {
     };
 
     if (info === null) {
-        return html`<${Sheet} title="Pi session" onClose=${closeSheet}>
-            ${
-                problem === null
-                    ? html`<${Loader} label="Reading the session" />`
-                    : html`<div class="error-box small">${problem}</div>`
-            }
-        <//>`;
+        return problem === null
+            ? html`<${Loader} label="Reading the session" />`
+            : html`<div class="error-box small">${problem}</div>`;
     }
 
-    return html`<${Sheet} title="Pi session" onClose=${closeSheet}>
-        <h3 class="pi-title">${info.title}</h3>
+    return html`<h3 class="pi-title">${info.title}</h3>
         <dl class="pi-facts">
             <div>
                 <dt>Folder</dt>
@@ -309,6 +349,5 @@ export function PiSessionSheet({ path, runner }) {
             <p class="muted small">
                 Imports history without re-running tools or modifying the original file.
             </p>
-        </div>
-    <//>`;
+        </div>`;
 }

@@ -42,6 +42,35 @@ const rebasedOnDelete = {
         ),
 };
 
+export type WorktreeReleaseTrigger = "accept" | "archive";
+
+export type WorktreeReleaseHandoff = {
+    token: string;
+    policyGen: number;
+    at: number;
+    /** Binds release authorization to reviewed work; newer entries invalidate the handoff. */
+    lastEntryId: number;
+    /** Provenance distinguishing explicit lead acceptance from manual/legacy archive. */
+    trigger?: WorktreeReleaseTrigger;
+};
+
+export type WorktreeReleaseRecord = {
+    branch: string;
+    source: string;
+    at: number;
+    state: "releasing" | "released";
+    /** Provenance preserved from the release handoff when known; absent on legacy records. */
+    trigger?: WorktreeReleaseTrigger;
+    /** Reviewed entry ceiling carried from the release handoff through release; absent on legacy records. */
+    lastEntryId?: number;
+    isolatedPath?: string;
+    /** Persistent folder identity proof captured before isolation (`state === "verified"`), used for safe recovery. */
+    proof?: ManagedFolderProof;
+    handoffToken?: string;
+    /** Expected HEAD commit OID captured before isolation; any HEAD change aborts and restores. */
+    expectedHead?: string;
+};
+
 export type SessionMeta = {
     title?: string;
     cwd: string;
@@ -73,16 +102,35 @@ export type SessionMeta = {
     archived?: boolean;
     /** The session this one was forked from, and the last entry it inherited; no entry: forked before the first message. */
     forkedFrom?: { id: number; entryId?: number };
+    /** Set only on the new session when Undo archives the original in the same save. */
+    replaces?: { id: number; by: string };
     /** Exact uploads on the inherited inputs or the input this fork was created to resend. */
     inheritedUploads?: string[];
     /** A retained filename alone is not authority to read mutable bytes. */
     inheritedUploadContent?: Record<string, { size: number; sha256: string }>;
-    /** The session that started this one (`linked-sessions.ts`): a link only, which gives no access and owns nothing. */
+    /** Its lead (`linked-sessions.ts`), initially the session that started it. This link gives no access. */
     linkedFrom?: {
         id: number;
-        /** Automatic end-of-run reports to the session that started this one. Omission keeps all reports. */
+        /** Automatic end-of-run reports to the lead. Omission keeps all reports. */
         report?: "all" | "none";
     };
+    /**
+     * Its lead fenced it (`linked-sessions.ts` `quiesce`): nothing new starts in it, from any path, until the lead lifts
+     * the fence. When, and the id of the person Pi worked for in the lead. `stopping`: the stops it asked for have not
+     * all landed yet; saved with the fence, so a restart before they land carries them out (`#resumeFenceStops`), and
+     * cleared once they did. `id` names this fence, saved in the receipt of the call that made it: a repeat of that
+     * call resumes the stops only while this same fence holds. Kept across restarts; an older Pi Pocket ignores it.
+     */
+    linkedFence?: { id: string; at: number; by: string; stopping?: true };
+    /**
+     * What the extension that started it gave it at its start (`linked-sessions.ts` `assignment`), saved in the commit
+     * that made it: the extension's file, and its value. Never changed after.
+     */
+    linkedAssignment?: { by: string; value: import("@earendil-works/chord/json").JsonValue };
+    /** Set on a move: who moved it. */
+    linkedMove?: { by: string };
+    /** When Undo replaces a worker, the inherited runs belong to the original, not the replacement. */
+    linkedReportsAfter?: number;
     /**
      * False: this session, as a lead, takes no run-end answers from the sessions it started (`linked-sessions.ts`,
      * `reports`), and a message from it asks the target to send its answer. Absent: it takes them.
@@ -94,6 +142,24 @@ export type SessionMeta = {
     keepWarm?: KeepWarmTime;
     /** The git worktree the session works in, when it has one of its own. */
     worktree?: Worktree;
+    /**
+     * Forward-only stamp set only when a new owner-controlled linked worker gets its own isolated worktree while
+     * `worktreeCleanupOnComplete` is enabled. Never retrofitted and never set on ordinary or parent sessions.
+     */
+    worktreeAutoRelease?: true;
+    /** Persistently disqualifies this session from automatic completion release once it ever acts as a parent/lead. */
+    worktreeAutoReleaseDisqualified?: true;
+    /**
+     * Explicit single-use authorization written only when an eligible linked worker is accepted by its lead or
+     * manually archived while `worktreeCleanupOnComplete` is enabled. Cleared on unarchive (for archive handoffs),
+     * new work, skip, or completion.
+     */
+    worktreeReleaseHandoff?: WorktreeReleaseHandoff;
+    /**
+     * Durable two-phase completion release record written before isolation/removal so crashes cannot silently
+     * fall back to `worktree.source` and later execution fails closed until safe explicit continuation.
+     */
+    worktreeReleased?: WorktreeReleaseRecord;
     /**
      * Where the session says it is (`team step`, since 0.33.0): one line, when it said so, and when it expects to be done
      * with that step.
@@ -214,6 +280,8 @@ export type HeldMessage = {
     entry?: JsonValue;
     /** Who wrote it, when a person did. */
     by?: string;
+    /** It was queued with `onAbort: "keep"` (a linked session's report), and goes out again so. */
+    keep?: true;
     heldAt: number;
 };
 
@@ -261,8 +329,8 @@ export const PinnedSessionsDoc = defineDoc<PinnedSessions>({
 });
 
 /**
- * The addresses this session knows its linked sessions by, so no session id goes into its transcript. A fork starts with
- * none, so it leaves the team: the addresses in the history it inherited do not resolve there.
+ * The addresses this session knows its linked sessions by, so no session id goes into its transcript. A normal fork
+ * starts with none. Undo keeps the addresses of the session it replaces, with the usual family and access checks.
  */
 export const LinkedSessionPeersDoc = defineDoc<{ peers: Record<string, number> }>({
     kind: "pocket.linked-session-peers",
@@ -272,6 +340,17 @@ export const LinkedSessionPeersDoc = defineDoc<{ peers: Record<string, number> }
     history: "latest",
     fork: "initial",
     initial: () => ({ peers: {} }),
+});
+
+/** Reports already delivered by a worker, independent of who its lead is now. Written with the delivery. */
+export const LinkedSessionReportsDoc = defineDoc<{ sent: string[] }>({
+    kind: "pocket.linked-session-reports",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ sent: [] }),
 });
 
 /**
@@ -292,7 +371,8 @@ export const LinkedSessionRelayDoc = defineDoc<{ sent: number }>({
 /**
  * What each call to start or message a linked session did, by its key hashed with the session: the session it made or
  * messaged, whom Pi worked for, and when. A call run again finds it, so it acts once. `linked-sessions.ts` keeps them
- * 30 days, and the newest 1000, as `shell.ts` keeps its requests. (Not a document family: those cannot be pruned.)
+ * 30 days, and the newest 1000, as `shell.ts` keeps its requests. An active stop claim is kept until its call ends.
+ * (Not a document family: those cannot be pruned.)
  */
 export const LinkedSessionCallsDoc = defineDoc<{
     items: Record<
@@ -306,10 +386,12 @@ export const LinkedSessionCallsDoc = defineDoc<{
              * a crash never cancels newer work or the replacement order itself.
              */
             interruptRun?: string | null;
+            /** A linked stop's claimed run (`null` when idle). Its claimed jobs are in `result.jobs`. */
+            stopTask?: TaskId | null;
             /**
-             * What a stop, an archive, a reports switch, or an extension's compaction (`extension-compaction.ts`)
-             * returned, so a repeat gives that and changes nothing again. `stopping`: the stop has not finished. A
-             * reports switch names its own session in `conversationId`.
+             * A linked session action's result, so a repeat gives that and changes nothing again. `stopping` means
+             * the stop has not finished. If `withdrawn` is set while `stopping`, the guarded hold is saved and only
+             * the abort of `stopTask` remains. A reports switch names its own session in `conversationId`.
              */
             result?:
                 | {
@@ -319,6 +401,14 @@ export const LinkedSessionCallsDoc = defineDoc<{
                       jobs?: { id: string; command: string }[];
                   }
                 | { archived: boolean; repeating: number }
+                | { quiesce: { archive: boolean; fence: string } }
+                | { lift: true }
+                | {
+                      adopted:
+                          | { from: number; address: string }
+                          | { from: number; workers: { session: number; address: string }[] };
+                  }
+                | { accepted: boolean; scheduled: boolean; delayHours?: number }
                 | { take: boolean }
                 | { sent: { busy: boolean; queued: number } }
                 | { compaction: { status: "started" | "running"; taskId: number } };
@@ -536,7 +626,16 @@ export type SubagentRecord = {
     stops?: number;
     /** Who stopped its run: a person, its parent (`subagent stop`), or the stall watch. A new message clears it. */
     stoppedBy?: "person" | "parent" | "deadline";
+    /**
+     * Where it runs, when its spawn named a computer or a folder (`agent-computers.ts` `placeFor`): the computer (a
+     * runner's id, or `THIS_SERVER`), and on a linked computer the permission its requests there name. Its folder is its
+     * agent's own. Absent: its session's computer, folder, and permission, as every subagent before.
+     */
+    place?: SubagentPlace;
 };
+
+/** Where a subagent placed apart from its session runs (`SubagentRecord.place`). */
+export type SubagentPlace = { computer: string; permission?: string };
 
 /** A subagent's report waiting to go to its parent: all those waiting go together, as one message. */
 export type PendingReport = { name: string; text: string; requestedBy?: string };
@@ -833,10 +932,18 @@ export type Schedule = {
     compactBefore?: true;
     /** While this schedule compacts: another schedule of the session does not compact meanwhile. */
     compacting?: true;
+    /**
+     * A model writes each message from the session's state then, and `text` is what it must aim for. A server without
+     * the Agentic schedules module sends `text` as it is.
+     */
+    agentic?: true;
+    /** For an agentic one: what it sent last time, and how that was written. */
+    lastSent?: string;
+    lastNote?: string;
 };
 
 /** Messages that go to Pi later, or on repeat. A fork starts without them: they belong to who set them up. */
-export const ScheduleDoc = defineDoc<{ items: Record<string, Schedule> }>({
+export const ScheduleDoc = defineDoc<{ items: Record<string, Schedule>; delivered?: true }>({
     kind: "pocket.schedules",
     version: 1,
     ...rebased,
@@ -881,6 +988,8 @@ export type BackgroundTask = {
     why?: string;
     /** "person": a person stopped it, and Pi is told, as Pi may wait for it. */
     by?: "person";
+    /** A person asked to stop it while it ran: the watch's stop tells Pi, also when a restart cut that stop off. */
+    personStop?: true;
     /** How long it may print nothing before Pi Pocket stops it; 0 or absent (a task from before 0.29): no limit. */
     quietMs?: number;
     /** Processes it started that left its group and still ran when it ended (a daemon): a stop ends them. */
@@ -1107,9 +1216,16 @@ export type RunStop = {
  * Why a session's last run failed, in the same short line the session list shows, or why it was stopped (`stop`,
  * since 0.33.0). A later run clears both when that run starts, so a process that starts again still knows a run that
  * gave up or was stopped. A stop is not a failure. `suppressed` keeps recent input entry ids of lead-stopped runs
- * whose stop report was suppressed by design so startup recovery does not re-report them after later runs.
+ * whose stop report was suppressed by design so startup recovery does not re-report them after later runs. `withdrawn`
+ * counts, by the anchor of a failed run's report, the lead's messages withdrawn from the queue for that report (since
+ * 0.34.0), so a report tried again after a 409 or a restart still names them.
  */
-export const RunFailureDoc = defineDoc<{ text?: string; stop?: RunStop; suppressed?: number[] }>({
+export const RunFailureDoc = defineDoc<{
+    text?: string;
+    stop?: RunStop;
+    suppressed?: number[];
+    withdrawn?: Record<string, number>;
+}>({
     kind: "pocket.run-failure",
     version: 1,
     ...rebased,
@@ -1382,4 +1498,91 @@ export const SurfacesDoc = defineDoc<SurfacesState>({
     history: "latest",
     fork: "initial",
     initial: () => ({ seq: 0, items: {} }),
+});
+
+export type CompactionPointAnchor = {
+    section: string;
+    index: number;
+    sources: number[];
+    clipped?: number[];
+};
+
+export type CompactionEpochAnchor = {
+    taskId: number;
+    firstKept: number;
+    tail: number;
+    spanMin?: number;
+    spanMax?: number;
+    sourceCount: number;
+    points: CompactionPointAnchor[];
+    at: number;
+};
+
+/**
+ * Per-conversation structured compaction provenance anchors (entry IDs and bounded counts only; never transcript text
+ * or secrets). Pruned on fork past the fork point and ignored past a context reset.
+ */
+export const CompactionAnchorsDoc = defineDoc<{ epochs: CompactionEpochAnchor[] }>({
+    kind: "pocket.compaction-anchors",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "current",
+    initial: () => ({ epochs: [] }),
+});
+
+/** Reference to one `entry.edits[editIndex]` override without copying any user/replacement text. */
+export type RecallEditRef = {
+    target: number;
+    editEntryId: number;
+    editIndex: number;
+    action: "omit" | "replace";
+    /** Whether a replacement holds an assistant message, which can change the provider of its turn; absent in rows that older builds wrote. */
+    assistant?: boolean;
+};
+
+/**
+ * Run-length compressed provider attribution span within `(latestResetId, watermark]`.
+ * `provider === ""` represents a `pi.compaction` epoch barrier (`startId === endId`).
+ */
+export type RecallProviderSpan = {
+    startId: number;
+    endId: number;
+    provider: string;
+};
+
+export type RecallIndexState = {
+    /** Conversation ID this index belongs to (`0` until first written; detects unpruned forks). */
+    conversationId: number;
+    /** Highest entry ID completely reflected in `latestResetId`, `edits`, and `providers` (`0` = unindexed). */
+    watermark: number;
+    /** Newest `pi.reset` entry ID at or below `watermark` (`0` if none). */
+    latestResetId: number;
+    /** Chronological `entry.edits` references in `(latestResetId, watermark]` (IDs/indices only, never text). */
+    edits: RecallEditRef[];
+    /** Run-length compressed provider spans and compaction barriers in `(latestResetId, watermark]`. */
+    providers: RecallProviderSpan[];
+    /** Set if a hard metadata bound was exceeded, forcing bounded re-verification rather than trusting partial data. */
+    overflowed?: true;
+};
+
+/**
+ * Per-conversation compact, non-text recall control metadata (reset boundary, edit pointers, run-length provider spans).
+ * Never stores transcript prose, tool outputs, secrets, or images. Pruned on fork past the fork point.
+ */
+export const RecallIndexDoc = defineDoc<RecallIndexState>({
+    kind: "pocket.recall-index",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "current",
+    initial: () => ({
+        conversationId: 0,
+        watermark: 0,
+        latestResetId: 0,
+        edits: [],
+        providers: [],
+    }),
 });

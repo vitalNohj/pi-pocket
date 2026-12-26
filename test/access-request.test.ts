@@ -344,7 +344,7 @@ test("each person's row says one word, and names the computers they are in charg
     try {
         // The owner's tab learns at once which computers Mia manages.
         for (const id of [THIS_SERVER, mac.id]) {
-            await app.choosePerson(id, mia.id, true);
+            await app.accessChanges.choosePerson(id, mia.id, true);
             await done(boss, `runners/${id}/rights`, {
                 person: mia.id,
                 right: "manages",
@@ -385,7 +385,7 @@ test("each person's row says one word, and names the computers they are in charg
         assert.deepEqual(told(gus, mia)?.inCharge, ["This server"]);
         assert.equal(told(gus, lin)?.inCharge, undefined);
         // Chosen for the Mac, they are told of it, and read it too.
-        await app.choosePerson(mac.id, gus.id, true);
+        await app.accessChanges.choosePerson(mac.id, gus.id, true);
         assert.deepEqual(told(gus, boss)?.inCharge, ["This server", "Mac"]);
 
         // Manage users makes an admin, in the owner's open tab, and taken back a user again.
@@ -419,7 +419,7 @@ test("each person's row says one word, and names the computers they are in charg
         // Someone a viewer only meets in a session has a word, and nothing of what they are in charge of.
         const session = await newSession(app);
 
-        await app.choosePerson(THIS_SERVER, wren.id, true);
+        await app.accessChanges.choosePerson(THIS_SERVER, wren.id, true);
         await app.commands.shareSession(session, boss, [wren.id]);
         assert.equal(told(wren, boss)?.word, "owner");
         assert.equal(told(wren, boss)?.inCharge, undefined);

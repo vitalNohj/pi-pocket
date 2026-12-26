@@ -101,20 +101,20 @@ for (const repository of [false, true]) {
             expected.unshift("shared/ignored.txt");
         }
 
-        const list = await listFiles(dir, expected.length, filter);
+        const list = await listFiles(dir, expected.length, undefined, filter);
 
         assert.deepEqual(list.files, expected);
         assert.equal(list.truncated, false);
         files(dir, ["closed/new", "unseen-too"]);
-        assert.deepEqual(await listFiles(dir, expected.length, filter), list);
-        const shorter = await listFiles(dir, 1, filter);
+        assert.deepEqual(await listFiles(dir, expected.length, undefined, filter), list);
+        const shorter = await listFiles(dir, 1, undefined, filter);
 
         assert.equal(shorter.files.length, 1);
         assert.ok(expected.includes(shorter.files[0]!));
         assert.equal(shorter.truncated, true);
         doors.set(dir, []);
-        assert.deepEqual((await listFiles(dir, 0, filter)).files, []);
-        assert.equal((await listFiles(dir, 0, filter)).truncated, false);
+        assert.deepEqual((await listFiles(dir, 0, undefined, filter)).files, []);
+        assert.equal((await listFiles(dir, 0, undefined, filter)).truncated, false);
     });
 }
 
@@ -134,8 +134,8 @@ for (const repository of [false, true]) {
             execFileSync("git", ["add", "a"], { cwd: dir });
         }
 
-        assert.deepEqual(await listFiles(dir, 20, all), await listFiles(dir, 20));
-        const visible = await listFiles(dir, 1, {
+        assert.deepEqual(await listFiles(dir, 20, undefined, all), await listFiles(dir, 20));
+        const visible = await listFiles(dir, 1, undefined, {
             ...all,
             allow: (path) => path === join(dir, "a", "src"),
         });
@@ -167,7 +167,7 @@ test("non-Git walks apply the same visible cap without creating a large fixture"
 
     try {
         const owner = await listFiles(dir);
-        const restricted = await listFiles(dir, undefined, {
+        const restricted = await listFiles(dir, undefined, undefined, {
             children: () => undefined,
             allow: () => true,
         });
@@ -189,7 +189,7 @@ test("ordinary Git still stops checking names when its evaluation budget expires
     execFileSync("git", ["init", "-q"], { cwd: dir });
     t.mock.method(Date, "now", () => now);
     let examined = 0;
-    const list = await listFiles(dir, 10, {
+    const list = await listFiles(dir, 10, undefined, {
         ordinaryTree: true,
         children: () => undefined,
         allow: () => {
@@ -217,7 +217,7 @@ test("a folder view counts only visible children, including when more than 1000 
         return !basename(path).startsWith("private-");
     };
 
-    assert.deepEqual(await viewFile(dir, allow), {
+    assert.deepEqual(await viewFile(dir, undefined, allow), {
         kind: "folder",
         entries: [
             { name: "project", dir: true },
@@ -225,16 +225,16 @@ test("a folder view counts only visible children, including when more than 1000 
         ],
         truncated: false,
     });
-    assert.deepEqual(await viewFile(dir, () => false), {
+    assert.deepEqual(await viewFile(dir, undefined, () => false), {
         kind: "folder",
         entries: [],
         truncated: false,
     });
-    const list = await listFiles(dir, 2, { allow, children: () => undefined });
+    const list = await listFiles(dir, 2, undefined, { allow, children: () => undefined });
 
     assert.deepEqual(list.files, ["one.txt", "project/source"]);
     assert.equal(list.truncated, false);
-    const full = await viewFile(dir, () => true);
+    const full = await viewFile(dir, undefined, () => true);
 
     assert.ok(full.kind === "folder" && full.entries.length === 1000 && full.truncated);
 });
@@ -250,12 +250,12 @@ test("restricted requests use fresh grants and filesystem state; unrestricted re
 
     assert.equal(cache.get(dir), owner);
     assert.deepEqual((await owner).files, ["one"]);
-    assert.deepEqual((await cache.get(dir, filter)).files, ["one"]);
+    assert.deepEqual((await cache.get(dir, undefined, filter)).files, ["one"]);
     grant = false;
-    assert.deepEqual((await cache.get(dir, filter)).files, []);
+    assert.deepEqual((await cache.get(dir, undefined, filter)).files, []);
     files(dir, ["two"]);
     grant = true;
-    assert.deepEqual((await cache.get(dir, filter)).files, ["one", "two"]);
+    assert.deepEqual((await cache.get(dir, undefined, filter)).files, ["one", "two"]);
     assert.equal(cache.get(dir), owner);
     assert.deepEqual((await owner).files, ["one"]);
 });

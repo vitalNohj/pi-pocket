@@ -34,11 +34,14 @@ import {
     openSheet,
     panelsBeside,
     store,
+    uid,
 } from "./store.js";
+import { submitMessage } from "./outbox.js";
 import { askPipFrom } from "./pip.js";
+import { spendTap } from "./taps.js";
 import { setSpeeches } from "./speech.js";
 import { dictateInSession, setDictations } from "./voice.js";
-import { fromExtensions, SLOTS, slotsChanged } from "./slots.js";
+import { defineItem, fromExtensions, SLOTS, slotsChanged } from "./slots.js";
 import { setCallSummary } from "./turns.js";
 import {
     formatAgo,
@@ -468,12 +471,18 @@ function sync(list, known = true) {
 
     const before = order.filter(hasRenderer);
     const after = nextOrder.filter(hasRenderer);
+    const orderChanged =
+        order.length !== nextOrder.length ||
+        order.some((module, index) => module !== nextOrder[index]);
 
     order = nextOrder;
 
     // Order only matters to Markdown when it changes the precedence of already registered renderers.
     if (before.length !== after.length || before.some((module, index) => module !== after[index])) {
         markdownChanged();
+    }
+
+    if (orderChanged) {
         chipsRev++;
         wordsRev++;
     }
@@ -533,7 +542,7 @@ function sync(list, known = true) {
         safeTold = true;
         notify(
             "warning",
-            "Extensions' browser parts are off in this tab, and so is the theme. Menu → Extensions turns them back on.",
+            "Extensions' browser parts are off in this tab, and so is the theme. Open Extensions to turn them back on.",
             () => openSheet({ type: "extensions", tab: "installed" }),
         );
     }
@@ -893,9 +902,9 @@ function check(kind, spec, module) {
         throw new Error(`${name} ${spec.id}: tone is "warn", "error", or "muted"`);
     }
 
-    // A page can keep Esc and sideways swipes for itself; a panel can be wide. A sheet's `wide` is still accepted: every
-    // sheet is the standard size now.
-    const flags = { page: ["escape", "swipe"], sheet: ["wide"], panel: ["wide"] }[kind] ?? [];
+    // A sheet accepts the legacy wide flag, and can act as the module's settings view.
+    const flags =
+        { page: ["escape", "swipe"], sheet: ["wide", "settings"], panel: ["wide"] }[kind] ?? [];
 
     for (const field of flags) {
         if (spec[field] !== undefined && typeof spec[field] !== "boolean") {
@@ -1008,6 +1017,250 @@ function routeOf(module, path) {
     }
 
     return `x/${module}/${relative}`;
+}
+
+// ─── Sending as the person (`pocket.session`) ───────────────────────────────────
+
+/** A grant ends after this long with no send or stop through it. */
+const GRANT_IDLE_MS = 10 * 60 * 1000;
+/** Each module's open grant: `{ record, id, label, onEnd, timer }`, by module name. One per module. */
+const grants = new Map();
+
+/** End `module`'s grant, if it has one, and tell the module why. */
+function endGrant(module, why) {
+    const grant = grants.get(module);
+
+    if (grant === undefined) {
+        return;
+    }
+
+    grants.delete(module);
+    clearTimeout(grant.timer);
+    redraw();
+
+    try {
+        grant.onEnd?.(why);
+    } catch (error) {
+        console.error(`${grant.record.title}: a grant's onEnd failed`, error);
+    }
+}
+
+function touchGrant(grant) {
+    clearTimeout(grant.timer);
+    // The deadline, not the timer, says when it ends: a timer of a tab put to sleep can come late.
+    grant.deadline = Date.now() + GRANT_IDLE_MS;
+    grant.timer = setTimeout(() => endGrant(grant.record.module, "idle"), GRANT_IDLE_MS);
+}
+
+// A grant is for the session the tab showed when the person tapped: it ends when the tab shows another.
+store.subscribe((state) => {
+    for (const [module, grant] of [...grants]) {
+        if (state.conversationId !== grant.id) {
+            endGrant(module, "left");
+        }
+    }
+});
+
+// Each open grant shows under the message box, always, and a tap on it ends it: the person sees who sends as them.
+defineItem("status", {
+    id: "core:send-grants",
+    label: "Extensions that send as you",
+    order: 690,
+    fixed: true,
+    render() {
+        const open = [...grants.values()].filter((grant) => liveRecord(grant.record));
+
+        if (open.length === 0) {
+            return null;
+        }
+
+        return open.map(
+            (grant) =>
+                html`<button
+                    type="button"
+                    class="ext-grant"
+                    data-part="send-grant"
+                    data-module=${grant.record.module}
+                    title=${`${grant.record.title} can send your messages and stop runs here. Tap to end.`}
+                    onClick=${() => {
+                        // The tap ends the grant and gives nothing: `onEnd` must not reopen it with this tap.
+                        spendTap();
+                        endGrant(grant.record.module, "ended");
+                    }}
+                >
+                    <${Icon} name="mic" size=${11} />
+                    <span>${grant.label}</span>
+                </button>`,
+        );
+    },
+    detail() {
+        return [...grants.values()]
+            .map((grant) => `${grant.record.title} can send your messages here`)
+            .join(" · ");
+    },
+});
+
+/**
+ * Why `record` may not act as the person in the session the tab shows now, or null when it may: a tap just before (one
+ * tap for one action), or its open grant for this session. A grant used is kept from going idle.
+ */
+function sendRefusal(record, live) {
+    if (!live()) {
+        return "This version of the module is not loaded";
+    }
+
+    const id = store.state.conversationId;
+
+    if (id === null) {
+        return "No session is open in this tab";
+    }
+
+    if (!canSteer()) {
+        return "Viewers cannot prompt";
+    }
+
+    const grant = grants.get(record.module);
+
+    if (grant !== undefined && Date.now() >= grant.deadline) {
+        // The grant's end may have ended the module's work (its `onEnd`): what asked under it is refused, not let in by
+        // a tap from before.
+        endGrant(record.module, "idle");
+
+        return "The grant ended after 10 minutes with no use";
+    }
+
+    if (grant !== undefined && grant.id === id) {
+        touchGrant(grant);
+
+        return null;
+    }
+
+    return spendTap() ? null : "Sending needs a click or a key press just before, or a grant";
+}
+
+/** Why a call failed, as the server said it: a reason, not a throw. */
+const failure = (error) => ({ ok: false, reason: reason(error) });
+
+/** `pocket.session`: send the person's own message to the session the tab shows, stop its run, and grants for both. */
+function sessionApiFor(record, live) {
+    return Object.freeze({
+        /** Send `text` as the person's own message, after a tap or with a grant (`sendRefusal`). */
+        async send(text, options) {
+            tick(record);
+
+            if (typeof text !== "string" || text.trim() === "" || text.length > INSERT_MAX) {
+                throw new Error(
+                    `pocket.session.send: give it text, up to ${INSERT_MAX} characters`,
+                );
+            }
+
+            const mode = options?.mode;
+
+            if (mode !== undefined && !["steer", "followUp", "interrupt"].includes(mode)) {
+                throw new Error('pocket.session.send: mode is "steer", "followUp", or "interrupt"');
+            }
+
+            const refused = sendRefusal(record, live);
+
+            if (refused !== null) {
+                return { ok: false, reason: refused };
+            }
+
+            try {
+                const answer = await submitMessage(store.state.conversationId, {
+                    text,
+                    requestId: uid(),
+                    ...(mode === undefined ? {} : { mode }),
+                });
+
+                return answer === undefined
+                    ? { ok: false, reason: "The person cancelled the send" }
+                    : { ok: true, submissionId: answer.submissionId };
+            } catch (error) {
+                return failure(error);
+            }
+        },
+        /** Stop the run of the session the tab shows, as the Stop button does, after a tap or with a grant. */
+        async stop() {
+            tick(record);
+
+            const refused = sendRefusal(record, live);
+
+            if (refused !== null) {
+                return { ok: false, reason: refused };
+            }
+
+            try {
+                await api(`c/${store.state.conversationId}/abort`, {});
+
+                return { ok: true };
+            } catch (error) {
+                return failure(error);
+            }
+        },
+        /**
+         * Open a grant, with a tap just before: until it ends, `send` and `stop` need no tap in the session the tab
+         * shows now. A status item shows it, and a tap on it ends it; so does another session in the tab, the module
+         * going, `end()`, or 10 minutes with no send or stop. A new grant replaces the module's open one.
+         */
+        grant(options) {
+            tick(record);
+
+            // The default is cut to fit, for a long title; a label the module gives must fit.
+            const label =
+                options?.label ?? `${record.title}: sending as you`.slice(0, 60).trimEnd();
+
+            if (typeof label !== "string" || label.trim() === "" || label.length > 60) {
+                throw new Error("pocket.session.grant: label is text, up to 60 characters");
+            }
+
+            if (options?.onEnd !== undefined && typeof options.onEnd !== "function") {
+                throw new Error("pocket.session.grant: onEnd is a function");
+            }
+
+            if (!live()) {
+                return { ok: false, reason: "This version of the module is not loaded" };
+            }
+
+            const id = store.state.conversationId;
+
+            if (id === null) {
+                return { ok: false, reason: "No session is open in this tab" };
+            }
+
+            if (!canSteer()) {
+                return { ok: false, reason: "Viewers cannot prompt" };
+            }
+
+            if (!spendTap()) {
+                return { ok: false, reason: "A grant needs a click or a key press just before" };
+            }
+
+            endGrant(record.module, "replaced");
+
+            const grant = {
+                record,
+                id,
+                label,
+                onEnd: options?.onEnd,
+                timer: undefined,
+                deadline: 0,
+            };
+
+            grants.set(record.module, grant);
+            touchGrant(grant);
+            record.disposers.push(
+                () => grants.get(record.module) === grant && endGrant(record.module, "unloaded"),
+            );
+            redraw();
+
+            return {
+                ok: true,
+                conversationId: id,
+                end: () => grants.get(record.module) === grant && endGrant(record.module, "ended"),
+            };
+        },
+    });
 }
 
 function pocketFor(record) {
@@ -1450,6 +1703,7 @@ function pocketFor(record) {
                 insertIntoComposer(text, [], { inline: options?.inline === true });
             }
         },
+        session: sessionApiFor(record, live),
         pip: Object.freeze({
             /** Give PiP text as the person's message: in its box to review, or sent after a tap (`askPipFrom`). */
             ask(text, options) {
@@ -2131,6 +2385,30 @@ export function openModuleSheet(module, sheetId, props = {}) {
 }
 
 /**
+ * A loaded browser module's custom settings sheet (`pocket.sheet({ ..., settings: true })`), if it registered one:
+ * `{ id, title, open }`, or `null` when the module uses the generic Extensions settings form or is not ready.
+ */
+export function moduleSettingsSheet(moduleName) {
+    const record = modules.get(moduleName);
+
+    if (!liveRecord(record) || record.status !== "ready") {
+        return null;
+    }
+
+    for (const spec of record.adds.sheet.values()) {
+        if (spec.settings === true) {
+            return {
+                id: spec.id,
+                title: spec.title,
+                open: () => openExtensionSheet(record.module, spec.id, {}),
+            };
+        }
+    }
+
+    return null;
+}
+
+/**
  * Primary UI entry points registered by a loaded browser module, for the Extensions inspector:
  * `{ kind, label, where, open }`, where `open` opens it when possible now (null when only descriptive
  * or when a panel needs an open session first).
@@ -2142,6 +2420,7 @@ export function moduleEntryPoints(moduleName) {
         return [];
     }
 
+    const settingsSheet = moduleSettingsSheet(moduleName);
     const points = [];
     const seen = new Set();
     const targetKey = (spec, fallback) =>
@@ -2154,6 +2433,10 @@ export function moduleEntryPoints(moduleName) {
                 : fallback;
 
     const openerFor = (spec) => {
+        if (spec.sheet !== undefined && spec.sheet === settingsSheet?.id) {
+            return null;
+        }
+
         if (spec.panel !== undefined && !canShowPanel(store.state)) {
             return null;
         }
@@ -2353,6 +2636,7 @@ export function extensionMenuItems(group = "app") {
             key: `${record.module}:${spec.id}`,
             label: spec.label,
             hint: spec.hint ?? "",
+            iconPath: pathOf(spec),
             run: () => {
                 // A page or panel shows under the menu, which closes; a sheet takes the menu's place.
                 if (spec.sheet === undefined) {
@@ -3246,7 +3530,7 @@ export function ExtensionSheet({ sheet }) {
     const title = spec?.title ?? record?.title ?? "Extension";
     const close = useMemo(() => sheetCloser(record, sheet.sheetId), [record, sheet.sheetId]);
 
-    return html`<${Sheet} title=${title} onClose=${closeSheet}>
+    return html`<${Sheet} title=${title} onClose=${closeSheet} size=${spec?.size}>
         <${Body}
             record=${record}
             spec=${spec}

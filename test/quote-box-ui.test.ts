@@ -393,7 +393,8 @@ test("an @ inside a quote is the passage's: no files to pick there", real, async
     await caretAt("> see @note".length);
     await page.press("ArrowLeft");
     await page.press("ArrowRight");
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    // The box takes the caret on keyup (`composer.js` `onKeyUp`) and draws the picker from it, with no await: `press`
+    // returns once the page handled the key, so the list is drawn or not before this question.
     assert.equal(await inPage(`document.querySelector('.file-options')`), null);
 });
 
@@ -430,7 +431,8 @@ test("an edit the box cannot stop (a phone keyboard's) is the browser's alone", 
     await caretAt(3);
     await page.evaluate(`document.querySelector('${BOX}').dispatchEvent(
         new InputEvent('beforeinput', { inputType: 'insertText', data: 'x', bubbles: true, cancelable: false }))`);
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // The box decides in its `beforeinput` handler, with no await (`composer.js` `onBeforeInput`); a made event has no
+    // default action of the browser's. Nothing can change the box after the dispatch.
     assert.equal(await boxText(), "> one\n");
 });
 

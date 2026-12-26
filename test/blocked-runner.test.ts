@@ -120,7 +120,7 @@ before(async () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     // The owner lets Lina link a computer of her own, and she does.
-    app.setRight(owner(app), { person: lina.id, right: "linksRunners", on: true });
+    app.accessChanges.setRight(owner(app), { person: lina.id, right: "linksRunners", on: true });
 
     const { code } = app.runners.makeCode("Lina's laptop", lina.id);
     const linked = linkInProcess((each) => app.runners.redeem(each), code);
@@ -187,7 +187,7 @@ describe("a computer whose linker was made a viewer", () => {
         // The owner makes Lina a viewer.
         const at = Date.now();
 
-        app.setAccess(owner(app), lina.id, { role: "viewer" });
+        app.accessChanges.setAccess(owner(app), lina.id, { role: "viewer" });
         assert.equal(app.policy.blocked(runnerId), true);
 
         // The command fails at once here, and is cancelled there: it never gets to its last step.
@@ -236,7 +236,10 @@ describe("a computer whose linker was made a viewer", () => {
         });
 
         assert.equal(refused.status, 403);
-        assert.match(refused.body.error, /This computer is blocked/);
+        assert.equal(
+            refused.body.error,
+            "Lina's laptop is blocked: the person who linked it is a viewer now. It works again when they are made a user.",
+        );
 
         const hers = await request<{ error: string }>(current(lina), "sessions", {
             runner: runnerId,
@@ -297,7 +300,7 @@ describe("a computer whose linker was made a viewer", () => {
     it("works again at once when its linker is made a user, with the same people and sessions", async () => {
         // Prompting needs her own authenticator.
         linkAuthenticator(app, lina);
-        app.setAccess(owner(app), lina.id, { role: "guest" });
+        app.accessChanges.setAccess(owner(app), lina.id, { role: "guest" });
         assert.equal(app.policy.blocked(runnerId), false);
         assert.equal(app.policy.inCharge(current(lina), runnerId), true);
         assert.equal((await view(current(lina)))?.blocked, undefined);
@@ -318,7 +321,7 @@ describe("a computer whose linker was made a viewer", () => {
     });
 
     it("is the owner's alone to unlink while it is blocked", async () => {
-        app.setAccess(owner(app), lina.id, { role: "viewer" });
+        app.accessChanges.setAccess(owner(app), lina.id, { role: "viewer" });
         assert.equal(app.policy.blocked(runnerId), true);
         assert.equal(
             (await request(current(lina), `runners/${runnerId}`, undefined, "DELETE")).status,

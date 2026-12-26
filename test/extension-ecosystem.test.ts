@@ -190,13 +190,16 @@ test("a message sent again with the same request is one message, and one event",
         app.commands.submit(id, owner(app), { text: "twice at once", requestId: "same-moment" }),
         app.commands.submit(id, owner(app), { text: "twice at once", requestId: "same-moment" }),
     ]);
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    const later = "after the duplicate requests";
 
-    const sent = ((await call("/api/x/watcher/seen")).data as unknown as Record<string, unknown>[])
-        .filter((each) => each.event === "message.sent" && each.conversationId === Number(id))
-        .map((each) => each.text);
+    await app.commands.submit(id, owner(app), { text: later, requestId: crypto.randomUUID() });
+    const sent = async () =>
+        ((await call("/api/x/watcher/seen")).data as unknown as Record<string, unknown>[])
+            .filter((each) => each.event === "message.sent" && each.conversationId === Number(id))
+            .map((each) => each.text);
 
-    assert.deepEqual(sent, ["only once", "twice at once"]);
+    await until(async () => (await sent()).includes(later), "the later message.sent event");
+    assert.deepEqual(await sent(), ["only once", "twice at once", later]);
 });
 
 test("settings that nothing could fill are a mistake, and a secret is text only", () => {

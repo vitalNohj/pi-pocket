@@ -26,8 +26,10 @@ import type { LimitTuning } from "../src/server/limit-gate.ts";
 
 let dirs = 0;
 
-/** "fail now" errors; "wait here" answers slowly, so a stop can land first; the rest is echoed. */
-const route: FauxResponseStep = async (request) => {
+let waitEntered = false;
+
+/** "fail now" errors; "wait here" waits for a stop before answering; the rest is echoed. */
+const route: FauxResponseStep = async (request, options) => {
     const { role, text } = lastText(request as never);
 
     if (role === "user" && text.includes("fail now")) {
@@ -38,7 +40,17 @@ const route: FauxResponseStep = async (request) => {
     }
 
     if (role === "user" && text.includes("wait here")) {
-        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        const signal = options?.signal;
+
+        assert.ok(signal, "the model request has an abort signal");
+        waitEntered = true;
+        await new Promise<void>((resolve) => {
+            if (signal.aborted) {
+                resolve();
+            } else {
+                signal.addEventListener("abort", () => resolve(), { once: true });
+            }
+        });
 
         return fauxAssistantMessage([fauxText("late")]);
     }
@@ -126,7 +138,7 @@ test("access revocation stops the captured run even when its stop record fails",
 
         isolated.config.giveRole(user.id, "viewer");
         isolated.accessChanged();
-        await isolated.settle();
+        await isolated.accessChanges.settle();
 
         assert.equal(attempted, true);
         assert.equal(signal.aborted, true);
@@ -203,7 +215,7 @@ test("a run that then answers clears the failure, and a stop is not one", async 
         "stop-key",
     );
 
-    await until(() => app.isBusy(session), "the run");
+    await until(() => app.isBusy(session) && waitEntered, "the model request to start");
     await app.commands.abort(session, owner(app));
     await until(() => !app.isBusy(session), "the stop");
     await until(
@@ -302,6 +314,51 @@ test("a limit the provider then clears is not a failure", async () => {
     assert.equal(ended.find((each) => each.conversationId === Number(id))?.outcome, "done");
     assert.equal(row(app, id).failed, undefined);
     assert.equal(await stored(app, id), undefined);
+});
+
+test("a Continue that answers clears the failure, also after a restart", async () => {
+    let calls = 0;
+    const dir = join(root, "run-failure-continue");
+    // The first request fails; the Continue's, in the same context, answers.
+    const model = () =>
+        scriptedModel(() =>
+            ++calls === 1
+                ? fauxAssistantMessage([], {
+                      stopReason: "error",
+                      errorMessage: "Invalid request: unsupported parameter temperature",
+                  })
+                : fauxAssistantMessage([fauxText("answered after all")]),
+        );
+    const app = await openApp(model(), dir);
+
+    open.push(app);
+    const id = await newSession(app);
+
+    await app.commands.submit(id, owner(app), { text: "first", requestId: "continue-first" });
+    await until(() => row(app, id).failed === true, "the failure");
+    await until(async () => (await stored(app, id)) !== undefined, "the stored line");
+    const usedBefore = app.sessionMeta(id)?.usedBy?.[owner(app).id] ?? 0;
+
+    const { submissionId } = await app.commands.continueTurn(id, owner(app), "continue-1");
+    const settled = await (await app.harness.submission(submissionId, context))!.wait(context);
+
+    assert.equal(settled.status, "done");
+    await until(() => row(app, id).failed === undefined && !app.isBusy(id), "the failure cleared");
+    await until(async () => (await stored(app, id)) === undefined, "the stored line cleared");
+    assert.ok(
+        (app.sessionMeta(id)?.usedBy?.[owner(app).id] ?? 0) > usedBefore,
+        "a Continue counts as using the session",
+    );
+    await app.close();
+    open.pop();
+
+    // The newest run is the Continue's, which answered: the failed input before it is not the last run's.
+    const again = await openApp(model(), dir);
+
+    open.push(again);
+    assert.equal(row(again, id).failed, undefined);
+    assert.equal(row(again, id).failure, undefined);
+    assert.equal(await stored(again, id), undefined);
 });
 
 test("a later queued input does not hide a failed run after a restart", async () => {

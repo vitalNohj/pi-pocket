@@ -680,7 +680,9 @@ export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
                 return { ok: false, error: result.failed, problems: result.problems };
             }
 
-            web.send("system", { conversation: request.conversation.id });
+            const session = request.conversation.id;
+
+            web.send("system", { conversation: session }, { session });
 
             return { ok: true, system: viewOf(result.saved), legacy: null };
         },

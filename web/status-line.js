@@ -4,17 +4,20 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
 import { schedulesAvailable } from "./commands.js";
+import { isOwner } from "./roles.js";
 import { fromServer } from "./seen.js";
 import { openUsage, serverNow, sessionUsage, UsageMeter } from "./sheets/usage.js";
 import { defineItem, slotItems } from "./slots.js";
 import {
     actions,
+    api,
     attempt,
     canSteer,
     closeSheet,
     collab,
     notify,
     openSheet,
+    showsPip,
     store,
 } from "./store.js";
 import { prefs } from "./theme.js";
@@ -29,6 +32,7 @@ import {
     Icon,
     popAnchor,
     useMinute,
+    usePresence,
     useSecond,
 } from "./ui.js";
 
@@ -36,14 +40,14 @@ const coarse = matchMedia("(pointer: coarse)").matches;
 
 /**
  * The status line's shorter forms, in the order a narrow line takes them until it fits on one row: shorter words and
- * gaps, no "1 here" while you are alone, extensions' items' short forms, the guard's and the context's labels, the
- * usage's window ("7d"), then the cache, the usage's "used" and word, the wait for the first token, and last the
- * usage's meter ("41%" alone).
+ * gaps first, then the others in order.
  */
 const SHORTER = [
-    ...["words", "here", "ext", "guard", "context", "window", "cache"],
-    ...["used", "wait", "bare"],
+    ...["words", "here", "cache", "wait", "ext", "window", "context"],
+    ...["used", "guard", "bare"],
 ];
+/** A line that fits on no row even so keeps the nouns: a bare "2" or "failed" says too little. */
+const KEEP_NOUNS = SHORTER.slice(0, SHORTER.indexOf("guard"));
 /** What each status line was last fitted for: its text. Its width is the observer's to watch. */
 const fitted = new WeakMap();
 
@@ -92,6 +96,8 @@ function fitStatus(line, again = false) {
             return;
         }
     }
+
+    line.dataset.short = KEEP_NOUNS.join(" ");
 }
 
 /** Keep the status line in `ref` on one row: after every render, when its width changes, and once the font loads. */
@@ -220,7 +226,7 @@ defineItem("status", {
             class=${`here ${here === 1 ? "alone" : ""}`}
             title=${`${(view.viewers ?? []).join(", ")}${view.clients > here ? ` · ${view.clients} tabs` : ""}`}
         >
-            ${here} here
+            <span class="num">${here}</span> here
         </span>`;
     },
 });
@@ -252,26 +258,87 @@ function contextFill() {
     };
 }
 
-const contextTitle = ({ used, window, about }) =>
-    `${about}${formatTokens(used)} of ${formatTokens(window)} tokens in context`;
+function parseThreshold(text) {
+    const clean = String(text ?? "")
+        .trim()
+        .replace(/[,_\s]+/g, "");
+
+    if (clean === "") {
+        return null;
+    }
+
+    const match = /^(\d+(?:\.\d+)?)([km])?$/i.exec(clean);
+
+    if (!match) {
+        return Number.NaN;
+    }
+
+    const value = Math.round(
+        Number(match[1]) * (match[2] ? (match[2].toLowerCase() === "m" ? 1_000_000 : 1_000) : 1),
+    );
+
+    return Number.isSafeInteger(value) && value > 0 ? value : Number.NaN;
+}
+
+const formatThreshold = (tokens) =>
+    tokens >= 1_000_000 && tokens % 100_000 === 0
+        ? `${tokens / 1_000_000}M`
+        : tokens >= 1_000 && tokens % 1_000 === 0
+          ? `${tokens / 1_000}k`
+          : tokens.toLocaleString("en-US");
+
+function thresholdOf(server, model) {
+    const value =
+        model?.provider && model?.modelId
+            ? server?.modelAutoCompactAt?.[`${model.provider}/${model.modelId}`]
+            : undefined;
+
+    return typeof value === "number" && value > 0 ? value : undefined;
+}
+
+const contextTitle = ({ used, window, about }, threshold) =>
+    `${about}${formatTokens(used)} of ${formatTokens(window)} tokens in context${
+        threshold !== undefined ? ` · auto-compacts at ${formatThreshold(threshold)}` : ""
+    }`;
 
 /** Clickable context meter with a lightweight popover showing exact counts and Compact / New context actions. */
 function ContextItem() {
     const fill = contextFill();
-    const { view, me } = store.state;
+    const { view, me, server } = store.state;
     const [open, setOpen] = useState(false);
+    const [shown, leaving] = usePresence(open ? true : null, 150);
     const [anchor, setAnchor] = useState(null);
+    const [draft, setDraft] = useState("");
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState(null);
     const wrap = useRef(null);
+    const isPip = showsPip();
+    const model = view.agent?.model;
+    const threshold = isPip ? undefined : thresholdOf(server, model);
+    const canEditThreshold =
+        !isPip && isOwner(me) && Boolean(model) && (view.agent?.contextWindow ?? 0) > 0;
 
-    const close = () => setOpen(false);
+    const close = () => {
+        if (wrap.current?.querySelector(".context-menu")?.contains(document.activeElement)) {
+            wrap.current?.querySelector("button.context")?.focus({ preventScroll: true });
+        }
+
+        setOpen(false);
+    };
 
     useBack(open, close);
+    useEffect(() => {
+        if (open) {
+            setDraft(threshold === undefined ? "" : formatThreshold(threshold));
+            setError(null);
+        }
+    }, [open, model?.provider, model?.modelId, threshold]);
     useLayoutEffect(() => {
         if (!open) {
             return;
         }
 
-        const place = () => setAnchor(popAnchor(".status-line .context"));
+        const place = () => setAnchor(popAnchor(".status-line .context", 300));
 
         place();
 
@@ -304,6 +371,45 @@ function ContextItem() {
     const blocked = collab() && view.turns?.on && view.turns.driver !== me?.id;
     const canAct = canSteer() && !busy && !blocked;
 
+    const applyThreshold = async (tokens) => {
+        setSaving(true);
+        setError(null);
+
+        try {
+            const answer = await api("model-auto-compact", {
+                model: `${model.provider}/${model.modelId}`,
+                tokens,
+            });
+
+            if (answer?.modelAutoCompactAt) {
+                store.set((state) => ({
+                    server: { ...state.server, modelAutoCompactAt: answer.modelAutoCompactAt },
+                }));
+            }
+
+            setDraft(tokens === null ? "" : formatThreshold(tokens));
+        } catch (failure) {
+            setError(failure?.message ?? "Could not save auto-compact threshold.");
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const saveThreshold = (event) => {
+        event.preventDefault();
+        const parsed = parseThreshold(draft);
+
+        if (parsed === null) {
+            if (threshold !== undefined) {
+                void applyThreshold(null);
+            }
+        } else if (Number.isNaN(parsed)) {
+            setError("Enter a token count like 400k or 400000.");
+        } else {
+            void applyThreshold(parsed);
+        }
+    };
+
     return html`<span class="context-wrap" ref=${wrap}>
         <button
             type="button"
@@ -311,7 +417,7 @@ function ContextItem() {
             data-part="status-context"
             aria-haspopup="dialog"
             aria-expanded=${open ? "true" : "false"}
-            title=${contextTitle(fill)}
+            title=${contextTitle(fill, threshold)}
             onClick=${() => setOpen(!open)}
         >
             <span class="word">context</span>
@@ -321,10 +427,12 @@ function ContextItem() {
             <span class="num">${fill.about}${fill.percent}%</span>
         </button>
         ${
-            open &&
+            shown &&
             html`<div
-                class=${`pop-menu context-menu ${anchor ? (anchor.down ? "down" : "") : "free"}`}
-                style=${anchorStyle(anchor && { ...anchor, width: Math.min(anchor.width, 280) })}
+                class=${`pop-menu context-menu ${anchor ? (anchor.down ? "down" : "") : "free"} ${leaving ? "leaving" : ""}`}
+                data-state=${leaving ? "closing" : undefined}
+                inert=${leaving}
+                style=${anchorStyle(anchor)}
                 role="dialog"
                 aria-label="Context usage"
             >
@@ -339,6 +447,50 @@ function ContextItem() {
                     <div class="muted small num">
                         ${fill.about}${fill.used.toLocaleString()} / ${fill.window.toLocaleString()} tokens
                     </div>
+                    ${
+                        !isPip &&
+                        html`<div class="context-pop-compact">
+                            <div class="muted small">
+                                ${
+                                    threshold !== undefined
+                                        ? `Auto-compacts at ${formatThreshold(threshold)}`
+                                        : "Auto-compact: model default"
+                                }
+                            </div>
+                            ${
+                                canEditThreshold &&
+                                html`<form class="context-pop-compact-form" onSubmit=${saveThreshold}>
+                                    <input
+                                        type="text"
+                                        class="context-pop-compact-input"
+                                        aria-label="Auto-compact token threshold"
+                                        placeholder="e.g. 400k"
+                                        value=${draft}
+                                        disabled=${saving}
+                                        onInput=${(event) => {
+                                            setDraft(event.currentTarget.value);
+                                            setError(null);
+                                        }}
+                                    />
+                                    <button type="submit" class="button small" disabled=${saving}>
+                                        Save
+                                    </button>
+                                    ${
+                                        threshold !== undefined &&
+                                        html`<button
+                                            type="button"
+                                            class="button small ghost"
+                                            disabled=${saving}
+                                            onClick=${() => void applyThreshold(null)}
+                                        >
+                                            Reset
+                                        </button>`
+                                    }
+                                </form>`
+                            }
+                            ${error && html`<div class="warn small">${error}</div>`}
+                        </div>`
+                    }
                     ${
                         canAct &&
                         html`<div class="context-pop-actions">
@@ -355,12 +507,13 @@ function ContextItem() {
                             <button
                                 type="button"
                                 class="button small"
+                                title="Pi starts without prior messages: you confirm it first"
                                 onClick=${() => {
                                     close();
-                                    void attempt(() => actions.reset());
+                                    openSheet({ type: "reset" });
                                 }}
                             >
-                                New context
+                                New context…
                             </button>
                         </div>`
                     }
@@ -377,8 +530,11 @@ defineItem("status", {
     render: () => (contextFill() ? html`<${ContextItem} />` : null),
     detail() {
         const fill = contextFill();
+        const threshold = showsPip()
+            ? undefined
+            : thresholdOf(store.state.server, store.state.view.agent?.model);
 
-        return fill && contextTitle(fill);
+        return fill && contextTitle(fill, threshold);
     },
 });
 
@@ -567,7 +723,8 @@ defineItem("status", {
             >
                 <span class="dot" aria-hidden="true"></span>
                 <span class="num">${count}</span>
-                <span class="word">${" "}in background</span>
+                <span class="word long">${" "}in background</span>
+                <span class="word short">${count === 1 ? "job" : "jobs"}</span>
             </button>`
         );
     },
@@ -694,9 +851,13 @@ export function StatusLine() {
 
     useStatusFit(line);
 
-    // A tap on the line says what it shows (the guard's pill has its own); with a mouse, the tooltips do.
     const explain = (event) => {
-        if (coarse && !event.target.closest("button")) {
+        if (
+            coarse &&
+            !event.target.closest(
+                'button, a, input, select, textarea, label, summary, [role="dialog"], [role="menu"]',
+            )
+        ) {
             notify("info", details.join(" · "));
         }
     };

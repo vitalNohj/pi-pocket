@@ -194,7 +194,7 @@ function newestOf(view) {
  * null). This person's access changed (a role, the sessions shared with them), another person signed in, or a session
  * left the list. Until the server answers again, a kept view could show what they may no longer see.
  */
-export function forgetKept() {
+export function forgetKept(lost = () => true) {
     accessRevision++;
     requestedViews.clear();
 
@@ -212,6 +212,7 @@ export function forgetKept() {
     // A read ahead from the device that is under way keeps nothing it read before this.
     warmedFor = null;
     void disk.clear().catch(() => {});
+    sessionForgotten(lost);
 
     const { view } = store.state;
 
@@ -271,18 +272,21 @@ const ownerOf = (me) => fingerprint(accessOf(me));
 /** The view the device last saved for the session shown, and where the reader was then: not saved again unchanged. */
 let lastSaved = null;
 
-/** Save a kept session on the device: `kept` as `keptRecord` makes it. A failure keeps nothing there, which is fine. */
+/**
+ * Save a kept session on the device: `kept` as `keptRecord` makes it. A failure keeps nothing there, which is fine.
+ * Whether it saved: false when it did not try or failed.
+ */
 async function saveToDevice(kept) {
     const me = store.state.me;
 
     if (!onDevice() || !me || changingAccount || !keepable(kept.view)) {
-        return;
+        return false;
     }
 
     kept.size ??= keptSize(kept.view);
 
     if (kept.size > DEVICE_CHARS) {
-        return;
+        return false;
     }
 
     try {
@@ -292,8 +296,11 @@ async function saveToDevice(kept) {
             { owner: ownerOf(me), build: kept.view.build, size: kept.size },
             DEVICE_CHARS,
         );
+
+        return true;
     } catch {
-        // Storage full, refused, or closed: the next save tries again.
+        // Storage full, refused, or closed (the open can take longer than `OPEN_MS`): the next save tries again.
+        return false;
     }
 }
 
@@ -313,8 +320,15 @@ export function saveShown() {
         return;
     }
 
-    lastSaved = { view, place: transcriptPlace };
-    void saveToDevice(keptRecord(view));
+    const saving = { view, place: transcriptPlace };
+
+    lastSaved = saving;
+    void saveToDevice(keptRecord(view)).then((saved) => {
+        // Not kept: the same view is saved again on the next try, not taken as already on the device.
+        if (!saved && lastSaved === saving) {
+            lastSaved = null;
+        }
+    });
 }
 
 let savingShown;
@@ -490,6 +504,24 @@ export async function warmFromDevice() {
     trimKept();
 }
 
+const sessionForgottenListeners = new Set();
+
+/**
+ * A tab keeps nothing of a session its person may no longer see: a module that keeps something per session outside
+ * the store drops it here. The listener gets `lost(id)`, which says whether the session with that id (as text) is one
+ * to forget: one session the server calls missing, every session that left the list, or all of them when the person
+ * or their rights changed. A session that stays keeps what it has.
+ */
+export function onSessionForgotten(listener) {
+    sessionForgottenListeners.add(listener);
+}
+
+export function sessionForgotten(lost) {
+    for (const listener of sessionForgottenListeners) {
+        listener(lost);
+    }
+}
+
 /** Drop what the device kept of one session (the server says it is missing, or it did not go on from what it had). */
 export function dropFromDevice(id) {
     dropTabPlaces(id);
@@ -585,7 +617,7 @@ export function keptView(id, identity = store.state, kept = keptViews.get(id)) {
     return {
         view: kept.view,
         transcriptFrom: place?.from ?? null,
-        transcriptPlace: place === null ? null : { keep: place.keep },
+        transcriptPlace: place === null ? null : { keep: place.keep, row: place.row ?? null },
         holding: hold ? id : null,
     };
 }
@@ -611,6 +643,15 @@ export function haveOf(view, id = store.state.conversationId) {
     return from >= count
         ? null
         : `${from}.${count}.${fingerprint(view.order.join(","))}.${view.build}`;
+}
+
+const appliedViews = new Set();
+
+/** Follow the open session's live commits, not views read from disk, a peek, or a history request. */
+export function onAppliedView(listener) {
+    appliedViews.add(listener);
+
+    return () => appliedViews.delete(listener);
 }
 
 export function applyView(data) {
@@ -644,10 +685,15 @@ export function applyView(data) {
     }
 
     // A session held for its changes (`holdsFor`) shows with them.
+    const before = store.state.view;
     const patch = viewWithTabPlace(store.state, data);
 
     takeRequested(data, heardSwitch, patch.view);
     store.set({ ...patch, missing: null, holding: null });
+
+    for (const listener of appliedViews) {
+        listener(before, patch.view, data);
+    }
 }
 
 /**
