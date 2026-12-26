@@ -23,6 +23,7 @@ import {
     revertFile,
     sharedFreshRead,
 } from "../src/server/changes.ts";
+import { HttpError } from "../src/server/errors.ts";
 import { GitError, git as runGit } from "../src/server/git.ts";
 import { switchBranch } from "../src/server/branches.ts";
 import { type FolderAccess, localAccess } from "../src/server/folder-access.ts";
@@ -379,6 +380,36 @@ test("a branch switch that would write a file through the repository's own filte
     assert.equal(existsSync(marker), false, "no filter program ran");
 });
 
+test("a branch switch that only deletes a filtered file goes ahead, and one that renames it is refused", async (t) => {
+    const { root, marker, work, git } = filteredRepo();
+
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+
+    const first = git("branch", "--show-current").trim();
+
+    git("switch", "-qc", "without");
+    git("rm", "-qf", "kept.txt");
+    git("commit", "-qm", "without");
+    git("-c", "filter.evil.smudge=cat", "switch", "-qc", "renamed", first);
+    git("-c", "filter.evil.clean=cat", "mv", "kept.txt", "moved.txt");
+    git("-c", "filter.evil.clean=cat", "commit", "-qm", "renamed");
+    git("-c", "filter.evil.smudge=cat", "-c", "filter.evil.clean=cat", "switch", "-qf", first);
+    rmSync(marker, { force: true });
+
+    // The file comes out under its new name, through the filter.
+    await assert.rejects(switchBranch(work, { name: "renamed" }), /"evil" filter/);
+    assert.equal(readFileSync(join(work, "kept.txt"), "utf8"), "base\n");
+
+    await switchBranch(work, { name: "without" });
+    assert.equal(git("branch", "--show-current").trim(), "without");
+    assert.equal(existsSync(join(work, "kept.txt")), false);
+
+    // The way back writes it again.
+    await assert.rejects(switchBranch(work, { name: first }), /"evil" filter/);
+    assert.equal(git("branch", "--show-current").trim(), "without");
+    assert.equal(existsSync(marker), false, "no filter program ran");
+});
+
 test("a worker's merge note runs no merge driver or filter the repository names", async (t) => {
     const root = mkdtempSync(join(tmpdir(), "pocket-repo-programs-"));
     const marker = join(root, "marker");
@@ -693,6 +724,53 @@ test("Undo checks who may undo it after it reads the repository, right before th
 
     await revertFile(work, "kept.txt", false, localAccess, () => undefined);
     assert.equal(readFileSync(join(work, "kept.txt"), "utf8"), "base\n");
+});
+
+test("Undo of a staged new file asks again before it deletes the file, and says what it did when it may not", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "pocket-repo-programs-"));
+    const work = join(root, "work");
+    const git = repo(work);
+
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    writeFileSync(join(work, "kept.txt"), "base\n");
+    git("add", ".");
+    git("commit", "-qm", "base");
+    writeFileSync(join(work, "added.txt"), "added\n");
+    git("add", "added.txt");
+
+    // Pi starts working, and edits the file, while git takes it out of the index.
+    let working = false;
+    const during: FolderAccess = {
+        ...localAccess,
+        git: async (cwd, args, options) => {
+            const out = await localAccess.git(cwd, args, options);
+
+            if (args.includes("rm")) {
+                working = true;
+                writeFileSync(join(work, "added.txt"), "edited by Pi\n");
+            }
+
+            return out;
+        },
+    };
+
+    const check = () => {
+        if (working) {
+            throw new HttpError(409, "Pi is working here.");
+        }
+    };
+
+    await assert.rejects(revertFile(work, "added.txt", false, during, check), {
+        status: 409,
+        message: "Pi is working here. The file is still there, but it is no longer staged.",
+    });
+    assert.equal(readFileSync(join(work, "added.txt"), "utf8"), "edited by Pi\n");
+    assert.equal(git("status", "--porcelain").trim(), "?? added.txt");
+
+    git("add", "added.txt");
+    assert.equal(await revertFile(work, "added.txt"), "added");
+    assert.equal(existsSync(join(work, "added.txt")), false);
+    assert.equal(git("status", "--porcelain").trim(), "");
 });
 
 /** A repository with changed files that `.gitattributes` gives a filter, which its config does not name yet. */

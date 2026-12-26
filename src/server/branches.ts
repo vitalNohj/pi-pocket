@@ -372,7 +372,8 @@ async function refuseFilteredSwitch(
     const run = gitIn(access);
     // `diff --name-only` names paths from the top of the repository, and `check-attr` reads paths from its own folder:
     // both run at the top, so a session in a subfolder checks the same files. `--no-relative`: a `diff.relative`
-    // setting changes none of them.
+    // setting changes none of them. `--diff-filter=d`: a file the branch does not have is only deleted, so nothing goes
+    // through its filter. A renamed file still counts, by its new name (`--no-renames`).
     const top = (await run(cwd, ["rev-parse", "--show-toplevel"])).trim();
     // Before the first commit there is no `HEAD` to compare with: the switch writes every file of the branch.
     const hasHead = await run(top, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).then(
@@ -389,7 +390,17 @@ async function refuseFilteredSwitch(
         await run(
             top,
             hasHead
-                ? ["diff", "--name-only", "--no-relative", "-z", "--no-renames", "HEAD", to, "--"]
+                ? [
+                      "diff",
+                      "--name-only",
+                      "--diff-filter=d",
+                      "--no-relative",
+                      "-z",
+                      "--no-renames",
+                      "HEAD",
+                      to,
+                      "--",
+                  ]
                 : ["ls-tree", "-r", "-z", "--name-only", "--full-tree", to],
         )
     )

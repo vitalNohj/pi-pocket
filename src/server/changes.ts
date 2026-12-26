@@ -7,6 +7,7 @@ import { constants, realpathSync } from "node:fs";
 import { access as accessFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { describe, HttpError } from "./errors.ts";
 import { type FolderAccess, limitParallel, localAccess, Unreachable } from "./folder-access.ts";
 import {
     GitError,
@@ -1180,7 +1181,8 @@ export async function diffOf(
  * Put one changed file back as the last commit has it: edits undone, a deleted file back, a new file gone. As with
  * `diffOf`, only a file git lists as changed, so the path cannot point anywhere else; with `onlyHere`, only one in
  * `cwd`. A renamed file is left alone, as undoing it changes two paths. `check` (who may still undo it) runs after
- * the reads, right before the file or the index changes, with nothing awaited between.
+ * the reads, right before the file or the index changes, with nothing awaited between: for a staged new file, before
+ * each of the two.
  */
 export async function revertFile(
     cwd: string,
@@ -1222,6 +1224,17 @@ export async function revertFile(
         // Added since the last commit (or there is no commit): out of the index, then gone.
         check();
         await git(root, ["rm", "--cached", "--quiet", "--force", "--", path]);
+
+        try {
+            check();
+        } catch (error) {
+            const said = `${describe(error)} The file is still there, but it is no longer staged.`;
+
+            throw error instanceof HttpError
+                ? new HttpError(error.status, said)
+                : new Error(said, { cause: error });
+        }
+
         await access.remove(file);
 
         return kind;
