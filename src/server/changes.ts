@@ -1228,7 +1228,8 @@ export async function revertFile(
         try {
             check();
         } catch (error) {
-            const said = `${describe(error)} The file is still there, but it is no longer staged.`;
+            // Not "the file is still there": one deleted by hand after it was staged is listed as added too.
+            const said = `${describe(error)} The file is no longer staged, but Pocket did not delete it.`;
 
             throw error instanceof HttpError
                 ? new HttpError(error.status, said)

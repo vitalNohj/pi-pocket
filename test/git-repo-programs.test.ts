@@ -740,6 +740,7 @@ test("Undo of a staged new file asks again before it deletes the file, and says 
 
     // Pi starts working, and edits the file, while git takes it out of the index.
     let working = false;
+    let edit = true;
     const during: FolderAccess = {
         ...localAccess,
         git: async (cwd, args, options) => {
@@ -747,7 +748,10 @@ test("Undo of a staged new file asks again before it deletes the file, and says 
 
             if (args.includes("rm")) {
                 working = true;
-                writeFileSync(join(work, "added.txt"), "edited by Pi\n");
+
+                if (edit) {
+                    writeFileSync(join(work, "added.txt"), "edited by Pi\n");
+                }
             }
 
             return out;
@@ -760,13 +764,24 @@ test("Undo of a staged new file asks again before it deletes the file, and says 
         }
     };
 
-    await assert.rejects(revertFile(work, "added.txt", false, during, check), {
+    const refused = {
         status: 409,
-        message: "Pi is working here. The file is still there, but it is no longer staged.",
-    });
+        message: "Pi is working here. The file is no longer staged, but Pocket did not delete it.",
+    };
+
+    await assert.rejects(revertFile(work, "added.txt", false, during, check), refused);
     assert.equal(readFileSync(join(work, "added.txt"), "utf8"), "edited by Pi\n");
     assert.equal(git("status", "--porcelain").trim(), "?? added.txt");
 
+    // Deleted by hand after it was staged: the message does not say that it is there.
+    git("add", "added.txt");
+    rmSync(join(work, "added.txt"));
+    working = false;
+    edit = false;
+    await assert.rejects(revertFile(work, "added.txt", false, during, check), refused);
+    assert.equal(git("status", "--porcelain").trim(), "");
+
+    writeFileSync(join(work, "added.txt"), "added\n");
     git("add", "added.txt");
     assert.equal(await revertFile(work, "added.txt"), "added");
     assert.equal(existsSync(join(work, "added.txt")), false);
