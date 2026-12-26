@@ -3,7 +3,7 @@
  * the card's revision, what each number does. In: `fromRelay` reads a message of the grammar `3`, `1 2 3`, `s3 2`, or
  * `5: text` as an action, only when a card is open for that connector, channel and thread, and only for the numbers
  * the card has. Who: an author in the connector's `ownerIds` acts as the connector's person; anyone else is a viewer,
- * so only controls that say `anyone` take their numbers. The route's checks (`act.ts`) apply the same.
+ * who acts on no control (`bindings.ts` `mayAct`). The route's checks (`act.ts`) apply the same.
  */
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -12,7 +12,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import { SurfacesDoc } from "../docs.ts";
 import { describe, HttpError } from "../errors.ts";
-import { isViewer, VIEWER } from "../roles.ts";
+import { LEAST_ROLE } from "../roles.ts";
 import { type Actor, actAs } from "./act.ts";
 import { controlsFor } from "./bindings.ts";
 import { cardAuthorized } from "./store.ts";
@@ -69,7 +69,7 @@ export type RelayEcho = RelayView & {
     isCurrent: () => boolean;
 };
 
-/** The connector needs a current steering person even for a viewer operating an anyone control. */
+/** The connector needs a current steering person; an author who is not the owner's account is a viewer (`mayAct`). */
 export function relayActor(message: RelayMessage, person: Actor | undefined): Actor | undefined {
     if (person === undefined || person.id !== message.by) {
         return undefined;
@@ -80,7 +80,7 @@ export function relayActor(message: RelayMessage, person: Actor | undefined): Ac
         : {
               id: `relay:${message.author.id}`,
               name: message.author.name ?? message.author.id,
-              role: VIEWER,
+              role: LEAST_ROLE,
           };
 }
 
@@ -418,7 +418,7 @@ export async function fromRelay(
 
     // Only the owner's own accounts hear why: others get the same short refusal whatever went wrong.
     const said = (detail: string) =>
-        isViewer(actor) ? `That did not work on card ${surface.id}.` : detail;
+        app.policy.prompts(actor) ? detail : `That did not work on card ${surface.id}.`;
 
     if (view.pv !== surface.pv) {
         return { handled: false, refusal: `Card ${surface.id} changed. Look at the new one.` };
@@ -427,7 +427,7 @@ export async function fromRelay(
     const made = plan(surface, view, picked, fill === null ? undefined : fill[3]!.trim());
 
     if (typeof made === "string") {
-        return isViewer(actor) ? { handled: false } : { handled: false, refusal: made };
+        return app.policy.prompts(actor) ? { handled: false, refusal: made } : { handled: false };
     }
 
     try {

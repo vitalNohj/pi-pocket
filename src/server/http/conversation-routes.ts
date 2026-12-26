@@ -7,24 +7,27 @@ import { basename, extname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { THIS_SERVER } from "../access.ts";
+import { artifactDownload } from "../artifact-download.ts";
 import { readState, writeState } from "../artifact-state.ts";
 import { deleteArtifact } from "../artifacts.ts";
 import { outcome } from "../background.ts";
 import { withDesignMirror } from "../design/mirror.ts";
 import { readJobSupervision } from "../job-supervision.ts";
 import { openNoFollow } from "../no-follow.ts";
-import type { SubmitRequest } from "../commands.ts";
+import { type Attachment, type SubmitRequest } from "../commands.ts";
 import { HttpError } from "../errors.ts";
 import type { CommandRequest } from "../extension-commands.ts";
 import { requireLocalBrowser } from "../local-browser.ts";
-import { type Attachment, createUpload } from "../upload-references.ts";
+import { realFolder } from "../runner-link/folders.ts";
+import type { Room } from "../room.ts";
+import { createUpload } from "../upload-references.ts";
 import { prepareModelImage } from "../model-images.ts";
 import { actOnSurface } from "../surfaces/act.ts";
+import { MAX_UPLOAD, type ReadableFile, withUploadBytes } from "../upload-content.ts";
 import { serveImage, TYPES } from "./assets.ts";
 import { keptPart } from "./events.ts";
 import { type ApiRequest, json, readJson, send } from "./io.ts";
-
-import { MAX_UPLOAD, type ReadableFile, withUploadBytes } from "../upload-content.ts";
 
 const ENTRY_IMAGE_TYPES = new Set([
     "image/png",
@@ -34,6 +37,26 @@ const ENTRY_IMAGE_TYPES = new Set([
     "image/bmp",
 ]);
 
+/**
+ * Read from a session's shared view, for someone who may still see the session once the view is open: opening it waits,
+ * and a share can end meanwhile. The check before the wait (`api.ts`) says who may ask; this one says who gets the answer.
+ */
+async function readRoom<T>(
+    { app, user }: ApiRequest,
+    id: ConversationId,
+    read: (room: Room) => T,
+): Promise<T> {
+    const room = await app.room(id);
+
+    try {
+        app.requireSee(user, id);
+
+        return read(room);
+    } finally {
+        app.releaseRoom(room);
+    }
+}
+
 function safeName(name: string): string {
     const base = basename(name)
         .replace(/[^\w.\- ()]+/g, "_")
@@ -42,8 +65,12 @@ function safeName(name: string): string {
     return base === "" || base.startsWith(".") ? `upload${base}` : base.slice(0, 120);
 }
 
-/** A local file, including a remote design's bounded server mirror. Never receives a computer's path. */
+/**
+ * A local file as a download, including a remote design's bounded server mirror; an upload goes as its receipt binds
+ * it (`upload-content.ts`). Never receives a computer's path.
+ */
 async function download(response: ServerResponse, file: ReadableFile): Promise<void> {
+    // An ASCII fallback, then the whole name (RFC 6266): no quote or line break gets into the header.
     const name = basename(typeof file === "string" ? file : file.path);
     const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
     const headers = (size: number) => ({
@@ -159,7 +186,26 @@ export async function conversationRoutes(
             throw new HttpError(400, "attachments must be a list");
         }
 
+        // A request id is each person's own, so a try that comes with another person's sign-in (they signed in on
+        // that browser since the tab sent it) would not find the first one: it would be a second message, theirs.
+        if (body.person !== undefined && body.person !== user.id) {
+            throw new HttpError(
+                409,
+                "Someone else is signed in on this browser now. The message was not sent again.",
+            );
+        }
+
         return json(response, 200, await app.commands.submit(id, user, body));
+    }
+
+    if (third === "continue" && fourth === undefined && method === "POST") {
+        const body = await readJson<{ requestId?: unknown } | null>(request);
+
+        if (typeof body?.requestId !== "string") {
+            throw new HttpError(400, "requestId is required");
+        }
+
+        return json(response, 200, await app.commands.continueTurn(id, user, body.requestId));
     }
 
     if (third === "extension-commands" && fourth === undefined && method === "POST") {
@@ -264,6 +310,12 @@ export async function conversationRoutes(
         return json(response, 200, { ok: await app.commands.retryLimit(id, user) });
     }
 
+    if (third === "limit" && fourth === "next-account" && method === "POST") {
+        app.requireSteer(user, id);
+
+        return json(response, 200, { ok: app.limits.useNextAccount(Number(id)) });
+    }
+
     // A failed subagent dealt with: `at` says which failure the person saw.
     if (third === "dismiss" && method === "POST") {
         const body = await readJson<{ at?: unknown }>(request);
@@ -344,6 +396,15 @@ export async function conversationRoutes(
         const body = await readJson<{ text?: unknown }>(request);
 
         await app.commands.setInstructions(id, user, body.text);
+
+        return json(response, 200, { ok: true });
+    }
+
+    // A session's switch for work on other computers (`commands.ts` `otherComputers`).
+    if (third === "other-computers" && fourth === undefined && method === "POST") {
+        const body = await readJson<{ on?: unknown }>(request);
+
+        await app.commands.otherComputers(id, user, body.on);
 
         return json(response, 200, { ok: true });
     }
@@ -485,6 +546,18 @@ export async function conversationRoutes(
         return json(response, 200, { ok: true });
     }
 
+    if (third === "worktree-preview" && fourth === undefined && method === "GET") {
+        const gone = new AbortController();
+
+        response.on("close", () => gone.abort());
+
+        return json(
+            response,
+            200,
+            await app.commands.previewConversationWorktree(id, user, gone.signal),
+        );
+    }
+
     if (third === "worktree" && method === "POST") {
         const body = await readJson<{ remove?: unknown; force?: unknown }>(request);
 
@@ -547,6 +620,13 @@ export async function conversationRoutes(
         const runner = asked === null ? source : asked || null;
         const suggested = app.commands.copySuggestion(id, user, runner);
         const picked = url.searchParams.get("cwd");
+
+        // A folder they picked here is asked about (is it a git repository) only when it is one they may work in: the
+        // answer says something of the folder. By its real path, as a new session there is judged (`approveStart`).
+        if (picked && runner === null) {
+            app.policy.requireFolder(user, THIS_SERVER, await realFolder(picked));
+        }
+
         const place = picked ? { cwd: picked, reason: "picked" } : suggested;
         const agent = await app.agentState(id);
 
@@ -718,6 +798,14 @@ export async function conversationRoutes(
         return json(response, 200, await app.workspace.changes(id, user));
     }
 
+    if (third === "changes" && fourth === "paths" && method === "POST") {
+        return json(
+            response,
+            200,
+            await app.workspace.changesForResults(id, user, await readJson(request)),
+        );
+    }
+
     if (third === "changes" && fourth === "diff" && method === "GET") {
         return send(
             response,
@@ -759,6 +847,33 @@ export async function conversationRoutes(
             200,
             await actOnSurface(app, id, user, fourth, await readJson(request)),
         );
+    }
+
+    // Downloading one artifact version locally (native file, or ZIP with bundled local assets): anyone who sees the session.
+    if (
+        third === "artifacts" &&
+        fourth !== undefined &&
+        parts[4] === "download" &&
+        parts.length === 5 &&
+        (method === "GET" || method === "HEAD")
+    ) {
+        const raw = url.searchParams.get("version");
+        const version = raw === null || raw === "latest" ? undefined : Number(raw);
+
+        if (
+            version !== undefined &&
+            (!/^[1-9][0-9]*$/.test(raw!) || !Number.isSafeInteger(version))
+        ) {
+            throw new HttpError(400, "Version must be a positive integer.");
+        }
+
+        const file = await artifactDownload(app, id, fourth, version);
+
+        return send(response, 200, file.bytes, file.contentType, {
+            "content-disposition": file.disposition,
+            "x-content-type-options": "nosniff",
+            "cache-control": "no-store",
+        });
     }
 
     // Deleting an artifact with all its versions (`artifacts.ts`): anyone who sees the session and steers.
@@ -958,6 +1073,28 @@ export async function conversationRoutes(
     }
 
     if (third === "history" && method === "GET") {
+        const aroundRaw = url.searchParams.get("around");
+
+        if (aroundRaw !== null) {
+            const around = Number(aroundRaw);
+
+            if (!Number.isSafeInteger(around) || around < 1) {
+                throw new HttpError(400, "around must be a positive entry id");
+            }
+
+            const until = url.searchParams.get("until");
+
+            return json(
+                response,
+                200,
+                await app.transcripts.historyAround(
+                    id,
+                    around,
+                    until === null ? undefined : Number(until),
+                ),
+            );
+        }
+
         return json(
             response,
             200,
@@ -992,13 +1129,11 @@ export async function conversationRoutes(
             );
         }
 
-        const room = await app.room(id);
-
-        try {
-            return json(response, 200, room.entriesBefore(before, { rows, from }));
-        } finally {
-            app.releaseRoom(room);
-        }
+        return json(
+            response,
+            200,
+            await readRoom(api, id, (room) => room.entriesBefore(before, { rows, from })),
+        );
     }
 
     // The people's messages, a page at a time, for extensions' outlines (`pocket.messages`).
@@ -1016,19 +1151,15 @@ export async function conversationRoutes(
             );
         }
 
-        const room = await app.room(id);
+        const page = await readRoom(api, id, (room) =>
+            room.userMessages(before === null ? undefined : Number(before), limit),
+        );
 
-        try {
-            const page = room.userMessages(before === null ? undefined : Number(before), limit);
-
-            if (page === null) {
-                throw new HttpError(409, "That page is gone: the session's context changed.");
-            }
-
-            return json(response, 200, page);
-        } finally {
-            app.releaseRoom(room);
+        if (page === null) {
+            throw new HttpError(409, "That page is gone: the session's context changed.");
         }
+
+        return json(response, 200, page);
     }
 
     // The whole of one waiting message, for its queue row's Show more: the view carries only its start.
@@ -1039,19 +1170,13 @@ export async function conversationRoutes(
             throw new HttpError(400, "A waiting message's id is a positive whole number");
         }
 
-        const room = await app.room(id);
+        const text = await readRoom(api, id, (room) => room.queuedFull(submission));
 
-        try {
-            const text = room.queuedFull(submission);
-
-            if (text === undefined) {
-                throw new HttpError(404, "That message no longer waits");
-            }
-
-            return json(response, 200, { text });
-        } finally {
-            app.releaseRoom(room);
+        if (text === undefined) {
+            throw new HttpError(404, "That message no longer waits");
         }
+
+        return json(response, 200, { text });
     }
 
     if (third === "upload" && method === "POST") {

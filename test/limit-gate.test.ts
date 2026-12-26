@@ -1,16 +1,22 @@
 // The limit gate with fake model streams: waiting, the single canary, deadlines, and what a restart keeps.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import {
     type Api,
     createAssistantMessageEventStream,
     type Model,
     type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
-import { LimitGate, type LimitTuning } from "../src/server/limit-gate.ts";
+import {
+    type LimitAccount,
+    LimitGate,
+    type LimitTuning,
+    noWait,
+    SERVED_BY,
+} from "../src/server/limit-gate.ts";
 
 const TUNING: Partial<LimitTuning> = {
     ...{ minWaitMs: 5, resetJitterMs: [0, 0], backoffMs: [30], spacingMs: [30, 30] },
@@ -31,6 +37,14 @@ const gate = (extra: Partial<ConstructorParameters<typeof LimitGate>[0]> = {}) =
         ...extra,
     });
 
+function limitFile(t: TestContext, prefix = "limit-gate-"): string {
+    const folder = mkdtempSync(join(tmpdir(), prefix));
+
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+
+    return join(folder, "provider-limits.json");
+}
+
 type Step = { fail: string; headers?: Record<string, string> } | { ok: true };
 
 /** A model runtime. A request follows the next step (or `repeat`); with none, the test ends it: `end("529")`, `end()`. */
@@ -39,6 +53,7 @@ function fake(steps: Step[] = [], repeat?: Step | ((sessionId: string | undefine
         at: number;
         fetch?: unknown;
         sessionId: string | undefined;
+        apiKey: string | undefined;
         end: (e?: string) => void;
         content: () => void;
     }[] = [];
@@ -74,7 +89,14 @@ function fake(steps: Step[] = [], repeat?: Step | ((sessionId: string | undefine
             const content = () =>
                 stream.push({ type: "text_start", contentIndex: 0, partial: reply() });
 
-            calls.push({ at: Date.now(), fetch: options?.fetch, sessionId, end, content });
+            calls.push({
+                at: Date.now(),
+                fetch: options?.fetch,
+                sessionId,
+                apiKey: options?.apiKey,
+                end,
+                content,
+            });
 
             if (step !== undefined) {
                 queueMicrotask(async () => {
@@ -114,6 +136,260 @@ const until = async (check: () => boolean) => {
 const overloaded = { fail: "529 overloaded_error" };
 const httpError = (status: number, body: string) => ({
     fetch: async () => new Response(body, { status }),
+});
+
+test("a session can leave a model wait for another account without releasing the old gate", async () => {
+    const g = gate({
+        accounts: async () => [{ id: "p" }, { id: "second", token: async () => "second-key" }],
+        withAccountToken: (_model, _key, request) => request(),
+        conversationOf: Number,
+        tuning: { ...TUNING, backoffMs: [60_000] },
+    });
+    const rt = fake([overloaded, { ok: true }]);
+    const stop = new AbortController();
+
+    g.install(rt.models);
+    const result = ask(rt, "m", "p", { sessionId: "1", signal: stop.signal });
+
+    try {
+        await until(() => g.waitFor(1)?.nextAccount === true);
+        assert.equal(g.useNextAccount(2), false);
+        assert.equal(g.useNextAccount(1), true);
+        assert.equal(g.useNextAccount(1), false);
+        assert.equal((await result).stopReason, "stop");
+        assert.equal(rt.calls.length, 2);
+        assert.deepEqual(
+            g.gates().map(({ key }) => key),
+            ["p/m"],
+        );
+    } finally {
+        stop.abort();
+        await result;
+        g.close();
+    }
+});
+
+/** An account pool the test changes: the primary `p`, and extra accounts whose token is their id. */
+function pool(...extra: string[]) {
+    const accounts: LimitAccount[] = [{ id: "p" }];
+    const add = (id: string, token: string | undefined = `${id}-key`) =>
+        accounts.push({ id, token: async () => token });
+
+    for (const id of extra) {
+        add(id);
+    }
+
+    return {
+        accounts,
+        add,
+        remove: (id: string) =>
+            accounts.splice(
+                accounts.findIndex((each) => each.id === id),
+                1,
+            ),
+        deps: {
+            accounts: async () => [...accounts],
+            withAccountToken: <T>(_model: Model<Api>, _key: string, request: () => T) => request(),
+        },
+    };
+}
+
+/** Options that hear the route of each attempt, as the cache keeper does: `seen.at(-1)` served the request. */
+function served(options: SimpleStreamOptions = {}) {
+    const seen: string[] = [];
+
+    return {
+        seen,
+        options: {
+            ...options,
+            [SERVED_BY]: (route: string) => seen.push(route),
+        } as SimpleStreamOptions,
+    };
+}
+
+const quota = {
+    fail:
+        "The ChatGPT user has reached their Subscription Sharing usage limit. " +
+        "Ask the user to try again after their usage limit resets or use an API key instead.",
+};
+
+test("an account added while a request waits for a quota takes the request", async () => {
+    const accounts = pool();
+    const g = gate({
+        ...accounts.deps,
+        conversationOf: Number,
+        tuning: { ...TUNING, subscriptionBackoffMs: 60_000 },
+    });
+    const rt = fake([quota, { ok: true }]);
+    const stop = new AbortController();
+
+    g.install(rt.models);
+    const result = ask(rt, "m", "p", { sessionId: "1", signal: stop.signal });
+
+    try {
+        await until(() => g.waitFor(1) !== undefined);
+        assert.equal(g.waitFor(1)?.nextAccount, undefined);
+        accounts.add("x");
+        g.accountsChanged();
+        // Nobody presses Use next account: the quota's waiter moves by itself, long before the gate's next try.
+        assert.equal((await result).stopReason, "stop");
+        assert.deepEqual(
+            rt.calls.map(({ apiKey }) => apiKey),
+            [undefined, "x-key"],
+        );
+    } finally {
+        stop.abort();
+        await result;
+        g.close();
+    }
+});
+
+test("an extra account that cannot sign in passes the request and the session to the next one", async () => {
+    const accounts = pool();
+
+    accounts.accounts.unshift({ id: "x", token: async () => undefined });
+    const g = gate(accounts.deps);
+    const rt = fake([], { ok: true });
+
+    g.install(rt.models);
+
+    try {
+        assert.equal((await ask(rt, "m", "p", { sessionId: "1" })).stopReason, "stop");
+        assert.equal((await ask(rt, "m", "p", { sessionId: "1" })).stopReason, "stop");
+        assert.deepEqual(
+            rt.calls.map(({ apiKey }) => apiKey),
+            [undefined, undefined],
+            "both on the primary",
+        );
+    } finally {
+        g.close();
+    }
+});
+
+test("a cache refresh never moves to another account, also once the last extra one is gone", async () => {
+    const accounts = pool("x");
+    const g = gate({ ...accounts.deps, tuning: { ...TUNING, subscriptionBackoffMs: 60_000 } });
+    const rt = fake([quota], { ok: true });
+    const real = served({ sessionId: "1" });
+
+    g.install(rt.models);
+
+    try {
+        // The primary's quota moves the request to x, and x serves it.
+        assert.equal((await ask(rt, "m", "p", real.options)).stopReason, "stop");
+        assert.deepEqual(real.seen, ["p", "x"]);
+        assert.deepEqual(
+            rt.calls.map(({ apiKey }) => apiKey),
+            [undefined, "x-key"],
+        );
+        accounts.remove("x");
+
+        const replay = await ask(rt, "m", "p", noWait({ sessionId: "1" }, { account: "x" }));
+
+        assert.equal(replay.stopReason, "error");
+        assert.equal(replay.errorMessage, "No active account for cache refresh");
+        assert.equal(rt.calls.length, 2, "nothing sent on the primary");
+    } finally {
+        g.close();
+    }
+});
+
+test("with waiting off, a cache refresh goes on the route that served its request, or nowhere", async () => {
+    const accounts = pool();
+    const g = gate({ ...accounts.deps, hours: () => 0 });
+    const rt = fake([], { ok: true });
+    const real = served({ sessionId: "1" });
+
+    g.install(rt.models);
+
+    try {
+        assert.equal((await ask(rt, "m", "p", real.options)).stopReason, "stop");
+        assert.deepEqual(real.seen, ["p"], "the primary alone serves it");
+
+        // The first extra account comes after the request: the primary that served it still keeps its cache warm.
+        accounts.add("x");
+        assert.equal(
+            (await ask(rt, "m", "p", noWait({ sessionId: "1" }, { account: "p" }))).stopReason,
+            "stop",
+        );
+
+        // A refresh whose serving route is not known may have its cache on any account: nothing is sent.
+        const unknown = await ask(rt, "m", "p", noWait({ sessionId: "2" }, { account: undefined }));
+
+        assert.equal(unknown.errorMessage, "No active account for cache refresh");
+        assert.deepEqual(
+            rt.calls.map(({ apiKey }) => apiKey),
+            [undefined, undefined],
+        );
+    } finally {
+        g.close();
+    }
+});
+
+test("once the last extra account is gone, a turn on the primary is what a cache refresh keeps", async () => {
+    const accounts = pool("x");
+    const g = gate({ ...accounts.deps, tuning: { ...TUNING, subscriptionBackoffMs: 60_000 } });
+    const rt = fake([quota], { ok: true });
+
+    g.install(rt.models);
+
+    try {
+        assert.equal((await ask(rt, "m", "p", { sessionId: "1" })).stopReason, "stop");
+        accounts.remove("x");
+        g.reset("x");
+
+        const real = served({ sessionId: "1" });
+
+        assert.equal((await ask(rt, "m", "p", real.options)).stopReason, "stop");
+        assert.deepEqual(real.seen, ["p"]);
+        assert.equal(
+            (await ask(rt, "m", "p", noWait({ sessionId: "1" }, { account: "p" }))).stopReason,
+            "stop",
+        );
+        assert.deepEqual(
+            rt.calls.map(({ apiKey }) => apiKey),
+            [undefined, "x-key", undefined, undefined],
+        );
+    } finally {
+        g.close();
+    }
+});
+
+test("a gate whose probe finds an overload after a quota no longer moves sessions to another account", async (t) => {
+    const file = limitFile(t, "limit-accounts-");
+    const accounts = pool("x");
+    const g = gate({
+        ...accounts.deps,
+        file,
+        tuning: { ...TUNING, subscriptionBackoffMs: 30 },
+    });
+    // The primary's quota, then x's quota, then x's probe meets an overload; the next probe waits for the test.
+    const rt = fake([quota, quota, overloaded]);
+    const saved = () =>
+        (
+            JSON.parse(readFileSync(file, "utf8")) as {
+                gates: { accountId?: string; accountQuota?: boolean }[];
+            }
+        ).gates.map(({ accountId, accountQuota }) => [accountId ?? "p", accountQuota === true]);
+
+    g.install(rt.models);
+    const result = ask(rt, "m", "p", { sessionId: "1" });
+
+    try {
+        await until(() => rt.calls.length === 4);
+        assert.deepEqual(saved().sort(), [
+            ["p", true],
+            ["x", false],
+        ]);
+        assert.deepEqual(
+            rt.calls.map(({ apiKey }) => apiKey),
+            [undefined, "x-key", "x-key", "x-key"],
+        );
+        rt.calls[3]!.end();
+        assert.equal((await result).stopReason, "stop");
+    } finally {
+        g.close();
+    }
 });
 
 test("a conversation's 502s back off and give up without holding other sessions on its model", async () => {
@@ -164,8 +440,49 @@ test("a conversation's 502s back off and give up without holding other sessions 
     }
 });
 
-test("a conversation failure frees the shared canary without declaring the model recovered", async () => {
-    const file = join(mkdtempSync(join(tmpdir(), "limit-gate-")), "provider-limits.json");
+test("an account change leaves a request's own backoff alone", async () => {
+    const accounts = pool();
+    const g = gate({
+        ...accounts.deps,
+        conversationOf: (id) => Number(id),
+        tuning: { ...TUNING, backoffMs: [150], maxTries: 2 },
+    });
+    const local = { fail: "Private response ID: r123", headers: {} };
+    const body = JSON.stringify({
+        error: { code: "previous_response_owner_unavailable", message: local.fail },
+    });
+    const rt = fake([], local);
+    const stop = new AbortController();
+
+    g.install(rt.models);
+
+    const first = ask(rt, "m", "p", {
+        ...httpError(502, body),
+        sessionId: "1",
+        signal: stop.signal,
+    });
+
+    try {
+        await until(() => g.waitFor(1)?.scope === "request");
+        accounts.add("x");
+        g.accountsChanged();
+        await sleep(40);
+        assert.equal(
+            rt.calls.length,
+            1,
+            "the backoff goes on: its failure is not about the account",
+        );
+        await until(() => rt.calls.length === 2);
+        assert.ok(rt.calls[1]!.at - rt.calls[0]!.at >= 120);
+    } finally {
+        stop.abort();
+        await first;
+        g.close();
+    }
+});
+
+test("a conversation failure frees the shared canary without declaring the model recovered", async (t) => {
+    const file = limitFile(t);
     const g = gate({
         file,
         conversationOf: (id) => Number(id),
@@ -247,18 +564,20 @@ test("waiting and giving up distinguish overload, restart, and server errors wit
 });
 
 test("one canary goes when the gate may clear, and the rest wait for it and leave one by one", async () => {
-    const g = gate({ tuning: { ...TUNING, backoffMs: [150] } });
+    const g = gate({ tuning: { ...TUNING, backoffMs: [150] }, conversationOf: Number });
     const rt = fake([overloaded], { ok: true });
 
     g.install(rt.models);
 
     const first = ask(rt);
 
-    await sleep(30);
+    await until(() => g.gates()[0]?.kind === "backoff");
 
-    const rest = Array.from({ length: 9 }, (_, i) => ask(rt, "m", "p", { sessionId: `s${i}` }));
+    const ids = Array.from({ length: 9 }, (_, i) => i + 1);
+    const rest = ids.map((id) => ask(rt, "m", "p", { sessionId: String(id) }));
 
-    await sleep(60);
+    // Each wait record is published after the gate has taken that request.
+    await until(() => ids.every((id) => g.waitFor(id) !== undefined));
     assert.equal(rt.calls.length, 1, "nothing goes out while the gate is closed");
 
     assert.ok((await stops(first, ...rest)).every((stop) => stop === "stop"));
@@ -310,7 +629,7 @@ test("the gate opens at the canary's first content, not when its whole stream en
     const a = ask(rt);
 
     rt.calls[0]!.end("529 overloaded_error");
-    await sleep(10);
+    await until(() => g.gates()[0]?.kind === "backoff");
 
     const b = ask(rt);
 
@@ -359,8 +678,8 @@ test("unknown-reset OpenAI subscription limits share the full budget, not overlo
     }
 });
 
-test("the six-hour subscription deadline survives restarts and never starts a fresh budget", async () => {
-    const file = join(mkdtempSync(join(tmpdir(), "limit-subscription-")), "provider-limits.json");
+test("the six-hour subscription deadline survives restarts and never starts a fresh budget", async (t) => {
+    const file = limitFile(t, "limit-subscription-");
     const clock = { now: Date.now() };
     const since = clock.now;
     const options = { file, now: () => clock.now, random: () => 0.5 };
@@ -539,10 +858,19 @@ test("Retry now is one try each 30 seconds, and pressing it cannot make a shared
     g.install(rt.models);
     void ask(rt, "m", "p", { sessionId: "s" });
     await until(() => g.waitFor(7) !== undefined);
+    assert.equal(g.waitFor(7)?.retryNowAt, undefined, "no person has tried yet");
+
+    const pressed = Date.now();
+
     assert.equal(g.retryNow(7), true);
+
+    // The view says when the next press can go, so the page need not offer one the gate refuses.
+    const next = g.waitFor(7)?.retryNowAt;
+
+    assert.ok(next !== undefined && next >= pressed + 30_000 && next <= Date.now() + 30_000);
     assert.equal(g.retryNow(7), false, "a second press within 30 seconds does nothing");
     await until(() => rt.calls.length === 2);
-    await sleep(40);
+    await until(() => g.waitFor(7)?.kind === "backoff");
     // The manual try hit overload instead of a usage limit. It does not count toward the cap or cause another try now.
     assert.equal(g.gates()[0]?.refusing, undefined);
     assert.ok(g.waitFor(7));
@@ -557,7 +885,7 @@ test("a canary whose failure changes the limit kind leaves no gate probing", asy
 
     g.install(rt.models);
     assert.equal((await ask(rt)).stopReason, "stop");
-    await sleep(30);
+    await until(() => g.gates().length === 0);
     assert.deepEqual(g.gates(), []);
     assert.equal((await ask(rt)).stopReason, "stop", "the next request is not held for ever");
 });
@@ -605,8 +933,8 @@ test("a request's tries and deadline hold when the limit kind keeps changing", a
     assert.ok(timed.calls.at(-1)!.at - started <= 80, "no request after the deadline");
 });
 
-test("a reset too far away refuses at once, and the refusal survives a restart", async () => {
-    const file = join(mkdtempSync(join(tmpdir(), "limit-gate-")), "provider-limits.json");
+test("a reset too far away refuses at once, and the refusal survives a restart", async (t) => {
+    const file = limitFile(t);
     const options = { file, hours: () => 1, tuning: TUNING };
     const first = gate(options);
     const rt = fake([{ fail: "429 rate_limit_error retryDelay: 604800s" }], { ok: true });
@@ -630,7 +958,7 @@ test("a reset too far away refuses at once, and the refusal survives a restart",
 test("a refusing long limit lets only one request re-check after its cooldown", async (t) => {
     t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
 
-    const file = join(mkdtempSync(join(tmpdir(), "limit-gate-")), "provider-limits.json");
+    const file = limitFile(t);
     const options = { file, hours: () => 100 / 3_600_000, random: () => 0.5 };
     const cooldown = TUNING.refuseMs!;
     const first = gate(options);
@@ -690,11 +1018,11 @@ test("a refusing long limit lets only one request re-check after its cooldown", 
     }
 });
 
-test("a gate nobody waits at, past its deadline, lets one request go as canary; a second limit failure gives up", async () => {
+test("a gate nobody waits at, past its deadline, lets one request go as canary; a second limit failure gives up", async (t) => {
     // A request waits 15 minutes at a gate (one hour allowed) and is stopped; a new request comes 70 minutes later.
     const clock = { now: Date.now() };
     const options = {
-        file: join(mkdtempSync(join(tmpdir(), "limit-gate-")), "provider-limits.json"),
+        file: limitFile(t),
         hours: () => 1,
         now: () => clock.now,
         random: () => 0.5,
@@ -721,8 +1049,8 @@ test("a gate nobody waits at, past its deadline, lets one request go as canary; 
     g.close();
 });
 
-test("a missing or damaged file means no limit is known", () => {
-    const file = join(mkdtempSync(join(tmpdir(), "limit-gate-")), "provider-limits.json");
+test("a missing or damaged file means no limit is known", (t) => {
+    const file = limitFile(t);
 
     assert.equal(gate({ file }).gates().length, 0);
 
@@ -732,8 +1060,8 @@ test("a missing or damaged file means no limit is known", () => {
     }
 });
 
-test("provider-wide gates from older versions are ignored; model gates still load", () => {
-    const file = join(mkdtempSync(join(tmpdir(), "limit-gate-")), "provider-limits.json");
+test("provider-wide gates from older versions are ignored; model gates still load", (t) => {
+    const file = limitFile(t);
     const now = Date.now();
     const kept = { state: "waiting", kind: "reset", since: now, until: now + 3_600_000, tries: 1 };
     const gates = [

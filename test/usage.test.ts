@@ -17,6 +17,7 @@ import {
     canRefreshUsage,
     extractJwtAccountId,
     parseAnthropicUsage,
+    parseCodexRateLimitEvent,
     parseCodexUsage,
     parseUsage,
     UsageRefresher,
@@ -35,6 +36,30 @@ import {
 
 const AT = 1_800_000_000_000;
 const facts = (headers: Record<string, string>, status = 200) => ({ status, headers });
+
+test("Codex stream windows use minutes and absolute or relative reset times", () => {
+    const event = {
+        type: "codex.rate_limits",
+        rate_limits: {
+            primary: { used_percent: 98, window_minutes: 300, reset_at: AT / 1000 + 600 },
+            secondary: { used_percent: 44, window_minutes: 10080, reset_after_seconds: 6000 },
+        },
+    };
+    const windows = parseCodexRateLimitEvent(event, AT);
+
+    assert.deepEqual(
+        windows.map(({ tag, left, resetAt }) => [tag, left, resetAt]),
+        [
+            ["5h", 2, AT + 600_000],
+            ["7d", 56, AT + 6_000_000],
+        ],
+    );
+    assert.deepEqual(parseCodexRateLimitEvent({ ...event, type: "response.completed" }, AT), []);
+    assert.deepEqual(
+        parseCodexRateLimitEvent({ ...event, rate_limits: { primary: { used_percent: "1" } } }, AT),
+        [],
+    );
+});
 
 test("Anthropic's subscription: 5-hour and weekly windows from utilization, status, and reset", () => {
     const windows = parseUsage(

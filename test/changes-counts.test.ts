@@ -172,11 +172,25 @@ test("bounds linked edit lookups and keeps the newest entry for a real path", as
             }
         },
     };
-    const entries: ClientEntry[] = paths.map((path, id) => ({
-        kind: "assistant",
-        id: id + 1,
-        blocks: [{ type: "toolCall", name: "write", id: path, args: { path } }],
-    }));
+    const entries = paths.flatMap((path, index): ClientEntry[] => {
+        const id = index * 2 + 1;
+
+        return [
+            {
+                kind: "assistant",
+                id,
+                blocks: [{ type: "toolCall", name: "write", id: path, args: { path } }],
+            },
+            {
+                kind: "toolResult",
+                id: id + 1,
+                name: "write",
+                callId: path,
+                isError: false,
+                text: "",
+            },
+        ];
+    });
     const pending = changesIn(cwd, entries, false, access);
 
     try {
@@ -190,8 +204,8 @@ test("bounds linked edit lookups and keeps the newest entry for a real path", as
 
     assert.equal(peak, 8);
     assert.deepEqual(piOnly, [
-        { path: "original", entryId: 2 },
-        ...paths.slice(2).map((path, index) => ({ path, entryId: index + 3 })),
+        { path: "original", entryId: 3 },
+        ...paths.slice(2).map((path, index) => ({ path, entryId: index * 2 + 5 })),
     ]);
 });
 

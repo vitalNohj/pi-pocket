@@ -799,14 +799,14 @@ test(
     },
 );
 
-test("a card that someone else may use says so in words under each control", real, async () => {
+test("a card that someone else may use says so in words, once under it (0.35)", real, async () => {
     const { id } = await shown("show the controls", "Controls");
     const guest = app.config.addUser("Ines", "guest", [String(id)]);
     const theirs = await tab(`/s/${id}`, 390, guest.token);
 
-    await waitFor(theirs, ".surf-why", /Only the owner can use this/, "the reason");
-    // A picker, the multiple choice, and the three buttons: each has its own line.
-    assert.ok((await count(theirs, ".surf-why")) >= 5);
+    await waitFor(theirs, ".surf-foot", /Only the owner can use this/, "the reason");
+    // Closed to this person as a whole, the card says it once, not under each control.
+    assert.equal(await count(theirs, ".surf-why"), 0);
 });
 
 test(

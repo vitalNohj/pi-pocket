@@ -42,7 +42,7 @@ const SHORTCUTS = [
                 "Hold for Assistant mode (change in App settings)",
             ],
             ["Alt P", "Show or hide peek tiles"],
-            ["Alt T", "Toggle thinking display"],
+            ["Alt T", "Show thinking folded or open, or turn it off"],
             ["Mod F", "Find in this session"],
         ],
     ],
@@ -72,7 +72,7 @@ const SHORTCUTS = [
     [
         "Anywhere",
         [
-            ["?", "This list"],
+            ["?", "This list, outside a text field"],
             ["Esc", "Close what is open"],
             [
                 "Mod Click",
@@ -88,11 +88,11 @@ const chordsOf = (keys) => (typeof keys === "function" ? keys() : keys);
 /** Keys as chips, each key of a chord in its own, with the "or" and "…" between chords left plain. */
 function Chords({ keys }) {
     return keys
-        .split(" ")
+        .split(/ (or|…) /)
         .map((key) =>
             key === "or" || key === "…"
                 ? html`<span class="muted">${key}</span>`
-                : html`<${Keys} keys=${key} />`,
+                : html`<span class="shortcut-chord"><${Keys} keys=${key} /></span>`,
         );
 }
 
@@ -105,20 +105,26 @@ export function ShortcutsSheet() {
             : [group],
     );
 
-    return html`<${Sheet} title="Keyboard shortcuts" onClose=${closeSheet}>
-        ${groups.map(
-            ([title, rows]) => html`<div class="group" key=${title}>
-                <div class="group-title">${title}</div>
-                <dl class="shortcuts">
-                    ${rows.map(
-                        ([keys, text]) => html`<dt><${Chords} keys=${chordsOf(keys)} /></dt>
-                        <dd>${text}</dd>`,
-                    )}
-                </dl>
-            </div>`,
-        )}
-        <p class="muted small">
-            Launcher prefixes: <kbd>></kbd> actions, <kbd>@</kbd> sessions, <kbd>#</kbd> themes.
-        </p>
+    return html`<${Sheet}
+        title="Keyboard shortcuts"
+        onClose=${closeSheet}
+        className="shortcuts-sheet"
+    >
+        <div class="shortcut-groups">
+            ${groups.map(
+                ([title, rows]) => html`<div class="group" key=${title}>
+                    <div class="group-title">${title}</div>
+                    <dl class="shortcuts">
+                        ${rows.map(
+                            ([keys, text]) => html`<dt><${Chords} keys=${chordsOf(keys)} /></dt>
+                            <dd>${text}</dd>`,
+                        )}
+                    </dl>
+                </div>`,
+            )}
+            <p class="muted small">
+                Launcher prefixes: <kbd>></kbd> actions, <kbd>@</kbd> sessions, <kbd>#</kbd> themes.
+            </p>
+        </div>
     <//>`;
 }

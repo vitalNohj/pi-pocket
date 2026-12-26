@@ -265,20 +265,35 @@ test("keep warm: a user the owner lets turns a session on and picks its time; ta
 
         // Only the owner sets it, and never for themselves.
         assert.throws(
-            () => app.setRight(guest, { person: guest.id, right: "keepsWarm", on: true }),
+            () =>
+                app.accessChanges.setRight(guest, {
+                    person: guest.id,
+                    right: "keepsWarm",
+                    on: true,
+                }),
             /Only someone who manages users can do that/,
         );
         assert.throws(
-            () => app.setRight(owner(app), { person: owner(app).id, right: "keepsWarm", on: true }),
+            () =>
+                app.accessChanges.setRight(owner(app), {
+                    person: owner(app).id,
+                    right: "keepsWarm",
+                    on: true,
+                }),
             /No such person/,
         );
         assert.throws(
-            () => app.setRight(owner(app), { person: "nobody", right: "keepsWarm", on: true }),
+            () =>
+                app.accessChanges.setRight(owner(app), {
+                    person: "nobody",
+                    right: "keepsWarm",
+                    on: true,
+                }),
             /No such person/,
         );
         assert.notEqual(app.config.userById(guest.id)?.rights?.includes("keepsWarm"), true);
 
-        app.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: true });
+        app.accessChanges.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: true });
         assert.equal(await told(guest), true);
         assert.equal(shown(owner(app)), true, "the owner, who sets it, sees it");
         assert.equal(shown(guest), true, "and so do they");
@@ -310,7 +325,7 @@ test("keep warm: a user the owner lets turns a session on and picks its time; ta
 
         // Taken back: what is on stays on, and they can only turn it off.
         await app.commands.updateSession(id, guest, { keepWarm: 4 });
-        app.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: false });
+        app.accessChanges.setRight(owner(app), { person: guest.id, right: "keepsWarm", on: false });
         assert.notEqual(app.config.userById(guest.id)?.rights?.includes("keepsWarm"), true);
         assert.equal(await told(guest), false);
         assert.equal(shown(owner(app)), undefined);

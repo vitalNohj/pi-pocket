@@ -5,7 +5,6 @@ export function createPipDraft({ loadText, saveText, upload, onError }) {
     let account;
     let id;
     let generation = 0;
-    let revision = 0;
     // Each file's key, unique in this draft: crypto.randomUUID is missing on plain-http pages (a LAN address).
     let keys = 0;
     let state = { text: loadText(), files: [], pending: null };
@@ -17,7 +16,6 @@ export function createPipDraft({ loadText, saveText, upload, onError }) {
     };
 
     const changeText = (text) => {
-        revision++;
         state = { ...state, text };
         saveText(text);
         emit();
@@ -149,13 +147,14 @@ export function createPipDraft({ loadText, saveText, upload, onError }) {
 
             const token = {
                 generation,
+                compact,
                 text: state.text,
                 files: compact ? [] : [...state.files],
             };
 
+            // The words stay in the box, read only, until the server took them: nothing seems lost while they go.
             state = { ...state, pending: token };
-            changeText("");
-            token.revision = revision;
+            emit();
 
             return token;
         },
@@ -170,13 +169,13 @@ export function createPipDraft({ loadText, saveText, upload, onError }) {
                 for (const file of token.files) {
                     removeFile(file.key);
                 }
-            } else if (token.text !== "") {
-                // The person can type while sending, or close and reopen the panel. Keep both drafts on failure.
-                changeText(
-                    revision === token.revision || state.text === ""
-                        ? token.text
-                        : `${token.text}\n\n${state.text}`,
-                );
+
+                // Only what went leaves: what was put after it meanwhile (Ask PiP, an insert) stays.
+                const went = token.text.trimEnd();
+
+                if (state.text.startsWith(went)) {
+                    changeText(state.text.slice(went.length).trimStart());
+                }
             }
 
             emit();

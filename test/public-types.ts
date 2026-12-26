@@ -29,6 +29,7 @@ import type {
     PublicLinkRequest as RealPublicLinkRequest,
     PublicLinks as RealPublicLinks,
     PublicPageRequest as RealPublicPageRequest,
+    RouteQuota as RealRouteQuota,
     WebRequest as RealWebRequest,
 } from "../src/server/host.ts";
 import type { ToolOptions as RealToolOptions } from "../src/server/extensions/subagents.ts";
@@ -61,6 +62,7 @@ import type {
     PublicLinkRequest,
     PublicLinks,
     PublicPageRequest,
+    RouteQuota,
     Web,
     WebRequest,
 } from "../types/pocket.d.ts";
@@ -78,6 +80,10 @@ type Internal =
     | "repoWatches"
     | "approvals"
     | "runnerOf"
+    | "placeSubagent"
+    | "computerLines"
+    | "otherComputers"
+    | "computersLine"
     | "envFor"
     | "guard"
     | "schedules"
@@ -95,7 +101,9 @@ type Internal =
     | "alertOwner"
     | "classifyRunOutcome"
     | "redactHidden"
-    | "runtimeFacts";
+    | "stopGate"
+    | "runtimeFacts"
+    | "transcriptRecall";
 
 type PublicHost = Pick<PocketHost, keyof Host>;
 
@@ -179,6 +187,8 @@ export const linked = (real: RealLinkedSession): LinkedSession => real;
 export const linkedBack = (types: LinkedSession): RealLinkedSession => types;
 export const links = (real: RealLinkedSessions): LinkedSessions => real;
 export const linksBack = (types: LinkedSessions): RealLinkedSessions => types;
+export const routeQuota = (real: RealRouteQuota): RouteQuota => real;
+export const routeQuotaBack = (types: RouteQuota): RealRouteQuota => types;
 export const sessions = (real: RealSessions): Sessions => real;
 export const sessionsBack = (types: Sessions): RealSessions => types;
 export const compaction = (real: RealCompaction): Compaction => real;

@@ -157,6 +157,80 @@ MessagePort.prototype.postMessage = function (message, ...transfer) {
     };
 }
 
+/**
+ * Make the next frame's load event reach the app before its bridge's hello. A frame's message and its load event are
+ * separate tasks, so either can come first. Until the frame has loaded, the hello reads as no data, so every listener
+ * (the bridge's comes first) skips it; then the same hello, with its port, goes to the app again. The frame confirms
+ * that it took the initial visit with a position report on that port. Replaying the hello alone does not confirm it.
+ */
+async function holdHelloUntilLoad() {
+    await page.evaluate(`
+const real = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data');
+const mount = document.querySelector('.viewer iframe').dataset.viewerMount;
+const stop = new AbortController();
+const observe = new AbortController();
+let held = null;
+let loaded = false;
+let replayed = false;
+const unhold = () => {
+    stop.abort();
+    Object.defineProperty(MessageEvent.prototype, 'data', real);
+};
+const hold = (window.heldHello = {
+    order: [],
+    ready: false,
+    restore() {
+        unhold();
+        observe.abort();
+    },
+});
+const release = () => {
+    if (held && loaded && !replayed && !observe.signal.aborted) {
+        replayed = true;
+        unhold();
+        hold.order.push('hello');
+        const { source, ports } = held;
+        ports[0].addEventListener('message', ({ data }) => {
+            if (data?.type === 'pocket-viewer-position' && data.hash === '') {
+                hold.ready = true;
+                observe.abort();
+            }
+        }, { signal: observe.signal });
+        dispatchEvent(new MessageEvent('message', { data: { type: 'pocket-bridge' }, source, ports: [...ports] }));
+    }
+};
+Object.defineProperty(MessageEvent.prototype, 'data', {
+    configurable: true,
+    get() {
+        const data = real.get.call(this);
+        // Only the new version's frame: a late hello from the old one goes through as it is.
+        const frame = document.querySelector('.viewer iframe');
+        if (
+            !this.isTrusted ||
+            data?.type !== 'pocket-bridge' ||
+            !frame ||
+            frame.dataset.viewerMount === mount ||
+            this.source !== frame.contentWindow ||
+            (held && held !== this)
+        ) {
+            return data;
+        }
+        held = this;
+        setTimeout(release, 0);
+        return null;
+    },
+});
+document.addEventListener('load', (event) => {
+    const frame = event.target;
+    if (frame.matches?.('.viewer iframe') && frame.dataset.viewerMount !== mount && !loaded) {
+        loaded = true;
+        hold.order.push('load');
+        // After this load has reached the viewer's own handler.
+        setTimeout(release, 0);
+    }
+}, { capture: true, signal: stop.signal });`);
+}
+
 function fixture(report: string, name: string, links: string) {
     return `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
@@ -606,7 +680,7 @@ document.getElementById('far').addEventListener('click', () => scrollTo(0, scrol
                 await showing("detail1", "#one", y);
                 await availability(true, true);
                 await page.click({
-                    selector: '.viewer-head button[title="Publish it to anyone with a link"]',
+                    selector: '.viewer-head button[aria-label="Share artifact"]',
                 });
                 await until(
                     () =>
@@ -626,6 +700,17 @@ document.getElementById('far').addEventListener('click', () => scrollTo(0, scrol
                 });
                 await availability(true, true);
                 await showing("detail1", "#one", y, count);
+                await until(
+                    async () =>
+                        !(await inPage<boolean>(
+                            `Boolean(document.querySelector('[data-sheet="artifact-share"]'))`,
+                        )),
+                    "the Share sheet to finish closing",
+                    SLOW,
+                );
+                await page.evaluate(
+                    `await Promise.all(document.querySelector('.viewer').getAnimations().map((animation) => animation.finished));`,
+                );
                 await page.click({ selector: forward });
                 await showing("other", "#two");
                 await page.click({ selector: back });
@@ -1000,5 +1085,45 @@ document.getElementById('far').addEventListener('click', () => scrollTo(0, scrol
                 SLOW,
             );
         });
+
+        await t.test(
+            "a new version's frame that loads before its bridge says hello keeps Back and Forward",
+            async () => {
+                await open(1);
+                await showing("v1");
+                await holdHelloUntilLoad();
+
+                try {
+                    await page.select(
+                        { selector: '.viewer-head select[aria-label="Version"]' },
+                        "2",
+                    );
+                    await showing("v2");
+                    await until(
+                        () => inPage<boolean>(`window.heldHello.ready`),
+                        "the new frame to report its position after the held hello",
+                        SLOW,
+                    );
+                } finally {
+                    await page.evaluate(`window.heldHello?.restore();`);
+                }
+
+                assert.deepEqual(await inPage<string[]>(`window.heldHello.order`), [
+                    "load",
+                    "hello",
+                ]);
+                await availability(true, false);
+                // The late line still tracks the page: an anchor is a step that Back and Forward can restore.
+                await tap(0);
+                await showing("v2", "#one");
+                await availability(true, false);
+                await page.click({ selector: back });
+                await showing("v2");
+                await availability(true, true);
+                await page.click({ selector: forward });
+                await showing("v2", "#one");
+                await availability(true, false);
+            },
+        );
     },
 );

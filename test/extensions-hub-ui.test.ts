@@ -171,6 +171,51 @@ export default (_host, web) => web.route("GET", "status", () => ({}));`,
 }
 
 test(
+    "Desktop: a saved setting offers Default only when its field declares one",
+    real,
+    async (t) => {
+        const hub = await openHub(t);
+        const { app, page, data, enter, inPage, see } = hub;
+        const file = "settings-fixture.ts";
+
+        writeFileSync(
+            join(data, "extensions", file),
+            `/** Declares settings with and without defaults. */
+export default (_host, web) => {
+    web.settings([
+        { name: "server", label: "Server URL", type: "text" },
+        { name: "caption", label: "Caption", type: "text", default: "Time" },
+        { name: "token", label: "Token", type: "text", secret: true },
+    ]);
+};`,
+        );
+        await app.setExtensionEnabled(owner(app), file, true);
+        await app.setExtensionSettings(owner(app), "settings-fixture", {
+            server: "https://images.example.net",
+            caption: "Local time",
+            token: "hunter2",
+        });
+        await enter(VIEWPORTS.desktop);
+        await menu(hub);
+        await page.type({ selector: query }, "settings-fixture");
+        await page.click({ selector: row(file) });
+        await see(
+            `document.querySelectorAll('.ext-settings .setting button').length === 3`,
+            "a reset button for each saved field",
+        );
+        const buttons = await inPage<Record<string, [string, string]>>(
+            `return JSON.stringify(Object.fromEntries([...document.querySelectorAll('.ext-settings .setting')].map(s => [s.querySelector('label').textContent.trim(), [s.querySelector('button').textContent.trim(), s.querySelector('button').title]])))`,
+        );
+
+        assert.deepEqual(buttons, {
+            "Server URL": ["Clear", "Clear the saved value"],
+            Caption: ["Default", "Put its default back"],
+            Token: ["Clear", "Put its default back"],
+        });
+    },
+);
+
+test(
     "Desktop: purpose search and state filters intersect; keyboard selection never toggles a module",
     real,
     async (t) => {

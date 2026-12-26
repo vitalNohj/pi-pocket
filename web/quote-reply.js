@@ -13,7 +13,7 @@ import {
     viewerSheet,
 } from "./store.js";
 import { prefs } from "./theme.js";
-import { html, Icon } from "./ui.js";
+import { html, Icon, usePresence } from "./ui.js";
 
 /** Which of the pill's buttons show: each has its own switch in Appearance, and PiP's orb needs PiP on. */
 const buttons = () => ({
@@ -27,8 +27,7 @@ const buttons = () => ({
 
 const coarse = matchMedia("(pointer: coarse)").matches;
 const REPLY_WIDTH = 84;
-// The orb, and the line between it and Reply.
-const PIP_WIDTH = 41;
+const PIP_WIDTH = 98;
 const HEIGHT = 32;
 const FILE_TEXT = ".file-viewer > :is(.md, .file-view)";
 
@@ -101,14 +100,18 @@ function selected() {
         label: path.split("/").at(-1),
         line: `From ${mentionText(path.replaceAll("\r", "\\r").replaceAll("\n", "\\n"))}:`,
     };
-    const selectionTop = Math.min(...rects.map((rect) => rect.top));
-    const selectionBottom = Math.max(...rects.map((rect) => rect.bottom));
 
-    if (view && (selectionBottom <= view.top || selectionTop >= view.bottom)) {
-        return null;
+    const first = rects[0];
+    const last = rects.at(-1);
+    let selectionTop = first.top;
+    let selectionBottom = first.bottom;
+
+    for (const rect of rects) {
+        selectionTop = Math.min(selectionTop, rect.top);
+        selectionBottom = Math.max(selectionBottom, rect.bottom);
     }
 
-    return { from, file, text, source, first: rects[0], last: rects.at(-1), view };
+    return { from, file, text, source, first, last, view, selectionTop, selectionBottom };
 }
 
 /** A frame's rectangle is relative to its own viewport, not the app's. */
@@ -132,6 +135,12 @@ function place(passage, shown, session) {
     const { first, last, view, file, frame } = passage;
     const topEdge = Math.max(0, view?.top ?? 0);
     const bottomEdge = Math.min(view?.bottom ?? innerHeight, visualViewport?.height ?? innerHeight);
+    const { selectionTop = first.top, selectionBottom = last.bottom } = passage;
+
+    if (selectionBottom <= topEdge || selectionTop >= bottomEdge) {
+        return null;
+    }
+
     // The button stays inside the scroll box, not over its top bar or the message box.
     const above = first.top - HEIGHT - 8;
     // On a touch screen the system's selection handle hangs under the last line: sit below it.
@@ -142,10 +151,6 @@ function place(passage, shown, session) {
     if (below && top + HEIGHT > bottomEdge) {
         below = false;
         top = above;
-    }
-
-    if (last.bottom < topEdge || first.top > bottomEdge) {
-        return null;
     }
 
     if (top < topEdge || top + HEIGHT > bottomEdge) {
@@ -166,12 +171,13 @@ function place(passage, shown, session) {
         Math.min(innerWidth, file || frame ? (view?.right ?? innerWidth) : innerWidth) - 8;
     const left = Math.max(leftEdge, Math.min(anchor - (below ? width : 0), rightEdge - width));
 
-    return { ...passage, top, left, shown, session };
+    return { ...passage, top, left, below, shown, session };
 }
 
 export function QuoteReplyButton() {
     const [at, setAt] = useState(null);
     const page = useRef(null);
+    const [shownAt, leaving] = usePresence(at, 150);
 
     useEffect(() => {
         let timer = 0;
@@ -242,9 +248,11 @@ export function QuoteReplyButton() {
         };
     }, []);
 
-    const stillHere = () => at && at.session === store.state.conversationId && visible(at.from);
+    // Drawn while it leaves too (`shownAt`); the buttons act only on the passage selected now (`at`).
+    const stillHere = (what = at) =>
+        what && what.session === store.state.conversationId && visible(what.from);
 
-    if (!stillHere()) {
+    if (!shownAt || !stillHere(shownAt)) {
         return null;
     }
 
@@ -305,29 +313,32 @@ export function QuoteReplyButton() {
     const keep = (event) => event.preventDefault();
 
     return html`<div
-        class="quote-reply-button"
+        class=${`quote-reply-button ${leaving ? "leaving" : ""}`}
         data-part="quote-reply-button"
-        style=${`top:${at.top}px;left:${at.left}px`}
+        data-placement=${shownAt.below ? "below" : "above"}
+        data-state=${leaving ? "closing" : undefined}
+        inert=${leaving}
+        style=${`top:${shownAt.top}px;left:${shownAt.left}px`}
         onPointerDown=${keep}
         onMouseDown=${keep}
     >
         ${
-            at.shown.reply &&
+            shownAt.shown.reply &&
             html`<button type="button" class="quote-reply-action" onClick=${reply}>
                 <${Icon} name="reply" size=${14} stroke=${2} />
                 <span>Reply</span>
             </button>`
         }
         ${
-            at.shown.pip &&
+            shownAt.shown.pip &&
             html`<button
                 type="button"
                 class="quote-reply-action quote-reply-pip"
-                aria-label="Ask PiP"
-                title="Ask PiP"
+                title="Ask PiP about this passage"
                 onClick=${askPip}
             >
                 <${Icon} name="pip" size=${16} />
+                <span>Ask PiP</span>
             </button>`
         }
     </div>`;

@@ -5,6 +5,9 @@
  *
  * A project is found as the Memory sheet finds it (`memory.ts` `Memory.project`): its cache, and on a runner its git
  * there. A folder in no repository is in no project.
+ *
+ * Pi's trust is for a folder, a project or not. So the grid's other folder rows are told theirs too (`foldersWithTrust`),
+ * each only when there is something to say or to decide there.
  */
 
 import { inFolder } from "./access.ts";
@@ -29,11 +32,60 @@ export type ProjectView = {
     trust?: FolderTrust[];
 };
 
+/** How Pi trusts one folder that has a row in the grid: `folder` as the row names it, `trust` as the trust store does. */
+export type FolderView = { folder: string; trust: FolderTrust };
+
 export type ProjectsView = {
     /** Pi's `defaultProjectTrust` setting, which decides for a folder with no decision. */
     defaultProjectTrust: SkillSources["defaultProjectTrust"];
     projects: ProjectView[];
+    /** The folders with a row in the grid that have a trust control of their own (`foldersWithTrust`). */
+    folders: FolderView[];
 };
+
+/**
+ * Of `folders` (the ones with a row in the grid: the home folder, the folders given, the folders of the sessions), those
+ * whose row has a trust control, by path:
+ * - one a decision holds for that no row above it says: saved for the folder itself, or for a folder above it with no
+ *   row between the two (the row then says "through" that folder). A folder under a row the same decision holds for
+ *   says nothing: that row says it once, for every folder in it.
+ * - one nobody decided about whose own skills or model defaults wait for a decision (`waits`, asked only then), with
+ *   no row above it that waits too: an answer on that row covers it.
+ *
+ * `trustOf` reads a folder's trust (undefined: unreadable, and the folder is left out). At most `LOOKUPS_AT_ONCE`
+ * folders are asked at once: on a runner, `waits` reads the folder there.
+ */
+export async function foldersWithTrust(
+    folders: readonly string[],
+    trustOf: (folder: string) => FolderTrust | undefined,
+    waits: (folder: string) => Promise<boolean>,
+): Promise<FolderView[]> {
+    const read = [...new Set(folders)].flatMap((folder) => {
+        const trust = trustOf(folder);
+
+        return trust === undefined ? [] : [{ folder, trust }];
+    });
+    const waiting = await mapLimit(read, LOOKUPS_AT_ONCE, async (each) =>
+        each.trust.saved === null ? waits(each.folder).catch(() => false) : false,
+    );
+    /** Whether row `other` is above row `each`. */
+    const above = (other: FolderView, each: FolderView): boolean =>
+        other.trust.folder !== each.trust.folder && inFolder(each.trust.folder, other.trust.folder);
+
+    return read
+        .filter((each, index) => {
+            const { saved } = each.trust;
+
+            return saved === null
+                ? waiting[index] === true &&
+                      !read.some((other, at) => waiting[at] === true && above(other, each))
+                : // A row above this one, at or under the folder the decision is saved for, says the decision.
+                  !read.some(
+                      (other) => above(other, each) && inFolder(other.trust.folder, saved.path),
+                  );
+        })
+        .sort((a, b) => a.folder.localeCompare(b.folder));
+}
 
 /** A session there, as far as its project goes: its folder (a worktree's own folder for a session in one). */
 export type ProjectSession = { id: number; cwd: string };

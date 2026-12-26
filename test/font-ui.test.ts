@@ -378,37 +378,49 @@ test("message jumps use the app's motion choice instead of the OS query", real, 
         const { setPrefs } = await import('/theme.js');
         const { jumpToEntry } = await import('/chat.js');
         const id = Number(document.querySelector('[id^="entry-"]').id.slice(6));
-        const scroll = Element.prototype.scrollIntoView;
+        // A jump moves the transcript's scroller: at once (scrollTop) with reduced motion, else a smooth scrollTo.
+        const scroll = Element.prototype.scrollTo;
         const query = window.matchMedia;
         const modes = [];
-        Element.prototype.scrollIntoView = (options) => modes.push(options.behavior);
+        Element.prototype.scrollTo = function (options) {
+            modes.at(-1).push(options?.behavior ?? "auto");
+        };
         try {
             window.matchMedia = (text) => text === '(prefers-reduced-motion: reduce)' ? { matches: false } : query(text);
             setPrefs({ motion: 'reduced' });
+            modes.push([]);
             await jumpToEntry(id);
             window.matchMedia = (text) => text === '(prefers-reduced-motion: reduce)' ? { matches: true } : query(text);
             setPrefs({ motion: 'full' });
+            modes.push([]);
             await jumpToEntry(id);
         } finally {
-            Element.prototype.scrollIntoView = scroll;
+            Element.prototype.scrollTo = scroll;
             window.matchMedia = query;
             setPrefs({ motion: 'auto' });
         }
         return JSON.stringify(modes);
     `);
 
-    assert.deepEqual(modes, ["auto", "smooth"]);
+    // Reduced: no smooth scroll, whatever the OS says. Full: smooth, whatever the OS says.
+    assert.deepEqual(modes, [[], ["smooth"]]);
 });
 
 /** Wait until the sheet stops moving: it rises as it opens, and a click mid-rise misses. */
 const settled = () =>
     see(
-        `const at = () => document.querySelector(".text-size-field input").getBoundingClientRect().top;
-        const before = at();
+        `const field = document.querySelector(".text-size-field input");
+        if (!field || document.getAnimations().length !== 0) return "false";
+        const top = field.getBoundingClientRect().top;
 
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        for (let sample = 0; sample < 5; sample++) {
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            if (!field.isConnected || field.getBoundingClientRect().top !== top || document.getAnimations().length !== 0) {
+                return "false";
+            }
+        }
 
-        return JSON.stringify(document.getAnimations().length === 0 && at() === before);`,
+        return "true";`,
         "the sheet at rest",
     );
 
@@ -432,11 +444,23 @@ test("any text size from 10 to 32 px can be typed, and stays", real, async () =>
     await sheet(null);
     await open();
 
+    // The text size itself: Pocket's look draws Pi's replies a little larger than it (`.reply > .md`: 1.1em, or 1.067em
+    // in a narrow column).
     const size = await inPage<string>(
-        `return JSON.stringify(getComputedStyle(document.querySelector(".md p")).fontSize)`,
+        `return JSON.stringify(getComputedStyle(document.documentElement).getPropertyValue("--text-size").trim())`,
     );
 
     assert.equal(size, "27.5px");
+    const reply = parseFloat(
+        await inPage<string>(
+            `return JSON.stringify(getComputedStyle(document.querySelector(".reply > .md")).fontSize)`,
+        ),
+    );
+
+    assert.ok(
+        reply >= 27.5 * 1.067 - 0.01 && reply <= 27.5 * 1.1 + 0.01,
+        `a reply's text follows it: ${reply}`,
+    );
     await sheet("appearance");
     await see(
         `return JSON.stringify(document.querySelector(".text-size-field input") !== null)`,

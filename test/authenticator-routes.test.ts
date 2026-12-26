@@ -1,6 +1,6 @@
 // Each person links their own authenticator app to their account over `/api/me/authenticator`: the secret is shown once,
 // the first code links it, a code removes it, and the owner can remove anyone's (a lost phone). Nobody else can.
-import { type App, cleanUp, openApp, owner, scriptedModel } from "./helpers.ts";
+import { type App, cleanUp, fakeTab, openApp, owner, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -199,7 +199,7 @@ test("removing a guest's authenticator ends their steering until they link one a
 
     clock += STEP_MS;
     await link(gina);
-    app.setAccess(owner(app), gina.id, { role: "guest" });
+    app.accessChanges.setAccess(owner(app), gina.id, { role: "guest" });
     assert.equal(app.config.userById(gina.id)?.role, "guest", "linked: the owner lets her steer");
 
     // She removes her own with a code: she is a viewer again.
@@ -212,7 +212,7 @@ test("removing a guest's authenticator ends their steering until they link one a
     );
     assert.equal(app.config.userById(gina.id)?.role, "viewer");
     assert.throws(
-        () => app.setAccess(owner(app), gina.id, { role: "guest" }),
+        () => app.accessChanges.setAccess(owner(app), gina.id, { role: "guest" }),
         /must link an authenticator first/,
     );
 
@@ -259,6 +259,46 @@ test("the owner sees who linked one, and removes anyone's; nobody else can", asy
     );
 });
 
+test("the owner's open tab learns at once that someone linked their first authenticator; nobody else's does", async () => {
+    const nia = person("Nia", "guest");
+    const owners = fakeTab(undefined, owner(app));
+    const others = fakeTab(undefined, alex);
+    /** What a tab's newest people list says of Nia's authenticator. */
+    const told = (tab: ReturnType<typeof fakeTab>) =>
+        ((tab.last("users") ?? []) as unknown as { id: string; authenticator?: true }[]).find(
+            (each) => each.id === nia.id,
+        )?.authenticator;
+
+    await app.attach(owners.client);
+    await app.attach(others.client);
+
+    try {
+        const before = owners.events.length;
+
+        assert.equal(
+            (await call<{ id: string; authenticator?: true }[]>(owner(app), "users")).body.find(
+                (each) => each.id === nia.id,
+            )?.authenticator,
+            undefined,
+        );
+        await link(nia);
+        // Nothing of theirs was paused, so no right changed: the list is sent for the authenticator alone.
+        await until(() => told(owners) === true, "the owner's tab to hear of Nia's authenticator");
+        assert.ok(
+            owners.events.slice(before).some((each) => each.event === "users"),
+            "a people list was pushed after the link",
+        );
+        assert.equal(
+            others.events.some((each) => JSON.stringify(each.data).includes('"authenticator"')),
+            false,
+            "who does not manage people is told of nobody's authenticator",
+        );
+    } finally {
+        app.detach(owners.client);
+        app.detach(others.client);
+    }
+});
+
 /** Open a device link as a browser does, or, with `form`, post its page. `who`: whom the answer signs in. */
 async function join(
     code: string,
@@ -294,7 +334,7 @@ test("a device link for someone with an authenticator takes two codes: its own, 
     const dana = person("Dana", "viewer");
     const secret = await link(dana);
 
-    app.setAccess(owner(app), dana.id, { role: "guest" });
+    app.accessChanges.setAccess(owner(app), dana.id, { role: "guest" });
 
     const made = await call<{ code: string }>(dana, "me/device", {});
 
@@ -406,7 +446,7 @@ test("the owner makes a device link for someone else; their authenticator is sti
     const again = await call<{ code: string }>(owner(app), `users/${lou.id}/device`, {});
 
     assert.equal((await join(again.body.code)).status, 200);
-    await app.removeUser(owner(app), lou.id);
+    await app.accessChanges.removeUser(owner(app), lou.id);
     assert.equal((await join(again.body.code)).status, 410);
 });
 
@@ -490,7 +530,7 @@ test("an invite makes a temporary account unless it says otherwise: it links no 
 
     // Nobody makes them a user, and nobody but the owner ends it; it is never turned on again.
     assert.throws(
-        () => app.setAccess(owner(app), tess.id, { role: "guest" }),
+        () => app.accessChanges.setAccess(owner(app), tess.id, { role: "guest" }),
         /has a temporary account/,
     );
     assert.equal((await call(tess, `users/${tess.id}`, { temporary: false })).status, 403);
@@ -513,7 +553,7 @@ test("an invite makes a temporary account unless it says otherwise: it links no 
     assert.deepEqual((await call(tess, "me/authenticator")).body, { linked: false });
     clock += STEP_MS;
     await link(tess);
-    app.setAccess(owner(app), tess.id, { role: "guest" });
+    app.accessChanges.setAccess(owner(app), tess.id, { role: "guest" });
     assert.equal(app.config.userById(tess.id)?.role, "guest");
 });
 

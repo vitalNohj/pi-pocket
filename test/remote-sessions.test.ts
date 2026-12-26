@@ -91,6 +91,10 @@ const route: FauxResponseStep = (context) => {
         return call("codemode", { code: 'text("remote-output-".repeat(6000));' });
     }
 
+    if (text.includes("read the admitted note")) {
+        return call("read", { path: "note.txt" });
+    }
+
     if (text.includes("write the note")) {
         return call("write", { path: "note.txt", content: "made on the runner\n" });
     }
@@ -129,7 +133,7 @@ async function asking<T>(run: (guest: User) => Promise<T>): Promise<T> {
         return await run(guest);
     } finally {
         app.config.setUsers(runnerId, []);
-        await app.removeUser(owner(app), guest.id);
+        await app.accessChanges.removeUser(owner(app), guest.id);
     }
 }
 
@@ -320,7 +324,7 @@ describe("a session on another computer", () => {
             /choose them for it first/,
         );
         app.config.setUsers(runnerId, [other.id]);
-        app.setAccess(owner(app), other.id, { role: "viewer" });
+        app.accessChanges.setAccess(owner(app), other.id, { role: "viewer" });
         await app.commands.shareSession(id as never, owner(app), [other.id]);
 
         try {
@@ -338,7 +342,7 @@ describe("a session on another computer", () => {
             await app.commands.shareSession(id as never, owner(app), []);
             app.config.setUsers(runnerId, []);
             linkAuthenticator(app, other);
-            app.setAccess(owner(app), other.id, { role: "guest" });
+            app.accessChanges.setAccess(owner(app), other.id, { role: "guest" });
         }
 
         assert.equal(app.canSee(other, id as never), false);
@@ -467,7 +471,15 @@ describe("a session on another computer", () => {
                 return true;
             }, `${person.name}'s request to reach both people`);
 
-            return found!;
+            const request = found!;
+
+            // The owner's poll only sees pending requests. Wait for it before withdrawing or approving.
+            await until(
+                () => asked.some((each) => each.id === request.id),
+                `the owner to see ${person.name}'s request`,
+            );
+
+            return request;
         };
 
         try {
@@ -580,10 +592,14 @@ describe("a session on another computer", () => {
             assert.equal(app.cwdOf(session as never), folder);
             assert.equal(asked.length, 0, "a move asks nothing");
             assert.equal(app.folderApprovals.get(String(session))?.folder, folder);
+
+            app.config.setGivenFolders(runnerId, mover.id, [folder]);
+            assert.throws(() => app.runnerScope(session, there), /can no longer use Laptop/);
+            assert.equal(app.runnerScope(session, folder).folder, folder);
         } finally {
             answer = () => true;
             app.config.setUsers(runnerId, []);
-            await app.removeUser(owner(app), mover.id);
+            await app.accessChanges.removeUser(owner(app), mover.id);
         }
     });
 
@@ -834,7 +850,7 @@ describe("a session on another computer", () => {
             assert.equal(asked.length, 0, "an ungranted person cannot ask for the computer");
             assert.equal(app.sessions(owner(app)).length, before);
         } finally {
-            await app.removeUser(owner(app), other.id);
+            await app.accessChanges.removeUser(owner(app), other.id);
         }
     });
 
@@ -1077,13 +1093,122 @@ describe("a session on another computer", () => {
         }
     });
 
-    it("offline is offline: a message waits for the computer, Stop ends the wait, and it goes on when back", async () => {
+    it("a run waiting for its computer keeps its folder unless that folder's worktree was removed", async (t) => {
+        const user = owner(app);
+        const initial = join(there, "admitted-folder");
+        const other = join(there, "changed-folder");
+
+        mkdirSync(initial);
+        mkdirSync(other);
+        const { id } = await app.commands.createSession(user, { cwd: initial, runner: runnerId });
+        const link = app.runners.link(runnerId);
+        const whenOnline = link.whenOnline.bind(link);
+        const waiting = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+
+        // Delay the environment's wait for the runner independently of the requests that save the new folder.
+        t.mock.method(link, "whenOnline", async (signal?: AbortSignal) => {
+            if (signal !== undefined) {
+                waiting.resolve();
+                await resume.promise;
+            }
+
+            await whenOnline(signal);
+        });
+        const { submissionId } = await app.commands.submit(id, user, {
+            text: "keep the admitted folder",
+            requestId: crypto.randomUUID(),
+        });
+        const done = (await app.harness.submission(submissionId, context))!.wait(context);
+
+        void done.catch(() => {});
+
+        try {
+            await waiting.promise;
+            await app.commands.configure(id, user, { cwd: other });
+            assert.equal(app.cwdOf(id), other);
+            resume.resolve();
+            await done;
+            assert.equal(
+                sections.environment
+                    ?.split("\n")
+                    .find((line) => line.startsWith("Working directory: ")),
+                `Working directory: ${initial}, on the computer "Laptop"`,
+            );
+        } finally {
+            resume.resolve();
+            await done.catch(() => {});
+        }
+    });
+
+    it("a relative read waiting for its computer uses the folder supplied to the read", async (t) => {
+        const user = owner(app);
+        const initial = join(there, "read-admitted-folder");
+        const other = join(there, "read-changed-folder");
+
+        mkdirSync(initial);
+        mkdirSync(other);
+        writeFileSync(join(initial, "note.txt"), "note from the admitted folder\n");
+        writeFileSync(join(other, "note.txt"), "note from the changed folder\n");
+        const { id } = await app.commands.createSession(user, { cwd: initial, runner: runnerId });
+        const link = app.runners.link(runnerId);
+        const whenOnline = link.whenOnline.bind(link);
+        const waiting = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        let environments = 0;
+
+        // The first environment builds the model's prompt. Hold the next one, for the model's read call.
+        t.mock.method(link, "whenOnline", async (signal?: AbortSignal) => {
+            if (signal !== undefined && ++environments === 2) {
+                waiting.resolve();
+                await resume.promise;
+            }
+
+            await whenOnline(signal);
+        });
+        const { submissionId } = await app.commands.submit(id, user, {
+            text: "read the admitted note",
+            requestId: crypto.randomUUID(),
+        });
+        const done = (await app.harness.submission(submissionId, context))!.wait(context);
+
+        void done.catch(() => {});
+
+        try {
+            await Promise.race([waiting.promise, done]);
+            assert.equal(environments, 2, "the read reached its wait for the runner");
+            assert.equal(
+                sections.environment
+                    ?.split("\n")
+                    .find((line) => line.startsWith("Working directory: ")),
+                `Working directory: ${initial}, on the computer "Laptop"`,
+            );
+            await app.commands.configure(id, user, { cwd: other });
+            assert.equal(app.cwdOf(id), other);
+            resume.resolve();
+            await done;
+            const result = await lastToolText(id);
+
+            assert.match(result, /note from the admitted folder/);
+            assert.doesNotMatch(result, /note from the changed folder/);
+        } finally {
+            resume.resolve();
+            await done.catch(() => {});
+        }
+    });
+
+    it("offline is offline: a message waits for the computer, Stop ends the wait, and it goes on when back", async (t) => {
         // Online, nothing outside the session holds it up.
         assert.equal(app.waitsOutside(id as never), false);
         await runner.stop();
         await until(() => app.runners.list()[0]?.online === false, "the runner to go");
         // Offline, its work waits for the computer: the stall watches count that as no stall and no quiet time.
         assert.equal(app.waitsOutside(id as never), true);
+        const link = app.runners.link(runnerId);
+        const online = t.mock.method(link, "whenOnline");
+        const waits = () =>
+            online.mock.calls.filter((call) => call.arguments[0] !== undefined).length;
+        const before = waits();
 
         // Stop while it waits: the turn ends, and nothing failed on the server.
         const first = await app.commands.submit(id as never, owner(app), {
@@ -1092,11 +1217,13 @@ describe("a session on another computer", () => {
         });
         const stopped = (await app.harness.submission(first.submissionId, context))!.wait(context);
 
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await until(() => waits() > before, "the first submission waits for the runner");
         await app.commands.abort(id as never, owner(app));
         await stopped;
 
         // Sent again while offline: it waits, and runs there when the computer is back.
+        const afterStop = waits();
+
         const second = await app.commands.submit(id as never, owner(app), {
             text: "run pwd",
             requestId: crypto.randomUUID(),
@@ -1105,7 +1232,18 @@ describe("a session on another computer", () => {
         let answered = false;
 
         void done.then(() => (answered = true));
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await until(() => waits() > afterStop, "the second submission waits for the runner");
+        // Pi starts only once the turn's own wait for the computer ends (`env` in `app.ts`): that wait has not ended.
+        // A turn that went on would answer much later, so `answered` alone says nothing here.
+        const turnWait = online.mock.calls.filter((call) => call.arguments[0] !== undefined).at(-1)!
+            .result as Promise<void>;
+        let waitEnded = false;
+        const end = () => (waitEnded = true);
+
+        void turnWait.then(end, end);
+        // An ended wait tells it before this: no time passes here.
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(waitEnded, false, "the turn still waits for the computer");
         assert.equal(answered, false);
 
         runner = new Runner(runnerOptions);

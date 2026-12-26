@@ -1,4 +1,5 @@
 import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { awaitWithContext } from "@earendil-works/chord/context";
 import type { ProviderConfig, Skill } from "@earendil-works/pi-coding-agent";
 import type { Api, ClassifierAnswer, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
@@ -11,6 +12,7 @@ import type {
     TaskId,
     Tx,
 } from "@earendil-works/pi-durable";
+import type { Placed } from "./agent-computers.ts";
 import type { Browsers } from "./browser.ts";
 import type { ClassifyRequest } from "./classify.ts";
 import type { Gallery } from "./gallery.ts";
@@ -18,6 +20,7 @@ import type { Role, User } from "./config.ts";
 import type { Goals } from "./goals.ts";
 import type { LancetGuard } from "./lancet.ts";
 import type { Memory } from "./memory.ts";
+import type { TranscriptRecall } from "./transcript-recall.ts";
 import type { Pip } from "./pip.ts";
 import type { PipCompaction } from "./pip-compact.ts";
 import type { Schedules } from "./schedules.ts";
@@ -38,6 +41,12 @@ import type { PiSessionCompanion } from "./pi-sessions.ts";
 import type { ApprovalTransition, PendingApprovalsApi } from "./pending-approvals.ts";
 import type { SurfaceComponentSpec } from "./surfaces/components.ts";
 import type { SurfacesRelayApi } from "./surfaces/relay.ts";
+import type { RouteQuota } from "./route-quota.ts";
+import type { ModelStream, ModelStreamRequest } from "./route-model-stream.ts";
+
+export type { ModelStream, ModelStreamRequest, ModelStreamResult } from "./route-model-stream.ts";
+
+export type { RouteQuota, RouteQuotaUnknown, RouteQuotaWindow } from "./route-quota.ts";
 
 export type { SettingField, SettingValue } from "./extension-settings.ts";
 
@@ -53,6 +62,8 @@ export interface LinkedSession {
     /** Only when everyone who sees the asking session sees this one too. */
     title?: string;
     cwd?: string;
+    /** Its computer's name if different from the source's and known to everyone in the source. */
+    computer?: string;
     busy?: boolean;
     archived?: boolean;
     /**
@@ -72,6 +83,75 @@ export interface LinkedSession {
     since?: number;
     /** While it works: what it waits on now, in words ("its bash call", "its model"). */
     doing?: string;
+    /** Worktree lifecycle state for worktree workers, with the same audience rule as `title`. Since 0.36.0. */
+    worktree?: {
+        branch: string;
+        state: "active" | "accepted" | "releasing" | "released";
+        /** Present only for an authorized direct lead when a released lead-accepted worker's history can be paged. */
+        history?: true;
+    };
+}
+
+/** One visible human/automated/assistant text entry from a released worker's history (`LinkedSessionsApi.readHistory`). */
+export interface LinkedHistoryItem {
+    entryId: number;
+    role: "human" | "automated" | "assistant";
+    author?: string;
+    at?: number;
+    text: string;
+    from: number;
+    end: number;
+    total: number;
+    clipped?: true;
+    edited?: true;
+    storageClipped?: true;
+}
+
+/** Bounded newest-first page from a released direct worker's accepted history (`LinkedSessionsApi.readHistory`). */
+export interface LinkedHistoryResult {
+    status: "ok" | "incomplete" | "limit_exceeded" | "unavailable";
+    branch: string;
+    ceilingEntryId: number;
+    items: LinkedHistoryItem[];
+    more: boolean;
+    nextBefore?: number;
+    nextFrom?: number;
+    scanTruncated?: true;
+    providerWithheld?: true;
+    retryable?: boolean;
+    reason?: string;
+}
+
+/**
+ * What still runs or waits in a linked session, read now (`LinkedSessionsApi.quiescence`, and what `quiesce` returns).
+ * `quiet` is true only when everything was checked now and nothing is left: a saved receipt is never the proof.
+ * @experimental @since next
+ */
+export interface LinkedQuiescence {
+    /** Its lead fenced it (`quiesce`): nothing new starts there, from any path, until the lead lifts the fence. */
+    fenced: boolean;
+    archived: boolean;
+    /** A model run is under way. */
+    busy: boolean;
+    /** Messages that wait: queued for Pi, and held after a Stop. */
+    queued: number;
+    /** Its schedules still set, paused ones included: ones that go out once, and repeats. */
+    schedules: { oneShot: number; repeating: number };
+    /** Its background commands that still run, here or on its computer, with what they left running. */
+    background: { running: number };
+    /** Where it runs: `remote` false on this server. `online`: its computer answers now (always true here). */
+    computer: { remote: boolean; online: boolean; name?: string };
+    /** Its durable tasks (and its subagents') not ended yet: a run, a watch, an Interrupt's hand-over, a stop under way. */
+    tasks: number;
+    /**
+     * A stop is asked but has not landed yet: its computer is offline, or the stop is under way. It lands later by
+     * itself, also after a restart.
+     */
+    stopOwed: boolean;
+    /** Fenced, nothing above runs or waits, no stop is owed, and every part was checked now. */
+    quiet: boolean;
+    /** Why `quiet` could not be shown: a part could not be checked now (an offline computer, a stop that timed out). */
+    unconfirmed?: string;
 }
 
 /** A linked session at work, as a stall watch sees it (`LinkedSessionsApi.activity`). */
@@ -94,6 +174,28 @@ export interface LinkedActivity {
     /** It waits for a person to allow a call, or for a provider's limit: no stall, and its quiet time starts after. */
     paused?: true;
 }
+
+export type LinkedAdoptWorker =
+    { address: string; session?: never } | { address?: never; session: ConversationId };
+
+export type LinkedAdoptOne = { from: ConversationId; workers?: never } & LinkedAdoptWorker;
+
+export type LinkedAdoptBatch = {
+    from: ConversationId;
+    workers: readonly LinkedAdoptWorker[];
+    address?: never;
+    session?: never;
+};
+
+export type LinkedAdoptLookup = {
+    from: ConversationId;
+    replayOnly: true;
+    workers?: never;
+    address?: never;
+    session?: never;
+};
+
+export type LinkedAdopted = { session: ConversationId; address: string };
 
 /**
  * Sessions that a session starts and messages (`linked-sessions.ts`). Each acts as the person Pi works for in `source`,
@@ -118,6 +220,14 @@ export interface LinkedSessionsApi {
             model?: string;
             thinking?: string;
             cwd?: string;
+            /**
+             * Another computer to start it on, by its name (or its id): one the person Pi works for may start sessions
+             * on, with their folders and approval there, as a new session of theirs. Left out: the source's. Without
+             * `cwd` it starts where a new session does there. Read only once a person switched "Other computers" on for
+             * the source's session (`host.otherComputers`): otherwise no computer has that name. Refused at once while
+             * that computer is offline, and for a source in a sandbox.
+             */
+            computer?: string;
             worktree?: boolean;
             /** Up to 16 folders on the child's computer, with the same approval as a new session there. */
             extraFolders?: readonly { path: string; access: "read" | "read-write" }[];
@@ -125,8 +235,16 @@ export interface LinkedSessionsApi {
             extraFiles?: readonly { path: string; access: "read" | "read-write" }[];
             /** Automatic end-of-run reports to the source: all (default), or none. Kept across restarts. */
             report?: "all" | "none";
+            /**
+             * What this extension gives the session as its role, saved in the same commit that makes it, so it is in
+             * place before the session takes any input and stays across restarts and reloads (`assignment`). Any JSON
+             * value, up to 4096 bytes. @experimental @since next
+             */
+            assignment?: JsonValue;
         },
         key: string,
+        /** Ends the wait for an approval on another computer (the person's code, or Allow by who is in charge). */
+        signal?: AbortSignal,
     ): Promise<{
         session: ConversationId;
         address: string;
@@ -166,6 +284,37 @@ export interface LinkedSessionsApi {
         request: { to: string; archived?: boolean },
         key: string,
     ): Promise<{ archived: boolean; repeating: number }>;
+    /** Adopt in one save. `replayOnly` reads the saved receipt without moving a worker. */
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptLookup | (LinkedAdoptBatch & { replayOnly: true }),
+        key: string,
+    ): Promise<LinkedAdopted[] | null>;
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptOne & { replayOnly: true },
+        key: string,
+    ): Promise<LinkedAdopted | null>;
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptBatch & { replayOnly?: false },
+        key: string,
+    ): Promise<LinkedAdopted[]>;
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptOne & { replayOnly?: false },
+        key: string,
+    ): Promise<LinkedAdopted>;
+    /**
+     * Explicitly accept an eligible direct worktree worker's result without archiving or hiding it, scheduling
+     * clean worktree release after the owner's configured inactivity delay. Follow-up activity cancels release.
+     * Since 0.36.0.
+     */
+    accept?(
+        source: ConversationId,
+        request: { to: string },
+        key: string,
+    ): Promise<{ accepted: boolean; scheduled: boolean; delayHours?: number }>;
     /**
      * Set whether `source`, as a lead, takes the run-end answers of the sessions it started (`take`, the default true).
      * Returns the state now.
@@ -195,6 +344,33 @@ export interface LinkedSessionsApi {
      * (where `team` is refused), else `lead`. @experimental @since 0.33.0
      */
     role?(source: ConversationId): "lead" | "worker" | "isolated";
+    /**
+     * Read a bounded slice of a linked peer's finished assistant answer, without waking it.
+     * Passing `report` (`r-<entryId>`) pins the read to that exact answer entry and flags `superseded`
+     * if a newer finished answer exists. Requires the requester and every viewer of `source` to see the target.
+     */
+    read?(
+        source: ConversationId,
+        request: { to: string; report?: string; from?: number; limit?: number },
+    ): Promise<{
+        report?: string;
+        text: string;
+        total: number;
+        from: number;
+        end: number;
+        more: boolean;
+        superseded?: boolean;
+    }>;
+    /**
+     * Page bounded visible text history (human, linked/automated input, and assistant text only, newest first)
+     * of a genuinely released, previously lead-accepted direct worktree worker through its durable accepted ceiling,
+     * without waking it. Enforces direct parent, whole-audience visibility, current reset/omit/replace/provider controls,
+     * and both sessions' hidden values, failing closed when controls are unavailable or capped.
+     */
+    readHistory?(
+        source: ConversationId,
+        request: { to: string; before?: number; from?: number; limit?: number },
+    ): Promise<LinkedHistoryResult>;
     /** The sessions `source` started and takes the answers of, while they are at work: for a stall watch. */
     activity?(source: ConversationId): Promise<LinkedActivity[]>;
     /**
@@ -214,6 +390,56 @@ export interface LinkedSessionsApi {
             context: Context,
         ) => Promise<unknown>,
     ): () => void;
+    /**
+     * The quota of the model a linked session of `source` would start on now (`model`, chosen as `start` chooses it),
+     * from the last response of that model whose request took the same route: the same base URL and set of credentials, or the
+     * same sign-in. With `start`'s checks of who may start one; it starts and sends nothing. `unknown` says why no
+     * numbers bound to the route are known. No credential is in the result. @experimental @since next
+     */
+    quota?(source: ConversationId, request?: { model?: string }): Promise<RouteQuota>;
+    /**
+     * Stop the linked session at address `to` for good, as its current lead, and prove it. First it is fenced: from that
+     * commit on nothing new starts there, from any path (a person's message, Pi, a queued or held message, a schedule,
+     * a background command, another extension), until `lift`. Then its run stops, its queued and held messages go, its
+     * schedules (ones that go out once and repeats) are cancelled, and its background commands stop, here or on its
+     * computer. With `archive` (the default) it is archived too. It waits up to `timeoutMs` (default 10 000, at most
+     * 60 000) for all of that, then returns what it reads now (`quiescence`). A stop its computer could not take yet
+     * (offline) is kept, also across a restart, and lands when the computer is back: until then `stopOwed` is true and
+     * `quiet` false. The same `key` again fences nothing again; while the fence holds it stops what is left again, and
+     * reads anew. The checks of `archive` (with `archive: false`, those of `stop`). @experimental @since next
+     */
+    quiesce?(
+        source: ConversationId,
+        request: { to: string; archive?: boolean; timeoutMs?: number },
+        key: string,
+    ): Promise<LinkedQuiescence>;
+    /**
+     * What runs or waits in the linked session at address `to`, read now. It only reads: the person Pi works for must
+     * see both sessions. @experimental @since next
+     */
+    quiescence?(source: ConversationId, request: { to: string }): Promise<LinkedQuiescence>;
+    /**
+     * Lift the fence `quiesce` set on the linked session at address `to`, as its current lead: it can take work again.
+     * It stays archived, and what was stopped stays stopped. Bringing it back from the archive does not lift the
+     * fence. The checks of `stop`. Refused (409) while the stops `quiesce` began have not all landed (`stopOwed`).
+     * @experimental @since next
+     */
+    lift?(source: ConversationId, request: { to: string }, key: string): Promise<LinkedQuiescence>;
+    /**
+     * The linked session that `start` with this `key` made from `source`, and its address, without sending anything:
+     * for an extension that lost the reply, or reloaded. Undefined when that start made none. Plan mode and spend limits
+     * do not keep it from reading; who may see the session still applies. @experimental @since next
+     */
+    find?(
+        source: ConversationId,
+        key: string,
+    ): Promise<{ session: ConversationId; address: string } | undefined>;
+    /**
+     * What this extension gave session `conversation` as its role at `start` (`assignment`), for its hooks; read in
+     * memory, so a hook may call it on every turn. Its subagents read their session's. Undefined for a session another
+     * extension started, or none. @experimental @since next
+     */
+    assignment?(conversation: ConversationId): JsonValue | undefined;
 }
 
 /**
@@ -247,12 +473,13 @@ export interface SessionsApi {
 export interface CompactionApi {
     /**
      * Start compacting the context of `source`, with `instructions` for its summary, or find the one that runs.
+     * `reason` (default `"manual"`) is what the compaction's entry and status record.
      *
      * @experimental @since 0.33.0
      */
     start(
         source: ConversationId,
-        request: { instructions?: string },
+        request: { instructions?: string; reason?: "manual" | "threshold" },
         key: string,
     ): Promise<{ status: "started" | "running"; taskId: TaskId<CompactionResult> }>;
 }
@@ -469,6 +696,7 @@ export class Approvals {
     >();
     readonly #listeners = new Set<(conversationId: ConversationId) => void>();
     readonly #observers = new Set<(change: ApprovalTransition) => void>();
+    readonly #gates = new Set<(request: ApprovalRequest) => string | undefined>();
     readonly #requesterOf: (conversationId: ConversationId) => string | undefined;
 
     readonly #canSteer: (id: ConversationId, by: string) => boolean;
@@ -487,6 +715,15 @@ export class Approvals {
         const requestedBy = asked.typedBy ?? this.#requesterOf(asked.conversationId);
         const request: ApprovalRequest =
             requestedBy === undefined ? rest : { ...rest, requestedBy };
+
+        for (const gate of this.#gates) {
+            const refused = gate(request);
+
+            if (refused !== undefined) {
+                return Promise.reject(new Error(refused));
+            }
+        }
+
         const existing = this.#pending.get(request.id);
 
         if (existing !== undefined) {
@@ -548,6 +785,16 @@ export class Approvals {
         this.#listeners.add(listener);
 
         return () => this.#listeners.delete(listener);
+    }
+
+    /**
+     * Internal: `gate` sees each request before its card is made. A text refuses the request with that error, and no
+     * card shows; undefined lets it ask. Gates run at once, so a gate can count requests made in parallel.
+     */
+    gate(check: (request: ApprovalRequest) => string | undefined): () => void {
+        this.#gates.add(check);
+
+        return () => this.#gates.delete(check);
     }
 
     /** Internal: the public facade filters and redacts these transitions before delivery. */
@@ -710,6 +957,25 @@ export interface PocketHost {
     requesterOf(conversationId: ConversationId): string | undefined;
     /** The computer this conversation and its subagents run on; undefined for this server. Built-in modules only. */
     runnerOf(conversationId: ConversationId): string | undefined;
+    /**
+     * Where a subagent of `source` runs when its spawn names a computer or a folder, with the rights of `requester`
+     * there (`agent-computers.ts` `placeFor`); undefined: as every subagent, with its session. Built-in modules only.
+     */
+    placeSubagent(
+        source: ConversationId,
+        requester: string | undefined,
+        request: { computer?: unknown; folder?: unknown },
+        signal?: AbortSignal,
+    ): Promise<Placed | undefined>;
+    /** A line per computer the person Pi works for in `source` can start work on (`agent-computers.ts`). Built-in modules only. */
+    computerLines(source: ConversationId): Promise<string[]>;
+    /** Whether a person switched on, for this conversation's session, that Pi starts work on other computers. Built-in modules only. */
+    otherComputers(conversationId: ConversationId): boolean;
+    /**
+     * The computer line of a conversation's system prompt: names and systems with the switch on, or an off note in
+     * an eligible session. Undefined in subagents and when fewer than two computers can be shown. Built-in modules only.
+     */
+    computersLine(conversationId: ConversationId): string | undefined;
     /** The session-bound environment, with its existing runner permission. Built-in modules only. */
     envFor(conversationId: ConversationId): ExecutionEnv;
     /**
@@ -800,6 +1066,12 @@ export interface PocketHost {
      * spend limit its session or whoever pays there reached. Undefined when it may.
      */
     heldBack(conversationId: ConversationId): string | undefined;
+    /**
+     * Internal: in a commit that admits a message to a conversation without a person's send (a watch's warning), before
+     * it writes: throws `StopUnderway` while a Stop still ends the conversation's run, so the message goes in after it
+     * (`RunQueue.gate`; wrap the commit in `afterStops`). Undefined on a server from before it.
+     */
+    stopGate?(tx: Tx, conversationId: ConversationId): Promise<void>;
     /** Call `listener` whenever the owner changes a spend limit; returns how to stop. */
     onLimitsChanged(listener: () => void): () => void;
     /**
@@ -834,7 +1106,10 @@ export interface PocketHost {
     /** The conversation's current working folder or workspace URI. @experimental @since 0.28.0 */
     cwdOf(conversationId: ConversationId): string;
     /** Messages to Pi for later: the schedule tool sets up Pi's own. */
-    readonly schedules: Pick<Schedules, "add" | "cancel" | "limits" | "list" | "task">;
+    readonly schedules: Pick<
+        Schedules,
+        "add" | "cancel" | "limits" | "list" | "relevant" | "task" | "shapeMessage"
+    >;
     /** Archived sessions cleaned up and removed from the app. */
     readonly sessionCleanup: Pick<
         SessionCleanup,
@@ -847,12 +1122,17 @@ export interface PocketHost {
         | "startRemove"
         | "schedulePurge"
         | "cancelPurge"
+        | "worktreeInventory"
+        | "autoWorktreeCleanupStatus"
+        | "setAutoWorktreeCleanup"
+        | "previewAutoWorktreeCleanup"
     >;
     /** A bounded status view for this session and its visible immediate workers. */
     jobSupervision(source: ConversationId, after?: string): Promise<JobSupervision>;
     /** Commands Pi runs in the background: the background tool starts, reads, and stops them. */
     readonly background: Pick<
         BackgroundTasks,
+        | "running"
         | "start"
         | "read"
         | "head"
@@ -898,6 +1178,8 @@ export interface PocketHost {
         | "addRepoWatch"
         | "repoWatches"
         | "removeRepoWatch"
+        | "computers"
+        | "computersLine"
     >;
     /** PiP's compactions: its extension's hook has PiP write its own summaries. */
     readonly pipCompaction: Pick<PipCompaction, "summarize">;
@@ -907,6 +1189,11 @@ export interface PocketHost {
     readonly repoWatches: Pick<RepoWatches, "task">;
     /** Lessons Pi keeps across sessions (`memory.ts`): the memory tool saves them, and its section lists them. */
     readonly memory: Pick<Memory, "project" | "applying" | "inForce" | "add" | "change">;
+    /** Current-session pre-compaction recall (`transcript-recall.ts`), for the transcript-recall module. */
+    readonly transcriptRecall?: Pick<
+        TranscriptRecall,
+        "enabled" | "compactionCitationsEnabled" | "crossProviderEnabled" | "search" | "read"
+    >;
     /**
      * Surfaces in a chat (`surfaces/relay.ts`), for the relay: the numbered text of a card and where it went, and a
      * message from a chat read as an action on it. Internal: the relay's module is the one caller. `fromRelay` trusts the
@@ -1023,6 +1310,8 @@ export interface ConversationWebRequest extends WebRequest {
     readonly linkedSessions: HumanLinkedSessions;
     /** Read the source's usage and visible descendants. Experimental, since 0.28.0. */
     conversationUsage(conversationId?: ConversationId): Promise<ConversationUsage>;
+    /** One streamed model call for the person, on the source's model or an allowed one. Experimental. */
+    streamModel(request: ModelStreamRequest): Promise<ModelStream>;
 }
 
 /**
@@ -1141,10 +1430,10 @@ export interface ExtensionWeb {
      */
     client(entry: string, options?: { access?: WebAccess }): void;
     /**
-     * Send the browser module an event (`pocket.on(event, …)` there): to everyone it loads for, or to one person. Never
-     * throws: an event it cannot send (not JSON, too large) goes to the server's log instead.
+     * Send the browser module an event (`pocket.on(event, …)` there): to everyone it loads for, or to one person.
+     * With `session`, only people who can see that session receive it. It never throws: a refused send is logged.
      */
-    send(event: string, data?: unknown, options?: { to?: string }): void;
+    send(event: string, data?: unknown, options?: { to?: string; session?: number }): void;
     /** An error for a route to throw: whoever asked gets `status` (400 to 599) and `message` as they are. */
     error(status: number, message: string): Error;
     /**

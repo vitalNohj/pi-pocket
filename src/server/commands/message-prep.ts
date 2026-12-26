@@ -4,7 +4,7 @@
  * error when Pi could not answer it. A queued or held message goes back to the message box only as it was written.
  */
 import { statSync } from "node:fs";
-import { extname } from "node:path";
+import { extname, join, sep } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { ConversationId, UserInput } from "@earendil-works/pi-durable";
@@ -29,7 +29,6 @@ import { wantsTitle, writeTitle } from "../titles.ts";
 import { type ReadableFile, withUploadBytes } from "../upload-content.ts";
 import { type Attachment, checkedUploads, uploadData, uploadRefs } from "../upload-references.ts";
 import { modelImageOf } from "../model-images.ts";
-import { THIS_SERVER } from "../access.ts";
 import { Unreachable } from "../folder-access.ts";
 import { copyUploads, uploadedThere, uploadsFolder } from "../remote-context.ts";
 import { type FileView } from "../files.ts";
@@ -89,22 +88,44 @@ export async function editableInput(
     // Old entries have verified server receipts but no stored placements. Use the known runner folder for those.
     const folder = system === undefined ? undefined : uploadsFolder(system, app.runnerScope(id).id);
     const placed = data.runnerPaths;
+    const uploads = app.workspace.uploadDirectory(id);
+
+    // The line as it was written: the path here, or the one it was placed at on the other computer.
+    const named = (file: Attachment, index: number): boolean => {
+        const remote = Array.isArray(placed)
+            ? placed[index]
+            : folder && uploadedThere(folder, file.path);
+        const path = heading === ATTACHMENTS_HEADING ? file.path : remote;
+
+        if (typeof path !== "string") {
+            return false;
+        }
+
+        const line = attachmentLine({ ...file, path });
+
+        return lines[index] === line || lines[index]!.startsWith(line + " [Image: ");
+    };
 
     if (
         lines.length !== attachments.length ||
         !attachments.every((file, index) => {
-            const remote = Array.isArray(placed)
-                ? placed[index]
-                : folder && uploadedThere(folder, file.path);
-            const path = heading === ATTACHMENTS_HEADING ? file.path : remote;
+            const line = lines[index]!;
 
-            if (typeof path !== "string") {
-                return false;
+            if (named(file, index)) {
+                return true;
             }
 
-            const line = attachmentLine({ ...file, path });
+            // A session on another computer names the copy there (`placeAttachments`): `attachedFile` takes it back to
+            // the file here, which must be this one.
+            const [here] = attachedFile(line, uploads);
 
-            return lines[index] === line || lines[index]!.startsWith(line + " [Image: ");
+            return (
+                here !== undefined &&
+                here.path === file.path &&
+                here.name === file.name &&
+                here.mime === file.mime &&
+                here.size === file.size
+            );
         })
     ) {
         throw unsafe();
@@ -169,6 +190,57 @@ function fileBlock(
         part: { type: "text", text: `${FILE_BLOCK}${file}">\n${content}${cut}\n</file>` },
         length: content.length,
     };
+}
+
+/**
+ * The copy here of a file a session on another computer got as `<temp>/pi-pocket-uploads/<conversation>/<name>` there
+ * (`copyUploads`): the same name in the conversation's uploads, when it is still there.
+ */
+function uploadedCopy(path: string, uploads: string): string | undefined {
+    // `<session>`: the session's permission id since 0.28.0, its number before.
+    const stored = /[/\\]pi-pocket-uploads[/\\][A-Za-z0-9._-]+[/\\]([^/\\]+)$/.exec(path)?.[1];
+
+    if (stored === undefined || stored === "." || stored === "..") {
+        return undefined;
+    }
+
+    const copy = join(uploads, stored);
+
+    try {
+        return statSync(copy).isFile() ? copy : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+// A name can hold " (", so the path is the part that ends with "-name". Exported for tests.
+export function attachedFile(line: string, uploads: string): Attachment[] {
+    const tail = /, ([^,]+), (\d+) bytes\)(?: \[Image: .*)?$/.exec(line);
+
+    if (!line.startsWith("- ") || tail === null) {
+        return [];
+    }
+
+    const head = line.slice(2, tail.index);
+
+    for (let at = head.indexOf(" ("); at !== -1; at = head.indexOf(" (", at + 1)) {
+        const path = head.slice(0, at);
+        const name = head.slice(at + 2);
+
+        if (!path.endsWith(`-${name}`)) {
+            continue;
+        }
+
+        const here = path.startsWith(uploads + sep) ? path : uploadedCopy(path, uploads);
+
+        if (here !== undefined) {
+            const mime = tail[1] === "unknown type" ? "" : tail[1]!;
+
+            return [{ path: here, name, mime, size: Number(tail[2]) }];
+        }
+    }
+
+    return [];
 }
 
 export class MessagePrep {
@@ -295,11 +367,7 @@ export class MessagePrep {
                 const view = await viewFile(file);
                 const part =
                     view.kind === "text"
-                        ? fileBlock(
-                              typeof file === "string" ? file : file.path,
-                              view,
-                              MAX_MENTIONED_TOTAL - total,
-                          )
+                        ? fileBlock(path, view, MAX_MENTIONED_TOTAL - total)
                         : undefined;
 
                 if (part !== undefined) {
@@ -448,7 +516,8 @@ export class MessagePrep {
         if (system === undefined) {
             app.notice(
                 "warning",
-                `${app.runners.name(runner)} has not said where its temporary folder is yet, so Pi cannot open the attached files there. Send them again once it is online.`,
+                (reader) =>
+                    `${app.computerFor(reader, runner, true)} has not said where its temporary folder is yet, so Pi cannot open the attached files there. Send them again once it is online.`,
                 id,
             );
 
@@ -467,7 +536,8 @@ export class MessagePrep {
                 if (failed.length > 0) {
                     app.notice(
                         "warning",
-                        `Could not copy ${failed.join(", ")} to ${app.runners.name(runner)}: Pi cannot open ${failed.length === 1 ? "it" : "them"} there.`,
+                        (reader) =>
+                            `Could not copy ${failed.join(", ")} to ${app.computerFor(reader, runner)}: Pi cannot open ${failed.length === 1 ? "it" : "them"} there.`,
                         id,
                     );
                 }
@@ -528,11 +598,7 @@ export class MessagePrep {
 
             // The first use kept leaves its starter the last activity before it as theirs (`app.ts` `usedAt`).
             if (by !== undefined && meta.pip === undefined) {
-                const starter = this.#app.policy.starter({
-                    id: String(id),
-                    computer: meta.runner ?? THIS_SERVER,
-                    ...meta,
-                });
+                const starter = this.#app.policy.starter(meta);
 
                 meta.usedBy = {
                     ...(meta.usedBy ?? (starter === by ? {} : { [starter]: meta.updatedAt })),

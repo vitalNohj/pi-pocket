@@ -57,6 +57,11 @@ export type ClientEntry =
           from?: string;
           files?: string[];
           at?: number;
+          /**
+           * The submission this message was placed from (`Room.submissionPlaced`), for the newest messages the view
+           * knows it of: the tab that sent one knows its row by the id its submit got back.
+           */
+          submission?: number;
           /** Set while a module presents this input. Nothing here is stored. */
           presentation?: EntryPresentationView;
       }
@@ -98,6 +103,7 @@ type EntryKind = ClientEntry["kind"];
 
 const BUILTIN_KINDS = new Map<string, EntryKind>([
     ["pi.user", "user"],
+    [UPLOAD_INPUT, "user"],
     ["pi.assistant", "assistant"],
     ["pi.tool-result", "toolResult"],
     ["pi.compaction", "compaction"],
@@ -302,6 +308,7 @@ export type ClientLimit = {
     modelId: string;
     /** `model`: one model waits. `request`: only this request waits. */
     scope: WaitView["scope"];
+    nextAccount?: true;
     /** `reset`: a reset time is known. `backoff`: no reset time is known. */
     kind: "reset" | "backoff";
     /** When the next request goes out. */
@@ -313,6 +320,8 @@ export type ClientLimit = {
     tries: number;
     /** The request that finds out is out now. */
     probing: boolean;
+    /** After a person's try: the soonest Retry now may go again. It can be past. */
+    retryNowAt?: number;
 };
 
 export type ClientLive = {
@@ -493,6 +502,56 @@ function projectDetails(details: unknown, full: boolean): unknown {
         };
     }
 
+    // Keep compact recall source pills when a large search/read details payload exceeds 4 KB.
+    if (record.kind === "transcript_search" && Array.isArray(record.hits)) {
+        return {
+            kind: "transcript_search",
+            query: record.query,
+            mode: record.mode,
+            role: record.role,
+            totalHits: record.totalHits,
+            ...(record.truncated === true ? { truncated: true } : {}),
+            ...(typeof record.nextBeforeEntryId === "number"
+                ? { nextBeforeEntryId: record.nextBeforeEntryId }
+                : {}),
+            ...(typeof record.snapshotEntryId === "number"
+                ? { snapshotEntryId: record.snapshotEntryId }
+                : {}),
+            ...(record.indexingInProgress === true ? { indexingInProgress: true } : {}),
+            ...(record.limitExceeded === true ? { limitExceeded: true } : {}),
+            ...(typeof record.limitReason === "string" ? { limitReason: record.limitReason } : {}),
+            ...(record.providerWithheld === true ? { providerWithheld: true } : {}),
+            hits: (record.hits as Record<string, unknown>[]).map((hit) => ({
+                entryId: hit.entryId,
+                role: hit.role,
+                ...(typeof hit.toolName === "string" ? { toolName: hit.toolName } : {}),
+                ...(typeof hit.at === "number" ? { at: hit.at } : {}),
+                snippet: typeof hit.snippet === "string" ? clip(hit.snippet, 80).text : "",
+                ...(hit.clipped === true ? { clipped: true } : {}),
+            })),
+        };
+    }
+
+    if (record.kind === "transcript_read" && Array.isArray(record.entries)) {
+        return {
+            kind: "transcript_read",
+            targetEntryId: record.targetEntryId,
+            ...(record.hasMore === true ? { hasMore: true } : {}),
+            ...(typeof record.nextOffset === "number" ? { nextOffset: record.nextOffset } : {}),
+            ...(record.incomplete === true ? { incomplete: true } : {}),
+            ...(record.limitExceeded === true ? { limitExceeded: true } : {}),
+            ...(typeof record.limitReason === "string" ? { limitReason: record.limitReason } : {}),
+            entries: (record.entries as Record<string, unknown>[]).map((entry) => ({
+                entryId: entry.entryId,
+                role: entry.role,
+                ...(typeof entry.toolName === "string" ? { toolName: entry.toolName } : {}),
+                ...(typeof entry.at === "number" ? { at: entry.at } : {}),
+                ...(entry.isTarget === true ? { isTarget: true } : {}),
+                ...(entry.clipped === true ? { clipped: true } : {}),
+            })),
+        };
+    }
+
     return undefined;
 }
 
@@ -590,10 +649,10 @@ export function projectEntry(
     const id = entry.id as unknown as number;
     const presentations = options?.presentations;
 
-    switch (entry.kind === UPLOAD_INPUT ? "user" : projectedKind(entry, presentations)) {
+    switch (projectedKind(entry, presentations)) {
         case "user": {
             const pieces = userPieces(message);
-            const user = entry.kind === "pi.user";
+            const user = entry.kind === "pi.user" || entry.kind === UPLOAD_INPUT;
             const spec = user
                 ? options?.authored === true
                     ? undefined
@@ -740,12 +799,14 @@ export function projectLimit(wait: WaitView): ClientLimit {
         provider: wait.provider,
         modelId: wait.modelId,
         scope: wait.scope,
+        ...(wait.nextAccount ? { nextAccount: true as const } : {}),
         kind: wait.kind,
         until: wait.until,
         ...(wait.resetAt === undefined ? {} : { resetAt: wait.resetAt }),
         reason: wait.reason,
         tries: wait.tries,
         probing: wait.probing,
+        ...(wait.retryNowAt === undefined ? {} : { retryNowAt: wait.retryNowAt }),
     };
 }
 
@@ -1063,6 +1124,8 @@ export type PeekLine =
 export const PEEK_LINES = 8;
 const PEEK_TEXT = 200;
 const PEEK_ARG = 300;
+// Room for the app's wrapper, which the tile takes off (`messageGist`) before it cuts to `PEEK_TEXT`.
+const PEEK_MESSAGE = 2000;
 
 /** A tool call's arguments for a peek line: short scalars only, which is all a one-line description needs. */
 function peekArgs(args: Record<string, unknown>): Record<string, string | number | boolean> {
@@ -1137,7 +1200,7 @@ export function peekLines(
                     break;
                 }
 
-                const text = snippet(entryText(entry), PEEK_TEXT);
+                const text = entryText(entry).trim().slice(0, PEEK_MESSAGE);
 
                 if (text !== "" || entry.images > 0 || (entry.files?.length ?? 0) > 0) {
                     lines.push({

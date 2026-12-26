@@ -28,6 +28,7 @@ import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
 import { SubagentsDoc } from "../src/server/docs.ts";
+import { newIdentity } from "../src/server/runner-link/secure-link.ts";
 
 const chromium = findBrowser();
 const real = {
@@ -36,6 +37,13 @@ const real = {
 
 /** "quick" answers at once; "slow" runs a long `sleep` first. The parent sleeps for `parentSleep` after starting them. */
 let parentSleep = 0;
+/**
+ * A file the parent waits for after starting them, instead of a fixed sleep: it stays at work until the test writes it,
+ * so a report waits in its queue however long the subagent takes on a slow machine.
+ */
+let parentGate: string | undefined;
+/** How many slow subagents "orchestrate many" starts: more rows than the work bar's list shows at once. */
+const MANY = 8;
 
 const route: FauxResponseStep = (request) => {
     const all = JSON.stringify((request as { messages: unknown[] }).messages);
@@ -52,6 +60,19 @@ const route: FauxResponseStep = (request) => {
         return fauxAssistantMessage([fauxText(`${subagent}: all good`)]);
     }
 
+    if (text === "orchestrate many") {
+        return fauxAssistantMessage(
+            Array.from({ length: MANY }, (_, index) =>
+                fauxToolCall("subagent", {
+                    action: "spawn",
+                    name: `slow-${index + 1}`,
+                    message: `Check part ${index + 1}, please.`,
+                }),
+            ),
+            { stopReason: "toolUse" },
+        );
+    }
+
     if (text === "orchestrate") {
         return fauxAssistantMessage(
             ["quick", "slow"].map((name) =>
@@ -61,6 +82,17 @@ const route: FauxResponseStep = (request) => {
                     message: `Check ${name}, please.`,
                 }),
             ),
+            { stopReason: "toolUse" },
+        );
+    }
+
+    if (role === "toolResult" && text.includes("Started") && parentGate !== undefined) {
+        const gate = parentGate;
+
+        parentGate = undefined;
+
+        return fauxAssistantMessage(
+            [fauxToolCall("bash", { command: `while [ ! -e '${gate}' ]; do sleep 0.1; done` })],
             { stopReason: "toolUse" },
         );
     }
@@ -79,6 +111,7 @@ let model: ReturnType<typeof scriptedModel>;
 let server: Server;
 let browsers: Browsers;
 let page: BrowserPage;
+let laptop: string;
 let base = "";
 
 async function inPage<T>(script: string): Promise<T> {
@@ -119,6 +152,28 @@ async function shot(name: string) {
 /** Past what slides in, as a person's next tap is (`back.js` lets go of a tap that lands on something just moved). */
 const settled = () => new Promise((resolve) => setTimeout(resolve, 450));
 
+/**
+ * The Running now timeline, open. It starts folded when the board has more than 4 sessions (`running-board.js`), and
+ * this file's earlier tests can leave that many at work (each "slow" subagent sleeps 30 s): a person opens it then.
+ */
+async function timelineOpen() {
+    const disclosure = ".rb-timeline .rb-disclosure";
+
+    await see(
+        `return JSON.stringify(document.querySelector(${JSON.stringify(disclosure)}) !== null)`,
+        "the timeline",
+    );
+
+    if (
+        await inPage<boolean>(
+            `return JSON.stringify(document.querySelector(${JSON.stringify(disclosure)}).getAttribute("aria-expanded") !== "true")`,
+        )
+    ) {
+        await settled();
+        await page.click({ selector: disclosure });
+    }
+}
+
 /** A session at phone size whose parent starts "quick" and "slow". */
 async function started(sleep: number): Promise<ConversationId> {
     parentSleep = sleep;
@@ -143,6 +198,7 @@ before(async () => {
     model = scriptedModel(route);
     app = await openApp(model);
     offerSubagents(app);
+    laptop = app.config.addRunner("Laptop", owner(app).id, newIdentity().publicKey).id;
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
@@ -212,10 +268,11 @@ test(
         await page.click({ selector: ".agents-summary" });
         await says(".team-finished-words", /^Finished: 1 done$/);
         await page.click({ selector: ".team-finished .team-link" });
-        // Only the finished one has × once its report reaches Pi; the working one has Stop.
+        // Only the finished one has × once its report reaches Pi (it is a row with "report on its way" until then, and a
+        // line under Finished after); the working one has Stop.
         await see(
-            `return JSON.stringify(document.querySelectorAll(".agent-hide").length > 0)`,
-            "Hide once reported",
+            `return JSON.stringify([...document.querySelectorAll(".team-fin-item")].some((line) => line.querySelector(".team-fin-name")?.textContent.trim() === "quick" && line.querySelector(".agent-hide") !== null))`,
+            "quick's line under Finished, with its ×",
         );
         assert.equal(
             await inPage<string[]>(
@@ -254,6 +311,114 @@ test(
         const slow = (await app.harness.snapshot(SubagentsDoc, id, context))!.agents.slow!;
 
         await app.commands.abort(slow.conversationId, owner(app));
+    },
+);
+
+test(
+    "the bar and board name each subagent's computer, with an arrow before one that is not its session's",
+    real,
+    async () => {
+        const id = await started(0);
+
+        await says(".agents-count", /^1 works$/);
+        const { quick, slow } = (await app.harness.snapshot(SubagentsDoc, id, context))!.agents;
+        const quickId = Number(quick!.conversationId);
+        const slowId = Number(slow!.conversationId);
+
+        await app.harness.commit(async (tx) => {
+            (await tx.doc(SubagentsDoc, id)).agents.quick!.place = {
+                computer: laptop,
+                permission: "test",
+            };
+        }, context);
+        await see(
+            `const { store } = await import("/store.js"); return JSON.stringify(store.state.view.conversation?.id === ${Number(id)} && store.state.view.subagents.some((agent) => agent.name === "quick" && agent.computer?.name === "Laptop" && agent.computer.other === true))`,
+            "the session view naming the offline computer",
+        );
+        // The one at work has a row and the finished one a line under Finished: each names its computer after its model.
+        await settled();
+        await page.click({ selector: ".agents-summary" });
+        await says(".team-finished-words", /^Finished: 1 done$/);
+        await page.click({ selector: ".team-finished .team-link" });
+        const pill = `.team-fin-row[data-peek="${quickId}"] .agent-model + .agent-computer`;
+        const local = `.agent-row[data-peek="${slowId}"] .agent-model + .agent-computer`;
+
+        await says(pill, /^↗ Laptop$/);
+        assert.equal(await textOf(local), "This server");
+        assert.equal(
+            await inPage<string>(`return JSON.stringify(document.querySelector('${pill}').title)`),
+            "Runs on Laptop",
+        );
+        // On a phone the line still has its name, and nothing of it runs out of the bar.
+        const fits = await inPage<{ name: number; inside: boolean }>(`
+            const line = document.querySelector('.team-fin-row[data-peek="${quickId}"]');
+            const bar = document.querySelector(".agents-bar").getBoundingClientRect();
+            return JSON.stringify({
+                name: line.querySelector(".team-fin-name").getBoundingClientRect().width,
+                inside: [...line.children].every((part) => part.getBoundingClientRect().right <= bar.right + 0.5),
+            });
+        `);
+
+        assert.ok(fits.name >= 40, `the finished line keeps room for its name: ${fits.name}px`);
+        assert.equal(fits.inside, true, "the finished line stays inside the bar on a phone");
+        await shot("4-computers-phone");
+        await page.setViewport({ ...VIEWPORTS.desktop, width: 1280 });
+
+        for (const [selector, where] of [
+            [pill, "line"],
+            [local, "row"],
+        ] as const) {
+            const style = await inPage<{ samePill: boolean; inheritsFont: boolean }>(`
+                const tag = document.querySelector('${selector}');
+                const model = getComputedStyle(tag.previousElementSibling);
+                const computer = getComputedStyle(tag);
+                return JSON.stringify({
+                    samePill: ["borderRadius", "paddingInline", "whiteSpace", "textOverflow"].every((key) => computer[key] === model[key]),
+                    inheritsFont: computer.fontFamily === getComputedStyle(tag.parentElement).fontFamily,
+                });
+            `);
+
+            assert.equal(
+                style.samePill,
+                true,
+                `the computer uses the model's pill rules in a ${where}`,
+            );
+            assert.equal(style.inheritsFont, true, `the computer uses the ${where}'s font`);
+        }
+
+        // The layout changed with the size: the shot waits for it.
+        await settled();
+        await shot("5-computers-desktop");
+        await app.commands.abort(slow!.conversationId, owner(app));
+        await settled();
+        await clickNavigation(page, { selector: '.desktop-rail [data-nav="activity"]' });
+        await clickNavigation(page, { row: "Subagents" });
+
+        const pick = async (agent: number, name: string, detail: string) => {
+            const cell = `.board-cell[data-agent="${agent}"]`;
+
+            await see(`return JSON.stringify(document.querySelector('${cell}') !== null)`, cell);
+            await page.evaluate(`document.querySelector('${cell}').click(); return "true"`);
+            await says(`${detail} .board-detail-name`, new RegExp(`^${name}$`));
+        };
+
+        await pick(quickId, "quick", ".board-detail");
+        assert.deepEqual(
+            await inPage<string[]>(`
+            const computer = document.querySelector(".board-facts .board-computer");
+            return JSON.stringify(computer ? [computer.previousElementSibling.previousElementSibling.textContent.trim(), computer.previousElementSibling.textContent.trim(), computer.textContent.trim()] : []);
+        `),
+            ["faux-1", "Computer", "↗ Laptop"],
+            "the computer is after the model in the detail grid",
+        );
+        await pick(slowId, "slow", ".board-detail");
+        assert.equal(await textOf(".board-facts .board-computer"), "This server");
+
+        await page.setViewport(VIEWPORTS.mobile);
+        await pick(quickId, "quick", ".board-bar");
+        assert.equal(await textOf(".board-bar-session .board-model:last-child"), "· ↗ Laptop");
+        await pick(slowId, "slow", ".board-bar");
+        assert.equal(await textOf(".board-bar-session .board-model:last-child"), "· This server");
     },
 );
 
@@ -315,19 +480,31 @@ test(
     "a person's message that looks like a report is theirs: a steer in the queue, a message in the conversation",
     real,
     async () => {
-        const id = await started(6);
-        const lookalike = "[subagent zed answered, no reply needed] this is my own message";
+        // The parent works until the steer is queued beside the report: a fixed sleep let a late report reach an idle
+        // parent at once, with no queue row to see.
+        const gate = join(mkdtempSync(join(root, "report-gate-")), "go");
 
-        await says(".queued-mode", /^Report/);
-        await app.commands.submit(id, owner(app), {
-            text: lookalike,
-            requestId: `own-${id}`,
-            mode: "steer",
-        });
-        await see(
-            `return JSON.stringify([...document.querySelectorAll(".queued")].some((row) => row.textContent.includes("this is my own message") && row.querySelector(".queued-mode").textContent.trim().startsWith("Steer")))`,
-            "the look-alike as a steer",
-        );
+        parentGate = gate;
+
+        try {
+            const id = await started(0);
+            const lookalike = "[subagent zed answered, no reply needed] this is my own message";
+
+            await says(".queued-mode", /^Report/);
+            await app.commands.submit(id, owner(app), {
+                text: lookalike,
+                requestId: `own-${id}`,
+                mode: "steer",
+            });
+            await see(
+                `return JSON.stringify([...document.querySelectorAll(".queued")].some((row) => row.textContent.includes("this is my own message") && row.querySelector(".queued-mode").textContent.trim().startsWith("Steer")))`,
+                "the look-alike as a steer",
+            );
+        } finally {
+            parentGate = undefined;
+            writeFileSync(gate, "");
+        }
+
         // Once Pi has it, it shows as the person's message, not as a report card.
         await see(
             `return JSON.stringify([...document.querySelectorAll(".prompt")].some((prompt) => prompt.textContent.includes("this is my own message")))`,
@@ -472,6 +649,79 @@ test(
 );
 
 test(
+    "back from a subagent opened from the work bar, its list shows again unfolded where it was scrolled",
+    real,
+    async () => {
+        parentSleep = 0;
+        const id = await newSession(app);
+
+        await page.setViewport(VIEWPORTS.mobile);
+        await page.navigate(`${base}/s/${id}`);
+        await see(
+            `return JSON.stringify(document.querySelector(".composer textarea") !== null)`,
+            "the session",
+        );
+        await app.commands.submit(id, owner(app), {
+            text: "orchestrate many",
+            requestId: `many-${id}`,
+        });
+        await says(".agents-count", new RegExp(`^${MANY} work$`), 20_000);
+        await settled();
+        await page.click({ selector: ".agents-summary" });
+        await see(
+            `return JSON.stringify(document.querySelectorAll(".agents-list .agent-row").length === ${MANY})`,
+            "a row for each subagent",
+        );
+        // Part way down a list longer than it shows: not its top, not its end.
+        const list = `document.querySelector(".dock .agents-bar.open .agents-list")`;
+        const top = await inPage<number>(`
+            const list = ${list};
+            list.scrollTop = Math.round((list.scrollHeight - list.clientHeight) / 2);
+            return JSON.stringify(list.scrollTop);
+        `);
+
+        assert.ok(top > 20, `the list scrolls (${top} px)`);
+        // A row in sight, tapped where it is, so nothing scrolls it into view first.
+        const row = await inPage<{ id: number; x: number; y: number }>(`
+            const list = ${list};
+            const box = list.getBoundingClientRect();
+            const row = [...list.querySelectorAll(".agent-row")].find((each) => {
+                const at = each.getBoundingClientRect();
+                return at.top >= box.top && at.bottom <= box.bottom;
+            });
+            const at = row.querySelector(".agent-open").getBoundingClientRect();
+            return JSON.stringify({ id: Number(row.dataset.peek), x: at.left + at.width / 2, y: at.top + at.height / 2 });
+        `);
+
+        await settled();
+        await page.click({ x: row.x, y: row.y });
+        await see(
+            `return JSON.stringify(location.pathname === "/s/${row.id}" && document.querySelector(".composer textarea") !== null)`,
+            "the subagent's session",
+        );
+        await page.evaluate(`history.back(); return "true"`);
+        await see(
+            `return JSON.stringify(location.pathname === "/s/${Number(id)}" && ${list} !== null)`,
+            "the main session, its work bar unfolded",
+        );
+        await settled();
+        assert.equal(
+            await inPage<number>(`return JSON.stringify(${list}.scrollTop)`),
+            top,
+            "the list where it was scrolled",
+        );
+
+        const agents = (await app.harness.snapshot(SubagentsDoc, id, context))!.agents;
+
+        await Promise.all(
+            Object.values(agents).map((agent) =>
+                app.commands.abort(agent!.conversationId, owner(app)),
+            ),
+        );
+    },
+);
+
+test(
     "a working subagent shows its model in the top bar on a phone; a tap opens the model sheet",
     real,
     async () => {
@@ -530,6 +780,7 @@ test(
             `return JSON.stringify((await import("/store.js")).store.state.board === "running" && document.querySelector(".running-board") !== null)`,
             "the Running now board",
         );
+        await timelineOpen();
         await see(
             `return JSON.stringify(document.querySelectorAll(".rb-timeline .rb-pin.repeat").length > 1)`,
             "the repeat's times on the timeline",
@@ -547,6 +798,8 @@ test(
         );
         await settled();
         await page.click({ selector: "[data-part='running-schedule'] .button.danger" });
+        // 0.35 asks first in place (`Confirm`, a back layer): a tap right after one that opened it is held back.
+        await settled();
         await page.click({ selector: "[data-part='running-schedule'] .button.danger" });
         await see(
             `return JSON.stringify(document.querySelector(".rb-sched") === null)`,
@@ -590,6 +843,7 @@ test(
         await settled();
         await clickNavigation(page, { selector: '.desktop-rail [data-nav="activity"]' });
         await clickNavigation(page, { row: "Running now" });
+        await timelineOpen();
         await see(
             `return JSON.stringify(document.querySelectorAll(".rb-timeline .rb-pin.repeat").length > 1)`,
             "the repeat's times on the timeline",

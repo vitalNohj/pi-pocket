@@ -5,13 +5,14 @@
 // left, what it does now (its peek), what waits there, a Stop that asks once, and a call answered in place. Finished
 // work (done, stopped, a failure dealt with) is one line at the end, with Show and Clear. Finished subagents stay
 // available until put away; the bar goes away when no work needs it.
-import { useEffect, useRef, useState } from "preact/hooks";
-import { nowDoing } from "./agent-now.js";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { nowDoing, stepText } from "./agent-now.js";
 import { useOnScreen, wholeOnTile } from "./peeks.js";
 import { receiverName } from "./report-names.js";
 import { fromServer } from "./seen.js";
 import { dismissFailures, needOf } from "./sessions.js";
 import {
+    computerText,
     dismiss,
     hide,
     newest,
@@ -31,6 +32,7 @@ import {
     openSheet,
     store,
 } from "./store.js";
+import { openApproval } from "./transcript-approvals.js";
 import { clockTime, formatDuration, html, Icon, Spinner, timeAgo } from "./ui.js";
 import { managesServer, sessionReadEvents } from "./store.js";
 
@@ -44,6 +46,29 @@ const ROW_CAP = 10;
 const FINISHED_SHOWN = 5;
 
 const formatSpend = (amount) => `$${amount.toFixed(2)}`;
+
+/**
+ * Where each session's unfolded list was, in this tab: `{ top, all, finished }`, its scroll, Show all, and Finished's
+ * Show. A row opened leaves the session, and its message box with the bar goes; back there, the list shows as it was.
+ */
+const places = new Map();
+const placeOf = (id) => places.get(id) ?? {};
+const keepPlace = (id, change) => places.set(id, { ...placeOf(id), ...change });
+
+/** Unfold or fold a session's bar. Each session keeps its own, so back from a row it opened shows it unfolded. */
+export function unfold(id, open) {
+    if (!open) {
+        // Folded by a person: unfolded again, it starts at the top, Finished folded, as the list that goes with it does.
+        // Show all is the bar's, which stays: it keeps it, and so does its place.
+        keepPlace(id, { top: 0, finished: false });
+    }
+
+    store.set((state) => {
+        const { [id]: _was, ...rest } = state.teamOpen;
+
+        return { teamOpen: open ? { ...rest, [id]: true } : rest };
+    });
+}
 
 const readMarks = (key) => {
     try {
@@ -118,7 +143,8 @@ const look = (state) => (state === "queued" ? "in-queue" : state);
 const RANK = { waiting: 0, working: 1, queued: 2, failed: 3, stopped: 4, done: 5 };
 const MARKS = { waiting: "!", failed: "×", stopped: "■", done: "✓" };
 const COUNTS = {
-    waiting: (n) => (n === 1 ? "1 waits for you" : `${n} wait for you`),
+    waiting: (n, steer = true) =>
+        steer ? (n === 1 ? "1 waits for you" : `${n} wait for you`) : `${n} waiting`,
     working: (n) => (n === 1 ? "1 works" : `${n} work`),
     queued: (n) => `${n} queued`,
     jobs: (n) => (n === 1 ? "1 runs a job" : `${n} run jobs`),
@@ -141,9 +167,9 @@ function stepOf(session, state) {
         return undefined;
     }
 
-    return step.eta === undefined
-        ? { text: step.text, at: step.at }
-        : { text: step.text, at: step.at, eta: step.eta };
+    const text = stepText(step.text);
+
+    return step.eta === undefined ? { text, at: step.at } : { text, at: step.at, eta: step.eta };
 }
 
 /** The minutes left of a step, as the row draws it: overdue steps show "+Xm over" once past 2 minutes. */
@@ -441,7 +467,7 @@ function Approval({ approval, session }) {
     const open = html`<button
         class="button small primary"
         title="See it where it waits"
-        onClick=${() => navigate(approval.conversationId)}
+        onClick=${(event) => openApproval(approval, event)}
     >
         Open
     </button>`;
@@ -504,6 +530,15 @@ function WhenOf({ item }) {
     return `${state} ${ago(ended)}`.trim();
 }
 
+function AgentComputer({ agent }) {
+    return (
+        agent.computer &&
+        html`<span class="agent-computer" title=${`Runs on ${agent.computer.name}`}>
+            ${computerText(agent)}
+        </span>`
+    );
+}
+
 function ItemRow({ item }) {
     const { kind, state, session, agent, step } = item;
     const [confirming, setConfirming] = useState(false);
@@ -521,7 +556,9 @@ function ItemRow({ item }) {
             ? [
                   session.queued > 0 && plural(session.queued, "message waits", "messages wait"),
                   activeJobs > 0 && plural(activeJobs, "job runs", "jobs run"),
-                  queuedCount > 0 && plural(queuedCount, "heavy job queued", "heavy jobs queued"),
+                  queuedCount > 0 &&
+                      state !== "queued" &&
+                      plural(queuedCount, "heavy job queued", "heavy jobs queued"),
                   session.spend >= 0.01 && formatSpend(session.spend),
               ].filter(Boolean)
             : [];
@@ -587,6 +624,7 @@ function ItemRow({ item }) {
                             ${item.title}
                         </span>
                         ${kind === "subagent" && html`<${SubagentModel} agent=${agent} />`}
+                        ${kind === "subagent" && html`<${AgentComputer} agent=${agent} />`}
                         <span class="agent-when"><${WhenOf} item=${item} /></span>
                         ${
                             agent?.reporting &&
@@ -665,13 +703,13 @@ function ItemRow({ item }) {
             ${
                 stoppable &&
                 html`<button
-                    class="icon-button agent-stop"
+                    class="agent-stop"
                     aria-label=${stopLabel}
                     aria-expanded=${confirming}
-                    title="Stop"
                     onClick=${() => setConfirming(!confirming)}
                 >
                     <${Icon} name="stop" size=${13} />
+                    <span>Stop</span>
                 </button>`
             }
         </div>
@@ -721,15 +759,20 @@ function ItemRow({ item }) {
     </div>`;
 }
 
+const STOPPED_BY = {
+    lead: " · stopped by its lead",
+    deadline: " · no progress",
+    spend: " · spend limit",
+    access: " · lost access",
+};
+
 /** A finished one, in a line: its mark, its name, and when it ended. */
 function FinishedRow({ item }) {
     const stop = item.session?.stopped;
     const who =
         stop?.by === "person" && stop.who
             ? ` · stopped by ${stop.who}`
-            : stop?.by === "lead"
-              ? " · stopped by its lead"
-              : "";
+            : (STOPPED_BY[stop?.by] ?? "");
 
     return html`<div class="team-fin-item">
         <button
@@ -748,6 +791,7 @@ function FinishedRow({ item }) {
                 ${item.title}${who}
             </span>
             ${item.agent && html`<${SubagentModel} agent=${item.agent} />`}
+            ${item.agent && html`<${AgentComputer} agent=${item.agent} />`}
             <span class="team-fin-when"><${WhenOf} item=${item} /></span>
         </button>
         ${
@@ -768,8 +812,18 @@ function FinishedRow({ item }) {
 const openBoard = () => store.set({ board: "subagents", boardAgents: null });
 
 /** The line for finished work: how much, Show for the newest, and Clear for this browser. */
-function Finished({ items, onClear }) {
-    const [shown, setShown] = useState(false);
+function Finished({ items, onClear, conversationId }) {
+    const [shown, setShownState] = useState(() => placeOf(conversationId).finished === true);
+    const list = useRef(null);
+    // Only a press scrolls the list into view: one shown again as the session opens stays where it is.
+    const pressed = useRef(false);
+
+    const setShown = (value) => {
+        keepPlace(conversationId, { finished: value });
+        pressed.current = value;
+        setShownState(value);
+    };
+
     const count = (state) => items.filter((item) => item.state === state).length;
     const words = ["done", "stopped", "failed"]
         .filter((state) => count(state) > 0)
@@ -777,6 +831,13 @@ function Finished({ items, onClear }) {
         .join(" · ");
     const newestFirst = [...items].sort((a, b) => b.changed - a.changed);
     const rest = items.length - FINISHED_SHOWN;
+
+    useEffect(() => {
+        if (shown && pressed.current) {
+            pressed.current = false;
+            list.current?.scrollIntoView({ block: "nearest" });
+        }
+    }, [shown]);
 
     return html`<div class="team-finished" data-part="work-finished">
         <div class="team-finished-line">
@@ -798,7 +859,7 @@ function Finished({ items, onClear }) {
         </div>
         ${
             shown &&
-            html`<div class="team-fin-list">
+            html`<div class="team-fin-list" ref=${list}>
                 ${newestFirst
                     .slice(0, FINISHED_SHOWN)
                     .map((item) => html`<${FinishedRow} key=${item.key} item=${item} />`)}
@@ -873,7 +934,7 @@ function BarSummary({
         class="agents-summary"
         aria-label=${label}
         aria-expanded=${open}
-        onClick=${() => store.set({ teamOpen: open ? null : conversationId })}
+        onClick=${() => unfold(conversationId, !open)}
     >
         <span class="agents-dots" aria-hidden="true">
             ${rows.slice(0, 6).map(
@@ -906,8 +967,17 @@ function BarSummary({
 /** The bar, while it shows: watches its rows for peeks; leaf components tick their own elapsed clocks. */
 function Bar({ rows, finished, open, held, teamSpend, onClear }) {
     const box = useRef(null);
-    const [showAll, setShowAll] = useState(false);
+    const list = useRef(null);
+    const conversationId = store.state.conversationId;
+    const [showAll, setShowAllState] = useState(() => placeOf(conversationId).all === true);
+
+    const setShowAll = (value) => {
+        keepPlace(conversationId, { all: value });
+        setShowAllState(value);
+    };
+
     const live = rows.filter((row) => LIVE.has(row.state));
+    const listed = open && (rows.length > 0 || finished.length > 0);
 
     // A worker that ended while its jobs run counts as running a job: its row keeps its own state.
     const kindOf = (row) => {
@@ -922,7 +992,7 @@ function Bar({ rows, finished, open, held, teamSpend, onClear }) {
     const summary =
         ["waiting", "working", "queued", "jobs", "failed", "reporting"]
             .filter((kind) => count(kind) > 0)
-            .map((kind) => COUNTS[kind](count(kind)))
+            .map((kind) => COUNTS[kind](count(kind), canSteer()))
             .join(" · ") ||
         (finished.length > 0 ? plural(finished.length, "finished", "finished") : "Work bar");
     const waiting = count("waiting") > 0;
@@ -935,10 +1005,16 @@ function Bar({ rows, finished, open, held, teamSpend, onClear }) {
     const named = rows.find((row) => row.state === "waiting") ?? stepped[0] ?? newestFirst[0];
     const oldest = Math.min(...working.map((row) => row.started).filter((at) => at !== undefined));
     const hasOldest = Number.isFinite(oldest);
-    const conversationId = store.state.conversationId;
     const visibleRows = showAll || rows.length <= ROW_CAP ? rows : rows.slice(0, ROW_CAP);
 
     useOnScreen(box);
+
+    // The list shown again (back in the session, or the bar back with its rows) is where it was left.
+    useLayoutEffect(() => {
+        if (listed && list.current) {
+            list.current.scrollTop = placeOf(conversationId).top ?? 0;
+        }
+    }, [listed]);
 
     const tool = named?.agent?.approval?.tool;
     const namedWords =
@@ -974,9 +1050,13 @@ function Bar({ rows, finished, open, held, teamSpend, onClear }) {
         </div>
         ${held && html`<${Held} why=${held} />`}
         ${
-            open &&
-            (rows.length > 0 || finished.length > 0) &&
-            html`<div class="agents-list">
+            listed &&
+            html`<div
+                class="agents-list"
+                ref=${list}
+                onScroll=${(event) =>
+                    keepPlace(conversationId, { top: event.currentTarget.scrollTop })}
+            >
                 ${visibleRows.map((row) => html`<${ItemRow} key=${row.key} item=${row} />`)}
                 ${
                     rows.length > ROW_CAP &&
@@ -989,7 +1069,14 @@ function Bar({ rows, finished, open, held, teamSpend, onClear }) {
                         </button>
                     </div>`
                 }
-                ${finished.length > 0 && html`<${Finished} items=${finished} onClear=${onClear} />`}
+                ${
+                    finished.length > 0 &&
+                    html`<${Finished}
+                        items=${finished}
+                        onClear=${onClear}
+                        conversationId=${conversationId}
+                    />`
+                }
             </div>`
         }
     </div>`;
@@ -1034,7 +1121,7 @@ export function TeamBar() {
         finished=${finished}
         held=${held}
         teamSpend=${teamSpend}
-        open=${teamOpen === conversationId}
+        open=${teamOpen[conversationId] === true}
         onClear=${() => {
             writeMark(
                 CLEARED_KEY,

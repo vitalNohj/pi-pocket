@@ -79,10 +79,10 @@ export function forModel(mime: string, size: number): boolean {
  * An image file for the model, at most 2000 pixels a side as Pi's read tool sends images: models refuse bigger ones once
  * a conversation holds many, and then every request fails until they leave its context. A HEIC or
  * HEIF photo is made JPEG first. The note says what differs from the file: the format, then the
- * size in the words of Pi's read tool.
+ * size in the words of Pi's read tool. Accept bytes directly so images on another computer need no server path.
  */
-/** An image from bytes, including one read from another computer. */
-export async function modelImageOf(bytes: Uint8Array, mimeType: string): Promise<ModelImage> {
+export async function modelImageOf(original: Uint8Array, mimeType: string): Promise<ModelImage> {
+    let bytes = original;
     let type = mimeType;
 
     if (HEIC_TYPES.has(mimeType)) {

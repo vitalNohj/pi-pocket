@@ -44,41 +44,42 @@ for (const [at, start] of ["a session", "the list"].entries()) {
         const alive = await page.evaluate(`
             const { navigate, store } = await import("/store.js");
             const ids = ${JSON.stringify(ids)};
-            const drawn = (read) => new Promise((resolve) => {
-                const frame = () => {
-                    const value = read();
-
-                    if (value) {
-                        resolve(value);
-                    } else {
-                        requestAnimationFrame(frame);
-                    }
-                };
-
-                frame();
-            });
             const refs = [];
+            const until = async (check, what) => {
+                const end = performance.now() + 10_000;
 
-            await drawn(() => store.state.connection === 'open' && store.state.sessionsLoaded);
+                for (;;) {
+                    const state = check();
+                    if (state) { return state; }
+                    if (performance.now() > end) { throw new Error("Timed out waiting for " + what); }
+                    await new Promise((resolve) => requestAnimationFrame(resolve));
+                }
+            };
+            const scroller = (index) => {
+                const transcript = document.querySelector('main.scroller [data-part="transcript"]');
+
+                return store.state.view?.conversation?.id === ids[index] &&
+                    transcript?.textContent.includes('hello ' + index) &&
+                    transcript.closest('main.scroller');
+            };
+            const list = () => store.state.conversationId === null &&
+                document.querySelector(':is(.sidebar, .home-list) .session-row[data-id="${ids[0]}"]');
+
+            await until(() => store.state.connection === "open" && store.state.sessionsLoaded &&
+                ${at === 0 ? "scroller(0)" : "list()"}, "the initial ${start}");
 
             for (let at = 0; at <= 50; at++) {
                 const index = at % ids.length;
                 const id = ids[index];
 
                 navigate(id);
-                const scroller = await drawn(() => {
-                    const transcript = document.querySelector('main.scroller [data-part="transcript"]');
-
-                    return store.state.view.conversation?.id === id &&
-                        transcript?.textContent.includes('hello ' + index) &&
-                        transcript.closest('main.scroller');
-                });
+                const node = await until(() => scroller(index), "the transcript for session " + id);
 
                 if (refs.at(-1)?.deref()?.isConnected) {
                     throw new Error('The previous transcript has not detached');
                 }
 
-                refs.push(new WeakRef(scroller));
+                refs.push(new WeakRef(node));
             }
 
             // Collect in its own task so the stack of the running script does not keep DOM wrappers alive.

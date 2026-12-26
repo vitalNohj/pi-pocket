@@ -416,6 +416,8 @@ test(
     async (t) => {
         let connections = 0;
         let fake: ReturnType<typeof context>;
+        const firstStoreStarted = Promise.withResolvers<void>();
+        const filteredAck = Promise.withResolvers<void>();
         const mock = await mockServer(
             (request) => {
                 if (request.url!.endsWith("auth.test")) {
@@ -437,8 +439,8 @@ test(
                 socket.onMessage((data) => {
                     const id = (data as { envelope_id: string }).envelope_id;
 
-                    if (id === "disconnect") {
-                        return;
+                    if (id === "filtered") {
+                        filteredAck.resolve();
                     }
 
                     if (id === "last") {
@@ -461,31 +463,49 @@ test(
                     };
 
                     send("message", base);
-                    send("duplicate", { ...base, type: "app_mention" });
-                    send("filtered", { ...base, channel: "OTHER" });
-                    send("subtype", { ...base, subtype: "message_changed" });
-                    send("bot", { ...base, bot_id: "B" });
-                    send("thread", {
-                        ...base,
-                        ts: "123.2",
-                        thread_ts: "100.1",
-                        subtype: "thread_broadcast",
-                        text: "normal",
+                    void firstStoreStarted.promise.then(() => {
+                        send("duplicate", { ...base, type: "app_mention" });
+                        send("filtered", { ...base, channel: "OTHER" });
+                        send("subtype", { ...base, subtype: "message_changed" });
+                        send("bot", { ...base, bot_id: "B" });
+                        send("thread", {
+                            ...base,
+                            ts: "123.2",
+                            thread_ts: "100.1",
+                            subtype: "thread_broadcast",
+                            text: "normal",
+                        });
+                        send("last", { ...base, ts: "123.3", text: "dm", channel_type: "im" });
                     });
-                    send("last", { ...base, ts: "123.3", text: "dm", channel_type: "im" });
                 } else {
                     socket.send({ type: "hello", envelope_id: "resumed" });
                 }
             },
         );
 
-        cleanup(t, mock);
         fake = context({
             apiUrl: mock.url,
             appToken: "xapp-fake",
             botToken: "xoxb-fake",
             channels: "C",
         });
+        const emit = fake.context.emit;
+
+        fake.context.emit = async (batch) => {
+            // Send the other envelopes while the first event's storage is still pending.
+            if (fake.events.length === 0) {
+                firstStoreStarted.resolve();
+                await filteredAck.promise;
+            }
+
+            await emit(batch);
+        };
+
+        t.after(() => {
+            fake.controller.abort();
+            filteredAck.resolve();
+        });
+        cleanup(t, mock);
         await slack.run!(fake.context);
         await Promise.all(mock.sockets.map((socket) => socket.closed));
         assert.equal(connections, 2);
@@ -501,7 +521,7 @@ test(
         // A thread reply answers the thread's first message, in the id `reply` returns; a top-level message answers none.
         assert.equal(fake.events[2]!.replyTo, "C:100.1");
         assert.equal(fake.events[0]!.replyTo, undefined);
-        // Every envelope is acknowledged; one with an event only after the relay stored it, so filtered ones go first.
+        // Every envelope is acknowledged, but the first event must wait for its storage to finish.
         const acks = (mock.sockets[0]!.received as { envelope_id: string }[]).map(
             (ack) => ack.envelope_id,
         );

@@ -13,8 +13,10 @@ import {
     defineExtension,
     defineTool,
     hook,
+    type PromptSection,
     section,
     type ToolRegistration,
+    wrapSection,
     wrapTool,
 } from "@earendil-works/pi-durable";
 import type { PrWatch, RepoEvent, Schedule } from "../docs.ts";
@@ -26,6 +28,7 @@ import type { ExtensionWeb, PocketHost } from "../host.ts";
 import { withoutInline } from "./artifacts.ts";
 import {
     ago,
+    PIP_COMPUTERS_EXTENSION,
     PIP_EXTENSION,
     PIP_NAME,
     type PipSession,
@@ -210,6 +213,8 @@ function sessionLine(
         `#${String(session.id)} ${quoted(session.title)}`,
         session.state,
         snippet(session.folder, 300) +
+            // A session that is not on this server: its folder is one there.
+            (session.computer === undefined ? "" : ` on ${snippet(session.computer, 120)}`) +
             (session.branch === undefined ? "" : ` ⎇ ${snippet(session.branch, 120)}`),
         session.model === undefined ? undefined : snippet(session.model, 120),
         session.subagents === undefined || session.subagents === ""
@@ -409,43 +414,52 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
     const github =
         typeof host.pip.watchPr === "function" && typeof host.pip.addRepoWatch === "function";
 
+    // What session_start takes: PiP's part for other computers (`PipComputers`, below) offers the same with `computer`.
+    const starting = {
+        message: opt(str({ description: "The task for Pi in the new session, self-contained" })),
+        folder: opt(str({ description: "Absolute or ~/ path of the folder to work in" })),
+        repo: opt(
+            str({
+                description:
+                    "Instead of folder: a GitHub repository (owner/name, or its address) to work in: its checkout on this machine, or a fresh clone",
+            }),
+        ),
+        title: opt(
+            str({
+                description: "A short title; without one, the first message names it",
+            }),
+        ),
+        worktree: opt(
+            bool({
+                description:
+                    "Work in a git worktree of its own, on a new branch, apart from the folder",
+            }),
+        ),
+        model: opt(
+            str({
+                description:
+                    "Only a model your person named for this, as provider/model. Otherwise leave it out: the session starts on the default model.",
+            }),
+        ),
+        report,
+    };
+    const startingElsewhere = obj(
+        {
+            ...starting,
+            computer: opt(str({ description: "A computer's name; left out: this server" })),
+        },
+        { open: true },
+    );
+    // PiP's part for other computers needs a server that has it: one started before it came gets it at its restart.
+    const placing =
+        typeof (host.pip as Partial<PocketHost["pip"]>).computers === "function" &&
+        typeof (host.pip as Partial<PocketHost["pip"]>).computersLine === "function";
+
     const start = defineTool({
         name: "session_start",
         description:
             "Delegate requested hands-on work to Pi in a new session, with a self-contained first message. Use this when the task needs tools you do not have yourself; the person need not explicitly ask for a new session. Without a message, just creates the session. The folder defaults to the server's default folder; pick one from the folders the sessions tool lists, or any folder on this machine.",
-        parameters: obj(
-            {
-                message: opt(
-                    str({ description: "The task for Pi in the new session, self-contained" }),
-                ),
-                folder: opt(str({ description: "Absolute or ~/ path of the folder to work in" })),
-                repo: opt(
-                    str({
-                        description:
-                            "Instead of folder: a GitHub repository (owner/name, or its address) to work in: its checkout on this machine, or a fresh clone",
-                    }),
-                ),
-                title: opt(
-                    str({
-                        description: "A short title; without one, the first message names it",
-                    }),
-                ),
-                worktree: opt(
-                    bool({
-                        description:
-                            "Work in a git worktree of its own, on a new branch, apart from the folder",
-                    }),
-                ),
-                model: opt(
-                    str({
-                        description:
-                            "Only a model your person named for this, as provider/model. Otherwise leave it out: the session starts on the default model.",
-                    }),
-                ),
-                report,
-            },
-            { open: true },
-        ),
+        parameters: obj(starting, { open: true }),
         // Safe to run again: the session it made is kept with the call, and its message and follow are the call's.
         replay: "safe",
         execute: async (args, api, context) => {
@@ -459,7 +473,8 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
             let id = await api.memo<number>("pip.session", context);
 
             if (id === undefined) {
-                const made = await host.pip.start(api.conversationId, args);
+                // Stop ends the wait for another computer's answer, and for an approval there.
+                const made = await host.pip.start(api.conversationId, args, context.abortSignal);
 
                 id = await api.memo("pip.session", Number(made), context);
             }
@@ -617,7 +632,7 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
             { open: true },
         ),
         replay: "safe",
-        execute: async (args, api) => {
+        execute: async (args, api, context) => {
             if (args.action === "list") {
                 const items = await host.pip.schedules(api.conversationId, args.session);
 
@@ -645,12 +660,15 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                 throw new Error("add needs when and message.");
             }
 
+            // A stopped call saves no schedule: checked now, and again by the commit, which takes the call's context.
+            context.abortSignal?.throwIfAborted();
             const added = await host.pip.schedule(
                 api.conversationId,
                 args.session,
                 args.when,
                 args.message,
                 key(api),
+                context,
             );
 
             return reply(
@@ -751,7 +769,7 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
         // Safe to run again: an add finds the watch this very call made, list only reads, and removing one that is gone
         // changes nothing.
         replay: "safe",
-        execute: async (args, api) => {
+        execute: async (args, api, context) => {
             if (args.action === "list") {
                 const watches = await host.pip.repoWatches(api.conversationId);
 
@@ -791,6 +809,8 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                 );
             }
 
+            // A stopped call saves no watch: checked now, and again by the commit, which takes the call's context.
+            context.abortSignal?.throwIfAborted();
             const added = await host.pip.addRepoWatch(
                 api.conversationId,
                 {
@@ -803,6 +823,7 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                     ...(args.to === undefined ? {} : { to: args.to }),
                 },
                 key(api),
+                context,
             );
 
             return reply(
@@ -831,15 +852,18 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
         // Safe to run again: a start finds the watch this very call made, status only reads, and stopping twice is
         // stopping once.
         replay: "safe",
-        execute: async (args, api) => {
+        execute: async (args, api, context) => {
             const link = `/s/${String(args.session)}`;
 
             if (args.action === "start") {
+                // A stopped call starts no watch: checked now, and again by the commit, which takes the call's context.
+                context.abortSignal?.throwIfAborted();
                 const watch = await host.pip.watchPr(
                     api.conversationId,
                     args.session,
                     args.pr,
                     key(api),
+                    context,
                 );
 
                 return reply(
@@ -865,7 +889,43 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
         },
     });
 
-    return defineExtension({
+    const computers = defineTool({
+        name: "computers",
+        description: "List the computers and their load.",
+        parameters: obj({}, { open: true }),
+        replay: "safe",
+        execute: async (_args, api) => {
+            const lines = await host.pip.computers(api.conversationId);
+
+            return reply(lines.length === 0 ? "No other computers." : lines.join("\n"));
+        },
+    });
+
+    // PiP's part for other computers: selected by a PiP only while its person may start sessions on two computers or
+    // more (`pip.ts` `#extensionsFor`). A tool, one parameter, and one line of the prompt, which come and go together;
+    // PiP's rules stay as they are.
+    const PipComputers = defineExtension({
+        name: PIP_COMPUTERS_EXTENSION,
+        tools: [computers],
+        wraps: [
+            wrapTool({ name: "session_start" } as ToolRegistration, (tool) => ({
+                ...tool,
+                parameters: startingElsewhere as never,
+            })),
+            wrapSection("pip_environment", (inner: PromptSection) => ({
+                ...inner,
+                render: async (input, context) => {
+                    const text = await inner.render(input, context);
+                    const line = host.pip.computersLine(input.conversationId);
+
+                    return typeof text !== "string" || line === undefined
+                        ? text
+                        : `${text}\n${line}`;
+                },
+            })),
+        ],
+    });
+    const Pip = defineExtension({
         name: PIP_EXTENSION,
         tasks: [host.pip.task],
         tools: [
@@ -913,4 +973,6 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
             }),
         ],
     });
+
+    return placing ? [Pip, PipComputers] : Pip;
 }

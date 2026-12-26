@@ -15,6 +15,7 @@ import {
     owner,
     root,
     scriptedModel,
+    until,
     work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
@@ -152,8 +153,8 @@ describe("who reaches this machine itself", () => {
         // route, and still start no app-wide session through it.
         const manager = person("Manager", "guest");
 
-        await app.choosePerson(THIS_SERVER, manager.id, true);
-        app.setRight(owner(app), {
+        await app.accessChanges.choosePerson(THIS_SERVER, manager.id, true);
+        app.accessChanges.setRight(owner(app), {
             person: manager.id,
             right: "manages",
             on: true,
@@ -208,9 +209,22 @@ describe("who prompts", () => {
             createdAt: app.now(),
             requestedBy: guest.id,
         };
+        const unattributed: ApprovalRequest = { ...request };
+
+        delete unattributed.requestedBy;
 
         assert.equal(app.cannotAllow(owner(app), request), undefined);
         assert.equal(app.cannotAllow(viewer, request), "You can view this session but not prompt.");
+        // Work has the access of the person it is for (0.31): with nobody, or with someone who no longer steers here,
+        // a call can only be declined, also by who is in charge.
+        assert.equal(
+            app.cannotAllow(owner(app), unattributed),
+            "Nobody is known to have asked for this call. It can only be declined.",
+        );
+        assert.equal(
+            app.cannotAllow(owner(app), { ...request, requestedBy: "nobody-here" }),
+            "The person who requested this call can no longer steer here.",
+        );
     });
 
     it("shows a user typing to Pi, and a viewer only typing in the chat", async () => {
@@ -258,7 +272,7 @@ describe("who prompts", () => {
         app.config.setUsers(THIS_SERVER, [guest.id, viewer.id, other.id]);
         app.accessChanged();
         // The guest shares what they were given here: the words for a viewer are theirs to hear.
-        app.setRight(owner(app), {
+        app.accessChanges.setRight(owner(app), {
             person: guest.id,
             right: "reshares",
             on: true,
@@ -266,13 +280,16 @@ describe("who prompts", () => {
         });
 
         try {
-            await app.giveFolder(guest, THIS_SERVER, other.id, folder, true);
-            await assert.rejects(app.giveFolder(guest, THIS_SERVER, viewer.id, folder, true), {
-                status: 400,
-                message: "Viewer is a viewer, and folders are given to users only.",
-            });
+            await app.accessChanges.giveFolder(guest, THIS_SERVER, other.id, folder, true);
+            await assert.rejects(
+                app.accessChanges.giveFolder(guest, THIS_SERVER, viewer.id, folder, true),
+                {
+                    status: 400,
+                    message: "Viewer is a viewer, and folders are given to users only.",
+                },
+            );
         } finally {
-            app.setRight(owner(app), {
+            app.accessChanges.setRight(owner(app), {
                 person: guest.id,
                 right: "reshares",
                 on: false,
@@ -280,9 +297,9 @@ describe("who prompts", () => {
             });
         }
 
-        await app.setFolderLevel(owner(app), THIS_SERVER, guest.id, folder, "start");
+        await app.accessChanges.setFolderLevel(owner(app), THIS_SERVER, guest.id, folder, "start");
         await assert.rejects(
-            app.setFolderLevel(owner(app), THIS_SERVER, viewer.id, folder, "start"),
+            app.accessChanges.setFolderLevel(owner(app), THIS_SERVER, viewer.id, folder, "start"),
             {
                 status: 400,
                 message:
@@ -290,7 +307,7 @@ describe("who prompts", () => {
             },
         );
 
-        app.setRight(owner(app), {
+        app.accessChanges.setRight(owner(app), {
             person: guest.id,
             right: "wheel",
             on: true,
@@ -298,7 +315,7 @@ describe("who prompts", () => {
         });
         assert.throws(
             () =>
-                app.setRight(owner(app), {
+                app.accessChanges.setRight(owner(app), {
                     person: viewer.id,
                     right: "wheel",
                     on: true,
@@ -450,15 +467,10 @@ describe("what a page is told of a role, so that it compares none", () => {
                 200,
             );
 
-            const deadline = Date.now() + 10_000;
-
-            while (
-                tab.events.filter((each) => each.event === "hello").length === before &&
-                Date.now() < deadline
-            ) {
-                await new Promise((resolve) => setTimeout(resolve, 20));
-            }
-
+            await until(
+                () => tab.events.filter((each) => each.event === "hello").length > before,
+                "the tab's new hello after the role change",
+            );
             const told = tab.last("hello")?.user as Awaited<ReturnType<typeof flags>> & {
                 role: string;
             };
@@ -480,7 +492,7 @@ describe("what a page is told of a role, so that it compares none", () => {
         const mona = person("Mona", "guest");
 
         assert.deepEqual((await flags(mona)).inCharge, []);
-        await app.choosePerson(THIS_SERVER, mona.id, true);
+        await app.accessChanges.choosePerson(THIS_SERVER, mona.id, true);
         assert.equal(
             (
                 await call(owner(app), `runners/${THIS_SERVER}/rights`, {

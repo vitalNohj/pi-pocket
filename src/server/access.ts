@@ -35,8 +35,9 @@ export const NO_CHAT =
     "Chat with one person is for the owner, for users, and for viewers who were given it.";
 
 /** What a person who uses a blocked computer is told (`AccessPolicy.blocked`). */
-export const BLOCKED =
-    "This computer is blocked: the person who linked it is a viewer now. It works again when they are made a user.";
+function blockedText(name: string): string {
+    return `${name} is blocked: the person who linked it is a viewer now. It works again when they are made a user.`;
+}
 
 /**
  * A person as the policy needs them. `rights`: what they were given beyond their role, each declared in `rights.ts`
@@ -62,6 +63,8 @@ export type Computer = {
      * them folders, see every session on it, and are never asked for an approval there.
      */
     linker: string;
+    /** Do not ask for an approval of a new session in a folder given to its starter. */
+    stopAsking?: true;
     /** The people the one in charge chose: they may use it. Viewers among them only see. */
     chosen: readonly string[];
     /**
@@ -95,8 +98,6 @@ export type Computer = {
      * (`overridesTurns`), or to allow a call their own message led to (`allowsOwn`).
      */
     holders(right: ComputerRight): readonly string[];
-    /** Who receives new sessions that `giver` starts here. */
-    sharesNew(giver: string): readonly string[];
 };
 
 /** The facts of a top session (a subagent's are its top session's). */
@@ -134,6 +135,8 @@ export interface AccessFacts {
     /** The current record of a person; undefined once removed. */
     person(id: string): Person | undefined;
     computer(id: string): Computer | undefined;
+    /** A computer's name inside a sentence (`PocketApp.computerName`). */
+    name(id: string): string;
     /** The id of every computer: `THIS_SERVER`, then each linked runner. */
     computers(): readonly string[];
     /** The facts of the top session of `id`, whichever session of its tree `id` names. */
@@ -144,7 +147,9 @@ export interface AccessFacts {
 
 /** May this person work in this folder: at once, after an approval, or not at all. */
 export type FolderDecision =
-    { kind: "allow" } | { kind: "ask" } | { kind: "refuse"; reason: string };
+    | { kind: "allow"; by: string; via: "inCharge" | "stopAsking" }
+    | { kind: "ask" }
+    | { kind: "refuse"; reason: string };
 
 /**
  * Whether `folder` is `given` or inside it, by the path rules of the computer the two are on. Both are real paths
@@ -251,9 +256,17 @@ export class AccessPolicy {
         return this.#facts.session(id);
     }
 
-    /** Who started session `facts`: older sessions, with no starter, are the owner's. */
-    starter(facts: SessionFacts): string {
+    /**
+     * Who started a session, from its facts or its saved record: older sessions, with no starter, are the owner's. The
+     * one rule: nothing else reads `createdBy` with a fallback of its own.
+     */
+    starter(facts: Pick<SessionFacts, "createdBy">): string {
         return facts.createdBy ?? this.#facts.ownerId;
+    }
+
+    /** Who linked computer `id`: the owner for this server, a runner's linker for it; undefined for no such computer. */
+    linkerOf(id: string): string | undefined {
+        return this.#facts.computer(id)?.linker;
     }
 
     // Computers.
@@ -320,6 +333,23 @@ export class AccessPolicy {
     }
 
     /**
+     * Is `person` told of computer `id`: its row in the list of computers, and so its name. This server, which everyone
+     * signed in knows; a runner they may use; and a runner they may unlink, which the owner of Pi Pocket lists without
+     * using it.
+     */
+    lists(person: Pick<Person, "id">, id: string): boolean {
+        return id === THIS_SERVER || this.mayUse(person, id) || this.mayUnlink(person, id);
+    }
+
+    /**
+     * What a refusal to `person` may call computer `id`: its name when they are told of it (`lists`), and "this
+     * computer" otherwise, so a refusal tells nobody the name of a linked computer that their list does not show.
+     */
+    called(person: Pick<Person, "id">, id: string): string {
+        return this.lists(person, id) ? this.#facts.name(id) : "this computer";
+    }
+
+    /**
      * Does `person` prompt on computer `id`: they may use it, and are no viewer. What they have there (their folders,
      * the sessions they see by a folder) follows this, also while the computer is blocked, so a block takes nothing
      * from anyone.
@@ -334,6 +364,41 @@ export class AccessPolicy {
      */
     mayStart(person: Pick<Person, "id">, id: string): boolean {
         return this.#promptsHere(person, id) && !this.blocked(id);
+    }
+
+    /** May `person` still work in `folder` on computer `id`, as a new session of theirs there would (`requireFolder`). */
+    mayWorkIn(person: Pick<Person, "id">, id: string, folder: string): boolean {
+        return this.mayStart(person, id) && this.mayUseFolder(person, id, folder);
+    }
+
+    /**
+     * May work for `people` run on computer `id` now, or why not: the one rule for a session on a runner
+     * (`app.ts` `requireRunnerAccess`, for its starter) and a subagent placed on a computer (`agent-computers.ts`
+     * `requirePlaced`, for its session's starter and the person it works for, in its folder). "removed": a runner no
+     * longer linked here. "blocked" (`blocked`). "person": the first of `people` who may no longer start sessions
+     * there (`mayStart`), or, with `folder`, work in it (`mayWorkIn`). Asked at each use, so a right taken back stops the
+     * work at once.
+     */
+    runRefusal(
+        id: string,
+        people: readonly string[],
+        folder?: string,
+    ): { kind: "removed" } | { kind: "blocked" } | { kind: "person"; person: string } | undefined {
+        if (id !== THIS_SERVER && this.#facts.computer(id) === undefined) {
+            return { kind: "removed" };
+        }
+
+        if (this.blocked(id)) {
+            return { kind: "blocked" };
+        }
+
+        const person = people.find((each) =>
+            folder === undefined
+                ? !this.mayStart({ id: each }, id)
+                : !this.mayWorkIn({ id: each }, id, folder),
+        );
+
+        return person === undefined ? undefined : { kind: "person", person };
     }
 
     /**
@@ -428,7 +493,7 @@ export class AccessPolicy {
 
     /**
      * May `person` allow a call their own message led to on computer `id` while approvals need someone else: who is in
-     * charge of it, and the users they let. A call nobody is known to have asked for stays with who is in charge.
+     * charge of it, and the users they let. A call nobody is known to have asked for is allowed by nobody.
      */
     allowsOwn(person: Pick<Person, "id">, id: string): boolean {
         return this.has(person, "allows", id);
@@ -471,6 +536,20 @@ export class AccessPolicy {
     /** May `person` link computers of their own: the owner, and the guests the owner lets. */
     mayLink(person: Pick<Person, "id">): boolean {
         return this.has(person, "linksRunners");
+    }
+
+    /**
+     * May `person` link runner `id` again, which gives it a new key: its linker alone, while in charge of it and while
+     * they may link computers. Never someone who only manages it: the new key decides which machine its sessions run
+     * on, so linking it again is as much as unlinking it and linking another in its place.
+     */
+    mayRelink(person: Pick<Person, "id">, id: string): boolean {
+        return (
+            id !== THIS_SERVER &&
+            this.mayLink(person) &&
+            this.#facts.computer(id)?.linker === person.id &&
+            this.inCharge(person, id)
+        );
     }
 
     /**
@@ -746,7 +825,7 @@ export class AccessPolicy {
      * May `person` invite someone new: only who the owner lets (`invites`), and then to session `session` alone, who
      * may share it (`mayShare`); to their own sessions, or a folder's, who may start sessions on some computer: this
      * server or a runner, their own or one they were chosen for. Not on this server alone: an invite gives only what
-     * its maker has (`app.ts` `welcome`: the sessions they started, and a computer only where they are in charge of
+     * its maker has (`access-changes.ts` `welcome`: the sessions they started, and a computer only where they are in charge of
      * it), wherever that is. Every invite starts as a viewer (`auth.ts`), so it gives no more. Another device of
      * one's own takes a device link (`auth.ts` `createDeviceLink`), which anyone makes for themselves.
      */
@@ -824,7 +903,7 @@ export class AccessPolicy {
     /**
      * Is `folder` on computer `id` (a real path there) one of `person`'s by the record: in a folder given to them there,
      * while they use the computer; any folder for who is in charge. A viewer's too, who starts nothing there: a session
-     * they started in it, as a user, stays theirs when a folder is taken back (`app.ts` `handOver`).
+     * they started in it, as a user, stays theirs when a folder is taken back (`access-changes.ts` `handOver`).
      */
     holdsFolder(person: Pick<Person, "id">, id: string, folder: string): boolean {
         const current = this.#current(person);
@@ -862,6 +941,28 @@ export class AccessPolicy {
     }
 
     /**
+     * The given folder roots whose sessions `person` may see on computer `id`. Time bounds belong to those roots, not
+     * to the folders inside them. Who is in charge sees every session by that, not by a folder.
+     */
+    seenRoots(person: Pick<Person, "id">, id: string): string[] {
+        const current = this.#current(person);
+        const computer = this.#facts.computer(id);
+
+        if (
+            current === undefined ||
+            computer === undefined ||
+            this.inCharge(current, id) ||
+            !this.mayUse(current, id)
+        ) {
+            return [];
+        }
+
+        const given = computer.given(current.id);
+
+        return computer.sees(current.id).filter((each) => given.includes(each));
+    }
+
+    /**
      * Does `person` see the session made at `createdAt` in `folder` on computer `id` (a real path there), whoever
      * started it: the one in charge saved, for a folder given to them that holds it, that they see its sessions. With
      * a time up to which for that folder ("Current sessions", `Computer.seesUntil`), only a session made at or before
@@ -874,31 +975,22 @@ export class AccessPolicy {
      * one shared with them.
      */
     seesFolder(person: Pick<Person, "id">, id: string, folder: string, createdAt: number): boolean {
-        const current = this.#current(person);
+        const roots = this.seenRoots(person, id);
         const computer = this.#facts.computer(id);
 
-        if (
-            current === undefined ||
-            computer === undefined ||
-            this.inCharge(current, id) ||
-            !this.mayUse(current, id)
-        ) {
+        if (roots.length === 0 || computer === undefined) {
             return false;
         }
 
-        const given = computer.given(current.id);
-        const until = computer.seesUntil(current.id);
-        const from = computer.seesFrom(current.id);
+        const until = computer.seesUntil(person.id);
+        const from = computer.seesFrom(person.id);
 
-        return computer
-            .sees(current.id)
-            .some(
-                (each) =>
-                    given.includes(each) &&
-                    inFolder(folder, each) &&
-                    (until[each] === undefined || createdAt <= until[each]) &&
-                    (from[each] === undefined || createdAt >= from[each]),
-            );
+        return roots.some(
+            (each) =>
+                inFolder(folder, each) &&
+                (until[each] === undefined || createdAt <= until[each]) &&
+                (from[each] === undefined || createdAt >= from[each]),
+        );
     }
 
     /**
@@ -908,31 +1000,20 @@ export class AccessPolicy {
      * false for them. The question a giver must answer yes to before they let someone else see the sessions in it.
      */
     seesEvery(person: Pick<Person, "id">, id: string, folder: string): boolean {
-        const current = this.#current(person);
+        const roots = this.seenRoots(person, id);
         const computer = this.#facts.computer(id);
 
-        if (
-            current === undefined ||
-            computer === undefined ||
-            this.inCharge(current, id) ||
-            !this.mayUse(current, id)
-        ) {
+        if (roots.length === 0 || computer === undefined) {
             return false;
         }
 
-        const given = computer.given(current.id);
-        const until = computer.seesUntil(current.id);
-        const from = computer.seesFrom(current.id);
+        const until = computer.seesUntil(person.id);
+        const from = computer.seesFrom(person.id);
 
-        return computer
-            .sees(current.id)
-            .some(
-                (each) =>
-                    given.includes(each) &&
-                    inFolder(folder, each) &&
-                    until[each] === undefined &&
-                    from[each] === undefined,
-            );
+        return roots.some(
+            (each) =>
+                inFolder(folder, each) && until[each] === undefined && from[each] === undefined,
+        );
     }
 
     /**
@@ -957,12 +1038,13 @@ export class AccessPolicy {
 
     /**
      * May `person` take `folder` on computer `id` back from `target`: who is in charge, and whoever gave it to them,
-     * while they still use the computer. It takes no right: what someone gave stays theirs to take back.
+     * while they still use the computer. It takes no right: what someone gave stays theirs to take back. Nobody, on a
+     * blocked computer (`blocked`): its folders do not change.
      */
     mayTakeFolder(person: Pick<Person, "id">, id: string, target: string, folder: string): boolean {
         const current = this.#current(person);
 
-        if (current === undefined) {
+        if (current === undefined || this.blocked(id)) {
             return false;
         }
 
@@ -976,7 +1058,7 @@ export class AccessPolicy {
     /**
      * May `person` set whether `target` sees every session in `folder` on computer `id`: who is in charge; and whoever
      * gave them the folder, to turn it off, or to turn it on while they pass on what they were given and see every
-     * session in it themselves.
+     * session in it themselves. Nobody, on a blocked computer (`blocked`): its folders do not change.
      */
     maySetSees(
         person: Pick<Person, "id">,
@@ -987,7 +1069,7 @@ export class AccessPolicy {
     ): boolean {
         const current = this.#current(person);
 
-        if (current === undefined) {
+        if (current === undefined || this.blocked(id)) {
             return false;
         }
 
@@ -1071,8 +1153,9 @@ export class AccessPolicy {
 
     /**
      * May `person` start a new session in `folder` on computer `id` (a real path there). Refused unless they may start
-     * sessions there and were given the folder. Who is in charge needs no approval; anyone else proves it is them, with
-     * their own code or the Allow of the one in charge, and that approval belongs to the new session.
+     * sessions there and were given the folder. Who is in charge is not asked. With Stop asking on, the computer's
+     * linker allows the start. Otherwise, it takes the starter's code or the Allow of who is in charge. The approval
+     * belongs to the new session.
      */
     folder(person: Pick<Person, "id">, id: string, folder: string): FolderDecision {
         const current = this.#current(person);
@@ -1080,15 +1163,23 @@ export class AccessPolicy {
         if (current === undefined || !this.mayStart(current, id)) {
             return {
                 kind: "refuse",
-                reason: this.#startRefusal(current, id),
+                reason: this.#startRefusal(person, id),
             };
         }
 
         if (!this.mayUseFolder(current, id, folder)) {
-            return { kind: "refuse", reason: this.#folderRefusal(id) };
+            return { kind: "refuse", reason: this.#folderRefusal(person, id) };
         }
 
-        return this.inCharge(current, id) ? { kind: "allow" } : { kind: "ask" };
+        if (this.inCharge(current, id)) {
+            return { kind: "allow", by: current.id, via: "inCharge" };
+        }
+
+        const computer = this.#facts.computer(id);
+
+        return computer?.stopAsking === true
+            ? { kind: "allow", by: computer.linker, via: "stopAsking" }
+            : { kind: "ask" };
     }
 
     /**
@@ -1141,6 +1232,35 @@ export class AccessPolicy {
             : computer.linker;
     }
 
+    /**
+     * Everyone in charge of computer `computer` now (`inCharge`): its linker (the owner on This server) and each person
+     * given Manage this computer there, once each. The ones who hear of what waits for who is in charge: a folder or
+     * trust request, a command to allow, a hard limit, a session's tasks ending. None while it is blocked.
+     */
+    inChargePeople(computer: string): string[] {
+        const facts = this.#facts.computer(computer);
+
+        if (facts === undefined) {
+            return [];
+        }
+
+        const first = computer === THIS_SERVER ? this.#facts.ownerId : facts.linker;
+
+        return [...new Set([first, ...facts.holders("manages")])].filter((person) =>
+            this.inCharge({ id: person }, computer),
+        );
+    }
+
+    /**
+     * Everyone in charge of session `session`'s computer now (`inChargePeople`). None for a session that is gone, or
+     * whose computer was unlinked: nobody is in charge there.
+     */
+    inChargePeopleOf(session: string): string[] {
+        const facts = this.#facts.session(session);
+
+        return facts === undefined ? [] : this.inChargePeople(facts.computer);
+    }
+
     // Sessions.
 
     /**
@@ -1157,7 +1277,7 @@ export class AccessPolicy {
 
     /**
      * `maySee` for a top session as `facts` say it is: the one rule, also for a save that changes a session and asks
-     * what follows before the change is stored (`app.ts` `handOver`).
+     * what follows before the change is stored (`access-changes.ts` `handOver`).
      */
     seesWith(person: Pick<Person, "id">, facts: SessionFacts): boolean {
         const current = this.#current(person);
@@ -1192,6 +1312,17 @@ export class AccessPolicy {
     }
 
     /**
+     * Is session `id` (any session of its tree) shared with `person`, one at a time (`#sharedWith`): not while they are
+     * leaving its computer. What a Sharing row, a share, and a revoke ask, so none of them decides it from the saved
+     * list alone.
+     */
+    hasShare(person: Pick<Person, "id">, id: string): boolean {
+        const facts = this.#facts.session(id);
+
+        return facts !== undefined && this.#sharedWith(person, facts);
+    }
+
+    /**
      * Is session `facts` shared with `person`, one at a time. Not while they are leaving its computer
      * (`Computer.leaving`): no longer chosen there, with their shares there not taken back yet.
      */
@@ -1200,6 +1331,16 @@ export class AccessPolicy {
             facts.sharedWith?.includes(person.id) === true &&
             this.#facts.computer(facts.computer)?.leaving.includes(person.id) !== true
         );
+    }
+
+    /**
+     * The people a session on `computer` saved as shared with `saved` is shared with by this rule (`#sharedWith`): not
+     * who is leaving that computer. What a page is told, so that no page decides a share from the saved list alone.
+     */
+    sharedNow(computer: string, saved: readonly string[]): string[] {
+        const leaving = this.#facts.computer(computer)?.leaving ?? [];
+
+        return saved.filter((each) => !leaving.includes(each));
     }
 
     /**
@@ -1309,32 +1450,6 @@ export class AccessPolicy {
         );
     }
 
-    /** May `person` share the sessions they start on computer `id` with `target` from now on. */
-    mayShareNew(person: Pick<Person, "id">, id: string, target: Pick<Person, "id">): boolean {
-        const current = this.#current(person);
-        const other = this.#current(target);
-
-        return (
-            current !== undefined &&
-            current.role !== "viewer" &&
-            this.mayStart(current, id) &&
-            other !== undefined &&
-            other.id !== current.id &&
-            other.sessions === undefined &&
-            this.mayUse(other, id) &&
-            !this.inCharge(other, id)
-        );
-    }
-
-    /** Whom the starter shares new sessions here with, while both people still have access. */
-    initialShares(id: string, starter: string): string[] {
-        const computer = this.#facts.computer(id);
-
-        return (computer?.sharesNew(starter) ?? []).filter((each) =>
-            this.mayShareNew({ id: starter }, id, { id: each }),
-        );
-    }
-
     // The same checks, as errors for the HTTP and command handlers.
 
     requireSee(person: Pick<Person, "id">, id: string): void {
@@ -1357,25 +1472,23 @@ export class AccessPolicy {
             return;
         }
 
-        throw new HttpError(403, this.#startRefusal(this.#current(person), id));
+        throw new HttpError(403, this.#startRefusal(person, id));
     }
 
-    #startRefusal(current: Person | undefined, id: string): string {
+    #startRefusal(person: Pick<Person, "id">, id: string): string {
+        const current = this.#current(person);
+
         return current?.sessions !== undefined
             ? "You were invited to one session and cannot start new ones."
             : current?.role === "viewer" && this.mayUse(current, id)
               ? "Viewers cannot start sessions. Ask to be made a user."
               : current !== undefined && this.blocked(id) && this.mayUse(current, id)
-                ? BLOCKED
-                : id === THIS_SERVER
-                  ? "You are not chosen for this server yet. Ask whoever is in charge of it."
-                  : "You are not chosen for this computer yet. Ask whoever is in charge of it.";
+                ? blockedText(this.#facts.name(id))
+                : `You are not chosen for ${this.called(person, id)} yet. Ask whoever is in charge of it.`;
     }
 
-    #folderRefusal(id: string): string {
-        return id === THIS_SERVER
-            ? "You were not given this folder. Ask whoever is in charge of this server to add it."
-            : "You were not given this folder. Ask whoever is in charge of this computer to add it.";
+    #folderRefusal(person: Pick<Person, "id">, id: string): string {
+        return `You were not given this folder. Ask whoever is in charge of ${this.called(person, id)} to add it.`;
     }
 
     /** Refuse `folder` on computer `id` to who may not work in it (`mayUseFolder`). */
@@ -1383,7 +1496,7 @@ export class AccessPolicy {
         this.requireStart(person, id);
 
         if (!this.mayUseFolder(person, id, folder)) {
-            throw new HttpError(403, this.#folderRefusal(id));
+            throw new HttpError(403, this.#folderRefusal(person, id));
         }
     }
 
@@ -1397,10 +1510,34 @@ export class AccessPolicy {
             throw new HttpError(
                 403,
                 id === THIS_SERVER
-                    ? "Only the owner, or someone who manages this server, can do this."
-                    : "Only whoever is in charge of this computer can change its settings.",
+                    ? `Only the owner, or someone who manages ${this.called(person, id)}, can do this.`
+                    : `Only whoever is in charge of ${this.called(person, id)} can change its settings.`,
             );
         }
+    }
+
+    /**
+     * `by` may change what `target` may do, or remove them (`access.ts` `mayManagePerson`): the owner, or a user the
+     * owner lets manage people, who changes neither themselves nor another who manages people. What is said of the
+     * owner as a target is each caller's own.
+     */
+    requireManagePerson(by: Pick<Person, "id">, target: Pick<Person, "id"> | undefined): void {
+        if (!this.managesPeople(by)) {
+            throw new HttpError(403, "Only someone who manages users can do that.");
+        }
+
+        if (this.isOwner(by) || target === undefined || this.mayManagePerson(by, target)) {
+            return;
+        }
+
+        throw new HttpError(
+            403,
+            target.id === by.id
+                ? "You cannot change your own access."
+                : this.isOwner(target)
+                  ? "Only the owner can do that"
+                  : "Only the owner changes someone who manages users.",
+        );
     }
 
     /** Refuse who does not manage this server (`managesServer`): its settings are the owner's, and theirs. */
@@ -1432,11 +1569,20 @@ export class AccessPolicy {
         }
     }
 
+    requireRelink(person: Pick<Person, "id">, id: string): void {
+        if (!this.mayRelink(person, id)) {
+            throw new HttpError(
+                403,
+                `Only who linked ${this.called(person, id)} can link it again.`,
+            );
+        }
+    }
+
     requireUnlink(person: Pick<Person, "id">, id: string): void {
         if (!this.mayUnlink(person, id)) {
             throw new HttpError(
                 403,
-                "Only who linked this computer or the owner of Pi Pocket can remove it.",
+                `Only who linked ${this.called(person, id)} or the owner of Pi Pocket can remove it.`,
             );
         }
     }

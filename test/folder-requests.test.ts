@@ -171,6 +171,7 @@ beforeEach(() => {
         app.config.updateUser(each.id, { approvalDays: undefined });
     }
 
+    app.config.setStopAsking(THIS_SERVER, false);
     app.config.setFolderApprovals([]);
 });
 
@@ -337,6 +338,199 @@ test("a chosen person starts a session with their own code, and the approval is 
 
     app.folderRequests.deny(alex, again.id);
     await next;
+});
+
+test("a guest needs one code to start with two given extra folders, and none to add a folder", async (t) => {
+    const cwd = newFolder();
+    const grant = (path: string) => ({ path, access: "read" as const });
+    const extraFolders = [grant(newFolder()), grant(newFolder())];
+    const ask = app.folderRequests.ask.bind(app.folderRequests);
+    const before = app.config.folderApprovals.length;
+    let requests = 0;
+
+    t.mock.method(app.folderRequests, "ask", async (...args: Parameters<typeof ask>) => {
+        assert.equal(++requests, 1, "only the new session asks");
+        assert.equal(args[1].kind, "new");
+        assert.equal(args[1].folder, cwd, "only the working folder asks");
+        const waiting = ask(...args);
+        const [request] = app.folderRequests.list(alex);
+
+        assert.equal(request?.code, true);
+        await app.folderRequests.approve(alex, request!.id, {
+            method: "totp",
+            code: nextCode(alexSecret),
+        });
+
+        return waiting;
+    });
+
+    const { id } = await app.commands.createSession(alex, { cwd }, { extraFolders });
+
+    assert.equal(requests, 1);
+    assert.deepEqual(app.sessionMeta(id)?.extraFolders, extraFolders);
+    assert.deepEqual(app.folderRequests.list(alex), []);
+    const approved = app.folderApprovals.get(String(id));
+
+    assert.equal(approved?.method, "totp");
+    assert.equal(approved?.folder, cwd);
+    assert.equal(app.config.folderApprovals.length, before + 1);
+
+    const added = grant(newFolder());
+
+    assert.deepEqual(await app.commands.extraFolders(id, alex, { add: added }), {
+        extraFolders: [...extraFolders, added],
+    });
+    assert.equal(requests, 1);
+    assert.equal(app.config.folderApprovals.length, before + 1);
+    assert.equal(app.folderApprovals.get(String(id))?.folder, cwd);
+
+    const notGiven = grant(root);
+    const count = app.sessions().length;
+    const refusal = { status: 403, message: /not given this folder/ };
+
+    await assert.rejects(
+        app.commands.createSession(alex, { cwd }, { extraFolders: [notGiven] }),
+        refusal,
+    );
+    await assert.rejects(app.commands.extraFolders(id, alex, { add: notGiven }), refusal);
+    assert.equal(app.sessions().length, count);
+    assert.deepEqual(app.sessionMeta(id)?.extraFolders, [...extraFolders, added]);
+    assert.equal(requests, 1);
+});
+
+const computerSettings = "runners/this-server/settings";
+
+test("Stop asking allows a new session in a given folder, but does not renew it", async (t) => {
+    const folder = newFolder();
+    const count = app.sessions().length;
+    const ask = app.folderRequests.ask.bind(app.folderRequests);
+
+    t.mock.method(app.folderRequests, "ask", (...args: Parameters<typeof ask>) => {
+        assert.equal(args[1].kind, "renew", "no request for a new session");
+
+        return ask(...args);
+    });
+    assert.equal((await call(owner(app), computerSettings, { stopAsking: true })).status, 200);
+    const { id } = await app.commands.createSession(alex, { cwd: folder });
+
+    assert.equal(app.sessions().length, count + 1);
+    assert.equal(app.cwdOf(id), folder);
+    assert.deepEqual(app.folderRequests.list(alex), []);
+    const approval = app.folderApprovals.get(String(id));
+
+    assert.equal(approval?.method, "owner");
+    assert.equal(approval?.by, owner(app).id);
+    assert.equal(approval?.lastUser, alex.id);
+
+    const refused = await call<{ error: string }>(alex, "sessions", { cwd: root });
+
+    assert.equal(refused.status, 403);
+    assert.match(refused.body.error, /not given this folder/);
+    assert.equal(app.sessions().length, count + 1);
+
+    clock += 8 * DAY;
+    assert.equal(app.policy.steer(alex, String(id)), "locked");
+    const sending = app.requireDriver(id, alex);
+    const request = await renewing(alex);
+
+    assert.equal(request.session, String(id));
+    assert.equal(request.code, true);
+    await app.folderRequests.approve(alex, request.id, {
+        method: "totp",
+        code: nextCode(alexSecret),
+    });
+    await sending;
+    assert.equal(app.policy.steer(alex, String(id)), "allow");
+    assert.equal(app.folderApprovals.get(String(id))?.method, "totp");
+});
+
+test("turning Stop asking off asks for a code again", async () => {
+    const person = owner(app);
+
+    assert.equal((await call(person, computerSettings, { stopAsking: true })).status, 200);
+    assert.equal((await call(person, computerSettings, { stopAsking: false })).status, 200);
+    const folder = newFolder();
+    const count = app.sessions().length;
+    const started = app.commands.createSession(alex, { cwd: folder });
+    const request = await pending(alex, folder);
+
+    assert.equal(request.kind, "new");
+    assert.equal(request.code, true);
+    assert.equal(app.sessions().length, count);
+    await app.folderRequests.approve(alex, request.id, {
+        method: "totp",
+        code: nextCode(alexSecret),
+    });
+    assert.equal(app.cwdOf((await started).id), folder);
+});
+
+const approvalChanged = {
+    status: 403,
+    message: "This approval changed while the session was made. Start it again.",
+};
+
+for (const change of ["Stop asking off", "folder taken back", "no longer in charge"] as const) {
+    test(`a free approval is refused at the save: ${change}`, async () => {
+        const folder = newFolder();
+        const count = app.sessions().length;
+
+        app.config.setStopAsking(THIS_SERVER, true);
+
+        if (change === "no longer in charge") {
+            app.config.setComputerRight(THIS_SERVER, alex.id, "manages", true);
+        }
+
+        let abandoned: ConversationId | undefined;
+
+        await assert.rejects(
+            app.commands.createSession(
+                alex,
+                { cwd: folder },
+                {
+                    init: async (_tx, id) => {
+                        abandoned = id;
+
+                        if (change === "Stop asking off") {
+                            app.config.setStopAsking(THIS_SERVER, false);
+                        } else if (change === "folder taken back") {
+                            app.config.setGivenFolders(THIS_SERVER, alex.id, []);
+                        } else {
+                            app.config.setComputerRight(THIS_SERVER, alex.id, "manages", false);
+                            assert.equal(app.policy.mayUseFolder(alex, THIS_SERVER, folder), true);
+                        }
+                    },
+                },
+            ),
+            approvalChanged,
+        );
+        assert.ok(abandoned, "the transaction reached the initializer");
+        assert.equal(await app.harness.conversation(abandoned, context), undefined);
+        assert.equal(app.folderApprovals.get(String(abandoned)), undefined);
+        assert.equal(app.sessions().length, count);
+        assert.deepEqual(app.folderRequests.list(alex), [], "do not ask from inside a save");
+    });
+}
+
+test("an extra folder taken back during initialization is refused at the save", async () => {
+    const cwd = newFolder();
+    const extra = newFolder();
+    const count = app.sessions().length;
+
+    app.config.setStopAsking(THIS_SERVER, true);
+    app.config.setGivenFolders(THIS_SERVER, alex.id, [cwd, extra]);
+    await assert.rejects(
+        app.commands.createSession(
+            alex,
+            { cwd },
+            {
+                extraFolders: [{ path: extra, access: "read" }],
+                init: async () => app.config.setGivenFolders(THIS_SERVER, alex.id, [cwd]),
+            },
+        ),
+        { status: 403, message: /not given this folder/ },
+    );
+    assert.equal(app.sessions().length, count);
+    assert.deepEqual(app.folderRequests.list(alex), []);
 });
 
 test("an approval lasts its last user's time after their last use, and each use resets it", async () => {
@@ -620,7 +814,7 @@ test("a person invited to one session waits for its renewal like everyone on it"
     await sending;
     assert.equal(through, true);
 
-    await app.removeUser(owner(app), invited.id);
+    await app.accessChanges.removeUser(owner(app), invited.id);
 });
 
 test("the owner renews or revokes a session's approval from the list; its starter revokes their own", async () => {
@@ -966,7 +1160,7 @@ test("a session's own worktree counts as the folder it came from: its copies and
 
     // The copy has no worktree record of its own, and stays its starter's when folders are given again.
     assert.equal(app.sessionMeta(copy.id)!.worktree, undefined);
-    await app.giveFolders(owner(app), THIS_SERVER, alex.id, [given]);
+    await app.accessChanges.giveFolders(owner(app), THIS_SERVER, alex.id, [given]);
     assert.equal(app.sessionMeta(copy.id)!.createdBy, alex.id);
     assert.equal(app.sessionMeta(id)!.createdBy, alex.id);
 
@@ -1032,7 +1226,7 @@ test("a worktree session moved to another folder is judged by that folder, not b
     writeFileSync(join(elsewhere, "secret.txt"), "not hers\n");
 
     // Gale accesses all sessions in the given folder, so the owner's worktree session from a repository in it too.
-    await app.seeFolder(owner(app), THIS_SERVER, gale.id, given, true);
+    await app.accessChanges.seeFolder(owner(app), THIS_SERVER, gale.id, given, true);
 
     try {
         const { id } = await app.commands.createSession(owner(app), { cwd: repo, worktree: true });
@@ -1057,13 +1251,13 @@ test("a worktree session moved to another folder is judged by that folder, not b
         assert.equal(app.canSee(gale, id), true);
         assert.equal(app.folderOf(id)?.path, repo);
     } finally {
-        await app.seeFolder(owner(app), THIS_SERVER, gale.id, given, false);
+        await app.accessChanges.seeFolder(owner(app), THIS_SERVER, gale.id, given, false);
     }
 
     // A person's own worktree session, moved to a folder that is then taken back from them, goes to who is in charge.
     const other = newFolder();
 
-    await app.giveFolders(owner(app), THIS_SERVER, alex.id, [repo, other]);
+    await app.accessChanges.giveFolders(owner(app), THIS_SERVER, alex.id, [repo, other]);
 
     const started = app.commands.createSession(alex, { cwd: repo, worktree: true });
 
@@ -1077,7 +1271,7 @@ test("a worktree session moved to another folder is judged by that folder, not b
     assert.equal(app.cwdOf(own), other);
     assert.equal(app.sessionMeta(own)!.createdBy, alex.id);
 
-    await app.giveFolders(owner(app), THIS_SERVER, alex.id, [repo]);
+    await app.accessChanges.giveFolders(owner(app), THIS_SERVER, alex.id, [repo]);
     assert.notEqual(app.sessionMeta(own)!.createdBy, alex.id, "its folder is no longer his");
     assert.equal(app.canSee(alex, own), false);
 });
@@ -1099,7 +1293,7 @@ test("a person removed from this server loses their waiting requests, and their 
     await until(() => app.folderRequests.list(gale).length === 1, "Gale's second request");
 
     try {
-        await app.choosePeople(THIS_SERVER, [alex.id, vera.id]);
+        await app.accessChanges.choosePeople(THIS_SERVER, [alex.id, vera.id]);
         await waiting;
         assert.deepEqual(app.folderRequests.list(owner(app)), []);
         assert.equal(
@@ -1128,7 +1322,7 @@ test("taking a folder back moves sessions there to the owner, and leaves the oth
     }
 
     app.config.setGivenFolders(THIS_SERVER, alex.id, [kept]);
-    await app.handOver(alex.id, THIS_SERVER);
+    await app.accessChanges.handOver(alex.id, THIS_SERVER);
     assert.equal(app.sessionMeta(ids[0]!)?.createdBy, alex.id);
     assert.equal(app.sessionMeta(ids[1]!)?.createdBy, owner(app).id);
 });
@@ -1494,7 +1688,7 @@ test("a rename and keep warm follow the wheel and the lock; archiving and turnin
     const meta = () => app.sessionMeta(id)!;
     const first = { ...meta() };
 
-    app.setRight(owner(app), { person: gale.id, right: "keepsWarm", on: true });
+    app.accessChanges.setRight(owner(app), { person: gale.id, right: "keepsWarm", on: true });
 
     try {
         // Take turns: Alex drives, so Gale changes nothing of the session, and stops nothing.
@@ -1587,6 +1781,6 @@ test("a rename and keep warm follow the wheel and the lock; archiving and turnin
         assert.notEqual(meta().archived, true);
     } finally {
         t.mock.restoreAll();
-        app.setRight(owner(app), { person: gale.id, right: "keepsWarm", on: false });
+        app.accessChanges.setRight(owner(app), { person: gale.id, right: "keepsWarm", on: false });
     }
 });

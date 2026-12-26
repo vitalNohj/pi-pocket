@@ -15,7 +15,7 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -82,9 +82,27 @@ before(async () => {
     }
 
     app = await openApp(scriptedModel(route));
-    server = createServer(
-        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-    );
+    const appHandler = createHandler({
+        app,
+        listen: { host: "127.0.0.1", port: 0 },
+        restart: () => {},
+    });
+    const isolatedHtml = readFileSync(
+        join(import.meta.dirname, "../web/index.html"),
+        "utf8",
+    ).replace('<script type="module" src="/app.js"></script>', "");
+
+    server = createServer((req, res) => {
+        // Test-only isolated shell: real stylesheets + importmap without `/app.js` / live SSE.
+        if (req.url === "/__test/team-bar") {
+            res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+            res.end(isolatedHtml);
+
+            return;
+        }
+
+        appHandler(req, res);
+    });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     browsers = new Browsers({
@@ -149,6 +167,67 @@ test(
             `return JSON.stringify(document.querySelector('.rb-row.rb-kid[data-row="${worker}"]') !== null && /leads 1/.test(document.querySelector('.rb-row[data-row="${lead}"]')?.textContent ?? ""))`,
             "the worker under its idle lead on the board",
         );
+        assert.equal(
+            await text(`.rb-row.rb-kid[data-row="${worker}"] .rb-step-text`),
+            "Counting the files",
+        );
+        assert.match(
+            (await text(`.rb-row.rb-kid[data-row="${worker}"] .rb-step-eta`)) ?? "",
+            /^~[45]m left$/,
+        );
+
+        const lateSession = await newSession(app);
+
+        await app.commands.submit(lateSession, owner(app), {
+            text: "HOLD late session",
+            requestId: "late-session-1",
+        });
+        await until(() => app.isBusy(lateSession), "late session busy");
+        await see(
+            `return JSON.stringify(document.querySelector('.rb-row[data-row="${lateSession}"]') !== null)`,
+            "late session visible on Running now",
+        );
+        const replayCheck = await inPage<{
+            afterFilter: number;
+            afterSearch: number;
+            afterHidden: number;
+            stillPresent: boolean;
+        }>(`
+            const filters = [...document.querySelectorAll(".rb-filters .board-filter")];
+            filters.find((b) => b.textContent.includes("Paused"))?.click();
+            await new Promise((r) => requestAnimationFrame(r));
+            filters.find((b) => b.textContent.includes("All"))?.click();
+            await new Promise((r) => requestAnimationFrame(r));
+            const afterFilter = document.querySelectorAll(".rb-row-enter").length;
+            const search = document.querySelector(".board-search input");
+            if (search) {
+                search.value = "zzz-none";
+                search.dispatchEvent(new Event("input", { bubbles: true }));
+                await new Promise((r) => requestAnimationFrame(r));
+                search.value = "";
+                search.dispatchEvent(new Event("input", { bubbles: true }));
+                await new Promise((r) => requestAnimationFrame(r));
+            }
+            const afterSearch = document.querySelectorAll(".rb-row-enter").length;
+            Object.defineProperty(document, "hidden", { value: true, configurable: true });
+            document.dispatchEvent(new Event("visibilitychange"));
+            Object.defineProperty(document, "hidden", { value: false, configurable: true });
+            document.dispatchEvent(new Event("visibilitychange"));
+            await new Promise((r) => requestAnimationFrame(r));
+            const afterHidden = document.querySelectorAll(".rb-row-enter").length;
+            const stillPresent = document.querySelector('.rb-row[data-row="${lateSession}"]') !== null;
+            return JSON.stringify({ afterFilter, afterSearch, afterHidden, stillPresent });
+        `);
+
+        assert.deepEqual(replayCheck, {
+            afterFilter: 0,
+            afterSearch: 0,
+            afterHidden: 0,
+            stillPresent: true,
+        });
+        await app.commands.abort(lateSession, owner(app));
+        await until(() => !app.isBusy(lateSession), "late session stopped");
+
         await inPage(`(await import("/store.js")).store.set({ board: false }); return "null"`);
         await see(
             `return JSON.stringify(document.querySelector(".team-bar .agents-summary") !== null)`,
@@ -316,24 +395,94 @@ test(
             assert.deepEqual(theirs.peers, {});
             assert.equal(theirs.bar, false, "no worker they may see, so no bar");
         } finally {
-            guest.close();
+            await browsers.close(2);
         }
 
-        // A list from a server before 0.33 has no step, start, stop, or card: the bar still draws its rows.
-        // Refresh the fixture if a real session-list event replaces it before the next paint.
-        await see(
-            `const { store } = await import("/store.js");
-            const lead = ${Number(lead)};
-            const id = 987654;
-            const { sessions, teamOpen } = store.state;
-            if (!sessions.some((session) => session.id === id)) {
-                store.set({ teamOpen: lead, sessions: [...sessions, { id, title: "Old worker", cwd: "/w", linkedFrom: { id: lead }, busy: true, waiting: false, updatedAt: Date.now(), createdAt: Date.now() }] });
-            } else if (teamOpen !== lead) {
-                store.set({ teamOpen: lead });
-            }
-            return JSON.stringify(document.querySelector('.team-row.working[data-peek="987654"] .agent-when')?.textContent === "works");`,
-            "the old worker's row",
-        );
+        // A list from a server before 0.33 has no step, start, stop, or card: render the real TeamBar on an isolated
+        // page (no live SSE overwriting store.state.sessions) at phone width and verify the legacy row draws cleanly.
+        const legacy = await browsers.open(3);
+
+        try {
+            await legacy.setViewport(VIEWPORTS.mobile);
+            await legacy.navigate(`${base}/__test/team-bar`);
+            const drawn = JSON.parse(
+                await legacy.evaluate(`
+                    const { h, render } = await import("preact");
+                    const { useEffect, useState } = await import("preact/hooks");
+                    const { store } = await import("/store.js");
+                    const { TeamBar } = await import("/team-bar.js");
+                    const leadId = ${Number(lead)};
+                    const now = Date.now();
+
+                    store.set({
+                        conversationId: leadId,
+                        teamOpen: { [leadId]: true },
+                        me: { id: "owner", name: "Owner", role: "owner" },
+                        sessions: [
+                            { id: leadId, title: "Lead the team", cwd: "/w", busy: false, waiting: false, updatedAt: now, createdAt: now },
+                            { id: 987654, title: "Old worker", cwd: "/w", linkedFrom: { id: leadId }, busy: true, waiting: false, updatedAt: now, createdAt: now },
+                        ],
+                    });
+
+                    function Harness() {
+                        const [, setTick] = useState(0);
+
+                        useEffect(() => store.subscribe(() => setTick((n) => n + 1)), []);
+
+                        return h("div", { class: "dock" }, h(TeamBar, null));
+                    }
+
+                    const host = document.createElement("div");
+
+                    document.body.append(host);
+
+                    try {
+                        render(h(Harness, null), host);
+                        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                        const row = host.querySelector(".team-row.working");
+                        const rect = row?.getBoundingClientRect();
+                        const summary = host.querySelector(".team-bar .agents-summary");
+                        const openLabel = summary?.getAttribute("aria-label") ?? null;
+                        const name = row?.querySelector(".agent-name")?.textContent?.trim() ?? null;
+                        const when = row?.querySelector(".agent-when")?.textContent?.trim() ?? null;
+                        const hasStep = row?.querySelector(".team-step") !== null;
+
+                        summary?.click();
+                        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                        const foldedLabel =
+                            host.querySelector(".team-bar .agents-summary")?.getAttribute("aria-label") ?? null;
+
+                        return JSON.stringify({
+                            visible: rect !== undefined && rect.width > 0 && rect.height > 0,
+                            name,
+                            when,
+                            hasStep,
+                            openLabel,
+                            foldedLabel,
+                        });
+                    } finally {
+                        render(null, host);
+                        host.remove();
+                    }
+                `),
+            ) as {
+                visible: boolean;
+                name: string | null;
+                when: string | null;
+                hasStep: boolean;
+                openLabel: string | null;
+                foldedLabel: string | null;
+            };
+
+            assert.equal(drawn.visible, true, "the old worker's row is visible");
+            assert.equal(drawn.name, "Old worker");
+            assert.equal(drawn.when, "works");
+            assert.equal(drawn.hasStep, false);
+            assert.equal(drawn.openLabel, "Work: 1 works");
+            assert.equal(drawn.foldedLabel, "Work: 1 works. Old worker: Working…");
+        } finally {
+            await browsers.close(3);
+        }
     },
 );
 
@@ -436,7 +585,7 @@ test("the work bar uses each worker's own approval permission", real, async () =
             approval: { id: "approval-" + id, conversationId: id, tool: "bash", subject: "echo report", at: now, count: 1, requestedBy: "person" },
         });
         store.set({
-            teamOpen: ${Number(lead)},
+            teamOpen: { [${Number(lead)}]: true },
             me: { ...store.state.me, id: "person", owner: false, prompts: true, rights: { allows: ["runner-one"], steers: ["runner-one", "runner-two"] } },
             server: { ...store.state.server, approvalRule: "others" },
             sessions: [...store.state.sessions, worker(989001, "runner-one"), worker(989002, "runner-two")],
@@ -475,7 +624,7 @@ test(
         const now = Date.now();
         const agent = (name, id, extra) => ({ name, conversationId: id, busy: false, waiting: false, askedAt: now - 60000, ...extra });
         store.set({
-            teamOpen: ${Number(lead)},
+            teamOpen: { [${Number(lead)}]: true },
             sessions: [
                 ...store.state.sessions.map((session) => session.id === ${Number(lead)} ? { ...session, waiting: true, approval: { id: "ask-1", conversationId: 987658, tool: "bash", subject: "npm publish --tag next", reason: "It publishes.", at: now, count: 1 } } : session),
                 { id: 987656, title: "Build it", cwd: "/w", linkedFrom: { id: ${Number(lead)} }, busy: true, waiting: false, runAt: now - 120000, step: { text: "Building the app", at: now - 60000 }, updatedAt: now, createdAt: now },
@@ -530,7 +679,7 @@ test(
         await inPage(`
             const { store } = await import("/store.js");
             store.set({
-                teamOpen: null,
+                teamOpen: {},
                 sessions: store.state.sessions.map((session) => session.id === ${Number(lead)} ? { ...session, waiting: false, approval: undefined } : session),
                 view: { ...store.state.view, subagents: store.state.view.subagents.filter((agent) => agent.name !== "checker") },
             });
@@ -559,7 +708,7 @@ test(
                 createdAt: now - i,
             }));
             store.set({
-                teamOpen: ${Number(lead)},
+                teamOpen: { [${Number(lead)}]: true },
                 sessions: [...store.state.sessions.filter((s) => s.linkedFrom?.id !== ${Number(lead)}), ...many],
                 view: { ...store.state.view, subagents: [], subagentsHeld: null, linkedReportsHeld: "session reached its $5.00 spend limit" },
             });

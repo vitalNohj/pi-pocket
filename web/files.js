@@ -1,7 +1,7 @@
 // Files to mention with @ in the message box ("look at @src/app.ts"). The session folder's list comes from the server
 // once and is checked again in the background (an unchanged list costs one short reply); matching happens here as
 // people type, so suggestions never wait on the network. Pi gets the text as written and reads what it names.
-import { api, store } from "./store.js";
+import { api, onSessionForgotten, store } from "./store.js";
 
 /** How old a list may be before a new mention checks it again. */
 const RECHECK_MS = 5_000;
@@ -13,6 +13,16 @@ const SHOWN = 50;
  * the folders first (ending in "/"), then the files; `lower` the same in lower case; `bases` where each name starts.
  */
 const lists = new Map();
+
+// A session this person may no longer see: the names of its folder's files go. A list on its way stays out, since
+// `loadFiles` only ever fills the entry it made.
+onSessionForgotten((lost) => {
+    for (const id of lists.keys()) {
+        if (lost(String(id))) {
+            lists.delete(id);
+        }
+    }
+});
 
 function prepare(files) {
     // Folders are not listed: every folder that holds a file is one.

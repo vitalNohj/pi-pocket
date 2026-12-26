@@ -194,11 +194,15 @@ export class Collab {
                 continue;
             }
 
-            client.send("notice", {
-                level: "info",
-                message: `${user.name} mentioned you in “${title}”: ${snippet(message.text, 120)}`,
-                link: { conversationId: id, sheet: "chat" },
-            });
+            client.send(
+                "notice",
+                {
+                    level: "info",
+                    message: `${user.name} mentioned you in “${title}”: ${snippet(message.text, 120)}`,
+                    link: { conversationId: id, sheet: "chat" },
+                },
+                id,
+            );
         }
 
         const url = `/s/${String(id)}?chat=1`;
@@ -255,7 +259,7 @@ export class Collab {
                 client.user.id !== except &&
                 app.canSee(client.user, id)
             ) {
-                client.send("notice", { level: "info", message });
+                client.send("notice", { level: "info", message }, id);
             }
         }
     }
@@ -323,7 +327,10 @@ export class Collab {
         }, context);
     }
 
-    /** Pin a transcript entry or a chat message, or unpin it when it is pinned already. */
+    /**
+     * Pin a transcript entry or a chat message, or unpin it when it is pinned already. Who steers the session: a viewer
+     * reads the pins (`requireSteer`).
+     */
     async pin(
         id: ConversationId,
         user: User,
@@ -331,7 +338,7 @@ export class Collab {
     ): Promise<{ pinned: boolean }> {
         const app = this.#app;
 
-        app.requireSee(user, id);
+        app.requireSteer(user, id);
         let pin: Pin;
 
         if (target.entryId !== undefined) {
@@ -407,11 +414,14 @@ export class Collab {
         return { pinned };
     }
 
-    /** Save the shared notes. `rev` is the version the editor started from: a newer one means someone saved meanwhile. */
+    /**
+     * Save the shared notes. `rev` is the version the editor started from: a newer one means someone saved meanwhile.
+     * Who steers the session: a viewer reads the notes (`requireSteer`).
+     */
     async saveNotes(id: ConversationId, user: User, text: string, rev: number): Promise<Notes> {
         const app = this.#app;
 
-        app.requireSee(user, id);
+        app.requireSteer(user, id);
 
         if (text.length > MAX_NOTES) {
             throw new HttpError(413, `Notes are limited to ${MAX_NOTES} characters`);
@@ -466,6 +476,8 @@ export class Collab {
 
         try {
             await app.commit(async (tx) => {
+                // Asked again where the wheel changes hands: the view opened meanwhile, and a share can end in that time.
+                app.requireSteer(user, id);
                 const doc = await app.turnsIn(tx, root);
                 const isDriver = doc.driver === user.id;
 

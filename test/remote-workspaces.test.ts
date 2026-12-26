@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { THIS_SERVER } from "../src/server/access.ts";
 import { createHandler } from "../src/server/http.ts";
 import {
     addPerson,
@@ -187,11 +188,15 @@ test("only the owner can start, move, or link a session to a workspace URI", asy
 
     try {
         const { user } = await addPerson(app, "Guest", "guest");
+
+        app.config.setSeenFolder(THIS_SERVER, user.id, root, false);
         const before = app.sessions().length;
 
         await assert.rejects(app.commands.createSession(user, { cwd: uri }), /owner/);
         assert.equal(app.sessions().length, before);
         const id = await newSession(app);
+
+        await app.commands.shareSession(id, owner(app), [user.id]);
         const { submissionId } = await app.commands.submit(id, user, {
             text: "hello",
             requestId: "guest-1",
@@ -206,6 +211,8 @@ test("only the owner can start, move, or link a session to a workspace URI", asy
         );
         // The owner's remote session, shared: a guest steers it, but starts nothing from its folder.
         const shared = await newSession(app, uri);
+
+        await app.commands.shareSession(shared, owner(app), [user.id]);
         const asked = await app.commands.submit(shared, user, { text: "hi", requestId: "g-2" });
 
         await (await app.harness.submission(asked.submissionId, context))!.wait(context);

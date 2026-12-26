@@ -7,6 +7,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { NO_CHAT } from "../src/server/access.ts";
 import type { User } from "../src/server/config.ts";
 import { addDirect, directKey } from "../src/server/direct.ts";
 import {
@@ -141,7 +142,7 @@ function embedderTab(user: User) {
             .filter((event) => event.event === "embedder-notify")
             .map((event) => event.data as unknown as EmbedderMessage);
 
-    return { client, sent };
+    return { client, sent, events: each.events };
 }
 
 before(async () => {
@@ -415,6 +416,147 @@ test("the people list says mayMessage only of the people that viewer may chat wi
 /** The owner turns the chat with one person on or off for `viewer`, as the switch on their page does. */
 const allow = (viewer: User, on: boolean) =>
     done(owner(app), `users/${viewer.id}/rights`, { right: "chats", on });
+
+test("a queued direct message is not replayed after the chat right ends", async () => {
+    const reader = person("Poll chat reader", "viewer");
+    const sender = person("Poll chat sender", "guest");
+
+    await allow(reader, true);
+    type Poll = { session: string; events: { seq: number; event: string; data: unknown }[] };
+    const first = await done<Poll>(reader, "poll");
+    const ack = first.events.at(-1)!.seq;
+    const read = () => done<Poll>(reader, `poll?session=${first.session}&ack=${ack}`);
+
+    try {
+        const message = await post(sender, reader, "the poll can replay this while allowed");
+        const before = await read();
+
+        assert.deepEqual(
+            before.events.filter((item) => item.event === "direct").map((item) => item.data),
+            [{ person: sender.id, messages: [message] }],
+        );
+        app.config.setPersonRight(reader.id, "chats", false);
+        app.accessChanged();
+        const after = await read();
+
+        assert.equal(after.session, first.session);
+        assert.deepEqual(
+            after.events.filter((item) => item.event === "direct"),
+            [],
+        );
+    } finally {
+        await call(reader, `poll?session=${first.session}&close=1`);
+    }
+});
+
+test("a held direct thread read refuses after the chat right ends", async (t) => {
+    const reader = person("Held thread reader", "viewer");
+    const sender = person("Held thread sender", "guest");
+
+    await allow(reader, true);
+    const message = await post(sender, reader, "read only while allowed");
+
+    assert.deepEqual((await thread(reader, sender)).messages, [message]);
+    const snapshot = app.harness.snapshot.bind(app.harness) as (...args: unknown[]) => unknown;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const key = directKey(reader.id, sender.id);
+    const held = t.mock.method(app.harness, "snapshot", async (...args: unknown[]) => {
+        const found = await snapshot(...args);
+
+        if (args[0] === DirectDoc && args[1] === key) {
+            entered.resolve();
+            await release.promise;
+        }
+
+        return found;
+    });
+    const reading = call(reader, `users/${sender.id}/chat`);
+
+    try {
+        await entered.promise;
+        await allow(reader, false);
+        release.resolve();
+        assert.deepEqual(await reading, { status: 403, body: { error: NO_CHAT } });
+    } finally {
+        release.resolve();
+        held.mock.restore();
+        await reading;
+    }
+});
+
+test("a direct message saved before a revoke reaches no tab or push after it", async (t) => {
+    const sender = person("Sender at commit", "guest");
+    const reader = person("Reader at commit", "viewer");
+    const senderTab = await tab(sender);
+    const readerTab = await tab(reader);
+    const hidden = embedderTab(reader);
+    const notify = t.mock.method(app.pushStore!, "notify", async () => 1);
+
+    await app.attach(hidden.client);
+    app.setVisible(reader, readerTab.client.id, false);
+    app.setVisible(reader, hidden.client.id, false);
+
+    try {
+        await allow(reader, true);
+        const before = await post(sender, reader, "allowed message");
+
+        assert.deepEqual(readerTab.directs(), [{ person: sender.id, messages: [before] }]);
+        assert.deepEqual(senderTab.directs(), [{ person: reader.id, messages: [before] }]);
+        assert.deepEqual(
+            hidden.sent().map((each) => each.body),
+            [before.text],
+        );
+        assert.equal(notify.mock.callCount(), 1);
+
+        const commit = app.harness.commit.bind(app.harness) as (...args: unknown[]) => unknown;
+        const saved = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const held = t.mock.method(app.harness, "commit", async (...args: unknown[]) => {
+            const result = await commit(...args);
+
+            saved.resolve();
+            await release.promise;
+
+            return result;
+        });
+        const posting = app.direct.post(sender, reader.id, {
+            text: "saved but refused",
+            requestId: "held-commit",
+        });
+
+        try {
+            await saved.promise;
+            held.mock.restore();
+            await allow(reader, false);
+            release.resolve();
+            const message = await posting;
+
+            assert.equal(message.text, "saved but refused");
+            assert.deepEqual(readerTab.directs(), [{ person: sender.id, messages: [before] }]);
+            assert.deepEqual(senderTab.directs(), [{ person: reader.id, messages: [before] }]);
+            assert.deepEqual(
+                hidden.events.filter((each) => each.event === "direct").map((each) => each.data),
+                [{ person: sender.id, messages: [before] }],
+            );
+            assert.deepEqual(
+                hidden.sent().map((each) => each.body),
+                [before.text],
+            );
+            assert.equal(notify.mock.callCount(), 1);
+            await allow(reader, true);
+            assert.deepEqual((await thread(reader, sender)).messages, [before, message]);
+        } finally {
+            release.resolve();
+            held.mock.restore();
+            await posting;
+        }
+    } finally {
+        app.detach(senderTab.client);
+        app.detach(readerTab.client);
+        app.detach(hidden.client);
+    }
+});
 
 test("a viewer given the chat writes to a user: both read it, and the counts are right", async () => {
     const sia = person("Sia", "viewer");

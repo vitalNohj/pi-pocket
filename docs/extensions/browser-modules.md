@@ -96,12 +96,20 @@ App menu rows show in the menu without a session. Session menu rows show only in
 - On a narrow touch screen ([limits](reference/limits.md#browser-modules)), a swipe to the right on the page goes back. A swipe in a field or in a sideways scroller does not. In an app on an iPhone's or iPad's home screen, a swipe in from the left edge also goes back.
 - `swipe: false` starts no back swipe on the page, at the edge too. A `data-no-swipe` attribute on an element starts no swipe on it or in it: use it on a slider, or a canvas that people draw on.
 
-**`sheet({ id, title, component })`** adds a sheet like the app's own, of the app's standard size (`wide` is still accepted and changes nothing).
+**`sheet({ id, title, component, size })`** adds a sheet like the app's own, of the app's standard size, or of the dialog size with `size: "small"` (`wide` is still accepted and changes nothing).
 
 The components of pages and sheets get `pocket` and `close`. A sheet's component also gets the `props` that it was opened with (`pocket.openSheet(id, props)`).
 
 - `close` closes only that page or sheet, of that version, while it shows. When you keep it for later, it closes nothing else. `pocket.closePage()` closes the module's page that shows.
 - A page or sheet with an `id` that the module never added says that the module no longer has it.
+
+### Desktop dialogs
+
+On a desktop (960 px and wider, with a mouse or trackpad), a sheet with a `size` ([`SheetSpec`](reference/pocket.md#sheetspec)) takes the dialog layout below: `small` is the dialog size, 440 px wide, and `form`, `list`, and `wide` are the standard size, 860 by 720 px. Its head stays at the top, and its body scrolls. Phones and tablets show the same sheet as before. These classes give a desktop layout and change nothing on a phone:
+
+- `dialog-bar`: the action bar. Put it last in the sheet. It stays at the foot of the dialog, with its buttons at the right in their natural widths. Put the primary button last.
+- `dialog-setting`: a setting on one line. Its first child (the label, with a hint in it) is at the left. The control after it is at the right, 280 px wide. A `p` after the control is a hint under the label. A `Switch`, and an `input` with `inputmode="numeric"`, keep their own width.
+- `dialog-row`: a row of a list on one line. Its children are columns: the second one takes the free room. A `row-reveal` control in it shows on hover or focus.
 
 ## Panels and the status line
 
@@ -128,6 +136,8 @@ These, and slots, came in 0.19.0, and are experimental: they can change in a min
 **`composerButton({ id, title, icon or iconPath, … })`** adds a button on the left of the message box's row; in a box up to 480 px wide (a phone's) it is in the row's **⋯** sheet instead, listed by its title. **`insertText(text)`** puts text into the message box for the person to send: a prompt template, a snippet, a screenshot's description. It never sends.
 
 **`pip.ask(text, { send })`** gives the person's PiP, their assistant, a message of the module's: the findings of an analyser, a question about what the module shows. By default it opens PiP and puts the text in its message box, for the person to read, edit, and send. With `send: true` it sends at once, but only just after the person tapped or pressed a key anywhere in the app (so send only from their own action, such as a button's `run`); elsewhere the answer is `{ ok: false, reason }`. It never throws for a person who has no PiP, and resolves with `{ ok: false, reason: "PiP is not available" }`. The text starts with a line that names the module, and PiP reads it as the person's own message, so fence what the module did not write (a session's title, a web page) as untrusted data. It came in 0.26.0, and is experimental. Check for it first: `pocket.pip?.ask`.
+
+**`session.send(text, { mode })`**, **`session.stop()`**, and **`session.grant({ label, onEnd })`** act as the person in the session that the tab shows: `send` sends their own message there, as the message box does, and `stop` stops the run, as the Stop button does. Each needs a tap just before it, as `pip.ask` with `send` does, or an open grant. A grant, opened with a tap, lets `send` and `stop` go without one in that session, for a voice call or another hands-free use. An item under the message box shows it while it is open, and a tap there ends it; so does another session in the tab, or 10 minutes with no use. The server checks each message as one from the message box. They came in the release after 0.33.0, and are experimental. Check for them first: `pocket.session?.send`.
 
 **`composerKey({ id, keys, label, run(box) })`** adds a key in the message boxes, the session's and PiP's: Ctrl+W to delete a word, Alt+Backspace, keys of an editor you are used to. It comes before the box's own keys. `run` gets the box's `text`, its selection (`start`, `end`), and `set(text, caret)`, which edits the box as typing does. It came in 0.20.0, and is experimental. A browser tab never gets some keys, such as Ctrl+W, which closes the tab: they reach the page only in an installed app's window, if at all.
 
@@ -217,7 +227,7 @@ Nothing outside a module can stop a loop that never yields and calls nothing of 
 - The pieces take what the app's own pieces take: `Icon({ name or path, size })`, `Loader({ label })`, `Spinner({ label })`, `Markdown({ text })`, and `Switch({ on, label, onChange, disabled })`.
 - Say times as the app does: `formatAgo(at)` ("5 minutes ago") and `formatDuration(ms)` ("2m 04s").
 - Use the app's colors, which follow the theme: `var(--text)`, `var(--muted)`, `var(--accent)`, `var(--bg)`, `var(--card)`, `var(--line)`, `var(--err)`, `var(--warn)`, and `var(--ok)`.
-- Use these classes: `button` (with `primary`), `error-box`, `muted`, `small`, `mono`, and `setting` (a row with a label and a control).
+- Use these classes: `button` (with `primary`), `error-box`, `muted`, `small`, `mono`, `setting` (a row with a label and a control), and in a sheet the [desktop dialog](#desktop-dialogs) classes.
 
 Pi Pocket keeps these names. They are part of [the theme surface](reference/theme-surface.md#extensions-css-names), and a module can use its other tokens too. The rest of its CSS can change.
 

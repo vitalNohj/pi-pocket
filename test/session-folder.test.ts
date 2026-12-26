@@ -80,12 +80,12 @@ test("a session started through a link is saved by the folder it works in, and j
     bea = app.config.addUser("Bea", "guest").user;
 
     for (const each of [alex, bea]) {
-        await app.choosePerson(THIS_SERVER, each.id, true);
+        await app.accessChanges.choosePerson(THIS_SERVER, each.id, true);
     }
 
-    await app.giveFolders(owner(app), THIS_SERVER, alex.id, [proj]);
-    await app.seeFolder(owner(app), THIS_SERVER, alex.id, proj, true);
-    await app.giveFolders(owner(app), THIS_SERVER, bea.id, [hers]);
+    await app.accessChanges.giveFolders(owner(app), THIS_SERVER, alex.id, [proj]);
+    await app.accessChanges.seeFolder(owner(app), THIS_SERVER, alex.id, proj, true);
+    await app.accessChanges.giveFolders(owner(app), THIS_SERVER, bea.id, [hers]);
 
     // The owner starts one in the folder, and one through the link in it that leads out.
     const inside = await newSession(app, proj);
@@ -104,13 +104,13 @@ test("a session started through a link is saved by the folder it works in, and j
 
     assert.equal(saved(own).cwd, hers);
     assert.equal(saved(own).createdBy, bea.id);
-    await app.giveFolders(owner(app), THIS_SERVER, bea.id, [hers, proj]);
+    await app.accessChanges.giveFolders(owner(app), THIS_SERVER, bea.id, [hers, proj]);
     assert.equal(
         saved(own).createdBy,
         bea.id,
         "her folders changed, and it is still in one of them",
     );
-    await app.giveFolders(owner(app), THIS_SERVER, bea.id, [hers]);
+    await app.accessChanges.giveFolders(owner(app), THIS_SERVER, bea.id, [hers]);
 
     // Through the link that leads out of her folder she starts nothing.
     await assert.rejects(app.commands.createSession(now(bea), { cwd: join(hers, "out") }), {

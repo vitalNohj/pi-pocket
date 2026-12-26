@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import type { User } from "./config.ts";
 import { describe } from "./errors.ts";
 import { isOwner, prompts } from "./roles.ts";
@@ -308,8 +309,15 @@ export type RouteMatch =
 interface Options {
     /** Browser modules changed: each affected tab must hear which to load. */
     changed?: (access: WebAccess[] | "all", builtInOwnerModule?: string) => void;
-    /** Send a browser module's event to the tabs it loads in (`to`: one person's). */
-    deliver?: (part: WebPart, access: WebAccess, event: string, data: unknown, to?: string) => void;
+    /** Send to the tabs the module loads in, restricted by `to` and `session` when given. */
+    deliver?: (
+        part: WebPart,
+        access: WebAccess,
+        event: string,
+        data: unknown,
+        to?: string,
+        session?: ConversationId,
+    ) => void;
     log?: (message: string) => void;
     /** Tell the owner something wrong with a module that they can mend (its browser module gone, say). */
     warn?: (message: string) => void;
@@ -638,10 +646,17 @@ export class ExtensionWebs {
             return problem("name", "name the event with up to 64 letters, digits, and . _ : -");
         }
 
-        const to = (options as { to?: unknown } | undefined)?.to;
+        const { to, session } = (options as { to?: unknown; session?: unknown } | undefined) ?? {};
 
         if (to !== undefined && typeof to !== "string") {
             return problem("to", "`to` is a person's id");
+        }
+
+        if (
+            session !== undefined &&
+            (typeof session !== "number" || !Number.isSafeInteger(session) || session <= 0)
+        ) {
+            return problem("session", "`session` is a positive whole session id");
         }
 
         // A replaced or removed version sends nothing, and says nothing: its timers may still run for a moment.
@@ -694,7 +709,14 @@ export class ExtensionWebs {
 
         part.sending.events++;
         part.sending.bytes += bytes;
-        this.#options.deliver?.(part, part.client.access, event, JSON.parse(json), to);
+        this.#options.deliver?.(
+            part,
+            part.client.access,
+            event,
+            JSON.parse(json),
+            to,
+            session as ConversationId | undefined,
+        );
     }
 
     /** A command as registered, checked: its name must not take a built-in command's, or another module's. */

@@ -202,6 +202,51 @@ after(async () => {
     cleanUp();
 });
 
+test(
+    "the model chip shows a flame when Keep warm is on and flickers while warming",
+    real,
+    async () => {
+        await page.navigate(`${base}/s/${sessionId}`);
+        await wait(
+            `return document.querySelector(".model-chip .model-spark path")`,
+            "the model chip",
+        );
+
+        for (const [choice, warm, icon, classes] of [
+            ["default", false, "flame", "icon model-spark warm"],
+            ["default", true, "flame", "icon model-spark warm warming"],
+            [0, false, "sparkle", "icon model-spark"],
+        ] as const) {
+            await page.evaluate(`
+            const { store } = await import("/store.js");
+            const { server, view } = store.state;
+            store.set({
+                server: { ...server, keepWarm: { ...server?.keepWarm, hours: 0.5 } },
+                view: {
+                    ...view,
+                    conversation: {
+                        ...view.conversation,
+                        keepWarm: { choice: ${JSON.stringify(choice)}, status: { warm: ${warm} } },
+                    },
+                },
+            });
+        `);
+            const path = await page.evaluate(
+                `return (await import("/ui.js")).iconPath(${JSON.stringify(icon)})`,
+            );
+
+            assert.ok(path, `${icon} has an SVG path`);
+            await wait(
+                `const svg = document.querySelector(".model-chip .model-spark");
+             return svg?.querySelector("path")?.getAttribute("d") === ${JSON.stringify(path)} &&
+                svg.getAttribute("class").trim() === ${JSON.stringify(classes)};`,
+                `${icon} with classes ${classes}`,
+                2_000,
+            );
+        }
+    },
+);
+
 /** What every width shares: every level whole, nothing cut short, nothing running into anything, on the screen. */
 function assertWhole(seen: Layout, where: string) {
     assert.deepEqual(seen.levels, ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);

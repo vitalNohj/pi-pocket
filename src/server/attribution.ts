@@ -351,7 +351,7 @@ export class Attribution {
     }
 
     /**
-     * Session `root` went from `from` to `to` (`app.ts` `handOver`): where Pi worked for `from`, in it and its subagents,
+     * Session `root` went from `from` to `to` (`access-changes.ts` `handOver`): where Pi worked for `from`, in it and its subagents,
      * it now works for `to`, until someone writes. Who wrote each message stays as it was.
      */
     handedOver(root: ConversationId, from: string, to: string): void {
