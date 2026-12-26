@@ -220,9 +220,8 @@ async function expectPlace(page: BrowserPage, row: number): Promise<void> {
     );
 }
 
-/** Wait for the exit save so a new tab has a real fallback on the device. */
-async function leaveAt(page: BrowserPage, row: number): Promise<void> {
-    // Open IndexedDB before the exit save. Its short open deadline can expire on a busy test runner.
+/** Wait until this page has IndexedDB open. Its short open deadline can expire on a busy test runner. */
+async function cacheOpen(page: BrowserPage): Promise<void> {
     await until(
         () =>
             inPage<boolean>(
@@ -245,6 +244,12 @@ async function leaveAt(page: BrowserPage, row: number): Promise<void> {
             ),
         "the session cache to open",
     );
+}
+
+/** Wait for the exit save so a new tab has a real fallback on the device. */
+async function leaveAt(page: BrowserPage, row: number): Promise<void> {
+    // Open IndexedDB before the exit save.
+    await cacheOpen(page);
     const keep = await scroll(page, row, true);
 
     await until(
@@ -411,3 +416,56 @@ test("two tabs in one browser reload at their own places", real, async () => {
         });
     });
 });
+
+test(
+    "a page kept for Back before its first open was answered does not hold up the next",
+    real,
+    async () => {
+        const { browserContextId } = await browser.connection.send("Target.createBrowserContext");
+        const page = await tab(browserContextId);
+
+        try {
+            // Documents that do not run the app: this browser has no database yet, and only this test opens it.
+            await page.navigate(`${base}/session-cache.js`);
+            // The page gets the lock now, and asks for the database only as it leaves: too late for an answer.
+            await page.evaluate(`
+            const { list } = await import('/session-cache.js');
+            const locks = navigator.locks;
+            const request = locks.request.bind(locks);
+            const open = indexedDB.open.bind(indexedDB);
+            const left = { opens: 0, answers: 0 };
+
+            indexedDB.open = (...args) => {
+                const opening = open(...args);
+
+                left.opens++;
+                opening.addEventListener('success', () => left.answers++);
+
+                return opening;
+            };
+            await new Promise((granted) => {
+                locks.request = (name, run) => request(name, () => new Promise((resolve, reject) => {
+                    addEventListener('pagehide', (event) => {
+                        run().then(resolve, reject);
+                        localStorage.setItem('left', JSON.stringify({ ...left, kept: event.persisted }));
+                    });
+                    granted();
+                }));
+                void list().catch(() => {});
+            });
+
+            return 'null';
+        `);
+            await page.navigate(`${base}/view-cache.js`);
+            assert.deepEqual(
+                await inPage(page, "return localStorage.getItem('left')"),
+                { opens: 1, answers: 0, kept: true },
+                "the browser kept the page, which left with its open not answered",
+            );
+            await cacheOpen(page);
+        } finally {
+            page.close();
+            await browser.connection.send("Target.disposeBrowserContext", { browserContextId });
+        }
+    },
+);
