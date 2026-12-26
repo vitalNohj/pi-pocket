@@ -8928,12 +8928,16 @@ export class PocketApp {
     close(): Promise<void> {
         this.#closing ??= (async () => {
             // First, while everything still works: stop automatic housekeeping and let in-flight worktree
-            // removals finish their commits. Not for long: the rest must close too, and the next start finishes
-            // any removal cut off after git.
+            // removals finish their commits, then the repository lookups, whose git runs in a session's folder
+            // (Windows keeps a folder in use until git ends). Not for long: the rest must close too, and the next
+            // start finishes any removal cut off after git.
             let removalsLimit: NodeJS.Timeout | undefined;
 
             await Promise.race([
-                Promise.allSettled([this.sessionCleanup.close(), this.commands.removalsSettled()]),
+                Promise.allSettled([
+                    this.sessionCleanup.close(),
+                    this.commands.removalsSettled().finally(() => this.commands.reposNoted()),
+                ]),
                 new Promise<void>((resolve) => {
                     removalsLimit = setTimeout(resolve, CLEANUP_LIMIT_MS);
                 }),
