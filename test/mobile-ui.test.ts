@@ -1184,15 +1184,17 @@ test(
             };
         `);
         writeFileSync(path, "first\nsecond\nthird\n");
+
+        const diffsHeld = () => inPage<number>(`return JSON.stringify(window.diffsHeld)`);
+        const before = await diffsHeld();
+
         await tap('.dr-actions [aria-label="Refresh"]');
+        // The card says that it is reading a moment before it asks for the diff: wait for the request itself.
+        await until(async () => (await diffsHeld()) > before, "the next diff to be on its way");
         assert.ok(
             await page.waitFor({
-                selector: '.dr-file[data-path="apple.txt"] .dv-wait, .dv.folded',
+                selector: '.dr-file[data-path="apple.txt"] :is(.dv-wait, .dv.folded)',
             }),
-        );
-        assert.ok(
-            await inPage<boolean>(`return JSON.stringify(window.diffsHeld > 0)`),
-            "the next diff is on its way",
         );
         assert.deepEqual(await card(), changed, "while the next diff loads");
 
