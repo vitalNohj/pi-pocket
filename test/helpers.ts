@@ -1,8 +1,9 @@
 // What the server tests share: an isolated Pi install and data folder, a scripted model, and small helpers. Import
 // this before anything from src/: it points Pi's config at a temporary folder first.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai/providers/faux";
@@ -41,6 +42,16 @@ process.env.PI_POCKET_GUARD = "off";
 // And from the real data folder, for code that reads its default rather than the app's own `dataDir`.
 process.env.PI_POCKET_DIR = join(root, "pocket");
 mkdirSync(process.env.PI_CODING_AGENT_DIR, { recursive: true });
+// And from Pi Pocket's real releases: a server looks for a new one 2 minutes after it starts, and the notice of one would
+// reach whatever test runs then. This is a git repository with no releases, made by hand so that no git runs here.
+const releases = join(root, "releases.git");
+
+for (const folder of ["objects", "refs"]) {
+    mkdirSync(join(releases, folder), { recursive: true });
+}
+
+writeFileSync(join(releases, "HEAD"), "ref: refs/heads/main\n");
+process.env.PI_POCKET_UPDATES_REPO = pathToFileURL(releases).href;
 /** The folder test sessions work in. */
 export const work = join(root, "work");
 mkdirSync(work);

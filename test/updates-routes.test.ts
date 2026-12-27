@@ -102,3 +102,23 @@ test("Beta updates is an owner setting, off by default, that turns the beta chan
     await call("owner", "/api/extension-settings/updates", { beta: null, check: null }, "PUT");
     assert.equal(app.updates.beta, false, "the default puts it back off");
 });
+
+test("a test's server looks for new versions in the tests' own repository, never the real releases", async () => {
+    const status = await call("owner", "/api/x/updates/check", {});
+
+    assert.equal(status.status, 200);
+    const { latest, available, error } = status.data as {
+        latest?: unknown;
+        available: boolean;
+        error?: string;
+    };
+
+    assert.deepEqual(
+        { latest, available, error },
+        {
+            latest: undefined,
+            available: false,
+            error: undefined,
+        },
+    );
+});

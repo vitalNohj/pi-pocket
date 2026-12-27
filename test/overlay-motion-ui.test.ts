@@ -20,10 +20,15 @@ const PAGE_HELPERS = `
     const $ = (sel, node = document) => node.querySelector(sel);
     const css = (el, pseudo) => getComputedStyle(el, pseudo);
     const animated = (el) => Boolean(el && css(el).animationName !== "none");
-    const raf = (n = 1) => new Promise((done) => {
-        const step = () => (--n <= 0 ? done() : requestAnimationFrame(step));
-        requestAnimationFrame(step);
+    // The next frame, or 50 ms if that comes first. A busy machine can draw a frame after an exit timer (100 ms or
+    // more) has already removed what the test looks at. The app draws in a microtask, and its effects run within 35 ms.
+    const frame = () => new Promise((done) => {
+        const late = setTimeout(done, 50);
+        requestAnimationFrame(() => { clearTimeout(late); done(); });
     });
+    const raf = async (n = 1) => { for (; n > 0; n--) await frame(); };
+    // Frames that were really drawn, for a real click next: it lands on what the browser drew last.
+    const drawn = async (n) => { for (; n > 0; n--) await new Promise(requestAnimationFrame); };
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const waitUntil = async (fn, ms = 3000) => {
         const end = performance.now() + ms;
@@ -977,7 +982,7 @@ test(
                 `!document.querySelector(".sheet-host") && (history.state?.pocket?.layers ?? 0) === 0`,
             );
             // Commit post-unmount compositor hit-test tree before the next trusted pointer click.
-            await inPage(`await raf(2); return true;`);
+            await inPage(`await drawn(2); return true;`);
         };
 
         try {
