@@ -373,7 +373,7 @@ export async function pipConversation() {
 }
 
 /** What is in the session's place now, to see whether the person went somewhere else while PiP's id came. */
-const placeNow = () => {
+export const placeNow = () => {
     const { conversationId, board, page } = store.state;
 
     return `${conversationId}:${board}:${page?.module}:${page?.id}`;

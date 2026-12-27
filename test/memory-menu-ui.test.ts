@@ -210,6 +210,50 @@ test("With none open, the launcher and the pin on the rail open PiP's Memory", r
     assert.deepEqual(await memory(), opened);
 });
 
+for (const [what, change] of [
+    ["the person opened Running now", "board"],
+    ["Memory was turned off", "off"],
+    ["nothing changed", "none"],
+] as const) {
+    test(`While PiP's id comes for the launcher, ${what}`, real, async (t) => {
+        const { app, page, go, launcher, see, inPage } = await openPocket(t);
+
+        await go(VIEWPORTS.desktop);
+        await page.evaluate(`
+            window.realFetch = window.fetch;
+            window.fetch = async (...args) => {
+                const answer = await window.realFetch(...args);
+                if (new URL(args[0]?.url ?? args[0], location.href).pathname === "/api/pip" && !window.held) {
+                    await new Promise((resolve) => { window.held = resolve; });
+                    setTimeout(() => { window.passed = true; }, 300);
+                }
+                return answer;
+            };
+        `);
+        await launcher();
+        await page.press("Enter");
+        await see(`window.held !== undefined`, "the question for PiP's id");
+
+        if (change === "board") {
+            await page.evaluate(`(await import("/sessions.js")).toggleBoard("running")`);
+            await see(`${STORE}.store.state.board === "running"`, "Running now");
+        } else if (change === "off") {
+            await app.setExtensionEnabled(owner(app), "memory.ts", false);
+            await see(
+                `!${STORE}.store.state.server.extensions.includes("pocket-memory")`,
+                "Memory off",
+            );
+        }
+
+        await page.evaluate(`window.held()`);
+        await see(`window.passed === true`, "PiP's id");
+        assert.equal(
+            await inPage<string | null>(`${STORE}.store.state.sheet?.type ?? null`),
+            change === "none" ? "memory" : null,
+        );
+    });
+}
+
 test("No way to Memory without a PiP and a session, nor without its extension", real, async (t) => {
     const { app, page, session, go, rows, close, launcher, see, inPage } = await openPocket(t);
 

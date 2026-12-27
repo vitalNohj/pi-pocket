@@ -10,7 +10,7 @@ import {
     openSheet,
     store,
 } from "../store.js";
-import { pipAvailable, pipConversation } from "../pip.js";
+import { pipAvailable, pipConversation, placeNow } from "../pip.js";
 import { focusLost, html, Loader, Sheet, timeAgo } from "../ui.js";
 
 const memoryOn = () => store.state.server?.extensions?.includes("pocket-memory") === true;
@@ -26,15 +26,18 @@ export const memoryReachable = () => memoryOn() && (openConversation() !== null 
 
 /**
  * Open Memory for the conversation open; with none open, for this person's PiP: everywhere's lessons, and PiP's own.
- * The server makes PiP the first time, so its id may take a moment: a person who went elsewhere meanwhile stays there.
+ * The server makes PiP the first time, so its id may take a moment: a person who went elsewhere meanwhile stays there,
+ * and Memory or PiP turned off meanwhile opens nothing.
  */
 export async function openMemory() {
-    const { conversationId, sheet } = store.state;
+    const { sheet } = store.state;
+    const place = placeNow();
     const id = openConversation() ?? store.state.pip?.id ?? (await pipConversation());
 
     if (
         id !== undefined &&
-        store.state.conversationId === conversationId &&
+        memoryReachable() &&
+        placeNow() === place &&
         store.state.sheet === sheet
     ) {
         openSheet({ type: "memory", conversationId: id });
