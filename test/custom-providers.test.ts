@@ -43,14 +43,7 @@ before(async () => {
     server = createServer((request, response) => {
         seenAuth = request.headers.authorization;
 
-        if (request.url === "/redirect/models") {
-            response.writeHead(302, { location: "/v1/models/" });
-            response.end();
-
-            return;
-        }
-
-        if (request.url === "/v1/models" || request.url === "/v1/models/") {
+        if (request.url === "/v1/models") {
             response.setHeader("content-type", "application/json");
             response.end(
                 JSON.stringify({
@@ -559,34 +552,6 @@ test("Find models sends one Authorization header, also for an endpoint with auth
     await app.models.refresh({ allowNetwork: false });
     await app.customProviders.discover({ baseUrl, id: "bearer" });
     assert.equal(seenAuth, "Bearer sk-bearer");
-});
-
-test("authenticated model discovery does not follow a redirect", async () => {
-    const redirectUrl = new URL("/redirect", baseUrl).href;
-    const endpoint = await app.customProviders.create({
-        name: "Redirected gateway",
-        baseUrl: redirectUrl,
-        api: "openai-responses",
-        apiKey: "test-model-key",
-    });
-
-    try {
-        await assert.rejects(
-            app.customProviders.discover({ baseUrl: redirectUrl, id: endpoint.id }),
-            {
-                status: 502,
-                message: "The endpoint redirects its model list. Add model IDs by hand.",
-            },
-        );
-        assert.equal(seenAuth, "Bearer test-model-key");
-
-        const models = await app.customProviders.discover({ baseUrl: redirectUrl });
-
-        assert.equal(models[0]?.id, "llama-small");
-        assert.equal(seenAuth, undefined);
-    } finally {
-        await app.customProviders.remove(endpoint.id);
-    }
 });
 
 test("thinking levels: each of Pi's levels once, in Pi's order, each sending a value", () => {

@@ -342,7 +342,8 @@ export function installService(
         );
     }
 
-    const approval = "  Choose who may use it, and which folders, in Pi Pocket: Menu > Runners.";
+    const approval =
+        "  Choose who may use it, and which folders, in Pi Pocket: Menu > Access > Computer.";
     const remove = `  To stop and remove it: ${options.command} service remove`;
 
     if (platform === "win32") {

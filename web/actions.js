@@ -22,18 +22,25 @@ const answered = (key) => (answer) => {
 };
 
 export const actions = {
-    /** `inlineFiles`: the files the message mentions with @ go along with it. */
+    /**
+     * Send `text` to the open session at once, for a button that sends words of its own (Continue and Retry under a
+     * turn that stopped). The message box keeps its words until its send goes through `outbox.js` or moves to a card.
+     * `inlineFiles`: the files the message mentions with @ go along with it.
+     */
     submit: (text, attachments, mode, inlineFiles = false, requestId = uid()) =>
         actions.submitTo(current(), text, attachments, mode, inlineFiles, requestId),
-    /** `submit` to conversation `id`, which the tab may have left meanwhile. */
-    submitTo: (id, text, attachments, mode, inlineFiles, requestId) =>
+    /** `submit` to conversation `id`. A send card names its person on every try, as the outbox does. */
+    submitTo: (id, text, attachments, mode, inlineFiles, requestId, person) =>
         api(`c/${id}/submit`, {
             text,
             attachments,
             mode,
             requestId,
+            ...(person === undefined ? {} : { person }),
             ...(inlineFiles ? { inlineFiles } : {}),
         }).then(answered("submissionId")),
+    continueTurn: () =>
+        api(`c/${current()}/continue`, { requestId: uid() }).then(answered("submissionId")),
     /** Run a command in the session's folder (`!`); `context: false` keeps it from Pi (`!!`). */
     shell: (command, context, requestId = uid()) =>
         api(`c/${current()}/shell`, { command, context, requestId }).then(answered("taskId")),
@@ -47,20 +54,25 @@ export const actions = {
     view: (path) => api(`c/${current()}/view?path=${encodeURIComponent(path)}`),
     /** What changed in the session's folder: git's uncommitted changes, and Pi's edits. */
     changes: (id = current()) => api(`c/${id}/changes`),
+    changesForResults: (id, batch) => api(`c/${id}/changes/paths`, batch),
     branches: () => api(`c/${current()}/branches`),
     switchBranch: (target) => api(`c/${current()}/branch`, target),
     /** Undo the uncommitted changes to one file. */
     revert: (path) => api(`c/${current()}/changes/revert`, { path }),
-    abort: () => api(`c/${current()}/abort`, {}),
+    abort: (id = current()) => api(`c/${id}/abort`, {}),
+    /** Move a run that waits for a Codex limit to another signed-in account, on the same model. */
+    useNextAccount: (id = current()) => api(`c/${id}/limit/next-account`, {}),
     /** Send the request of a run that waits for its provider's limit now, not at its time. */
     retryLimit: (id = current()) => api(`c/${id}/limit/retry`, {}),
-    chat: (text, quote) =>
+    /** Sending the same request id again finds the first message instead of posting a second. */
+    chat: (text, quote, requestId = uid()) =>
         api(`c/${current()}/chat`, {
             text,
-            requestId: uid(),
+            requestId,
             ...(quote ? { quote: { entryId: quote.entryId } } : {}),
         }),
-    projectChat: (id, text) => api(`sessions/${id}/project-chat`, { text, requestId: uid() }),
+    projectChat: (id, text, requestId = uid()) =>
+        api(`sessions/${id}/project-chat`, { text, requestId }),
     /** Write to `person` in the chat between the two of us. */
     direct: (person, text) =>
         api(`users/${encodeURIComponent(person)}/chat`, { text, requestId: uid() }),
@@ -118,8 +130,9 @@ export const actions = {
                 const answer = await api(`c/${id}/withdraw`, { submissionId }, { signal });
                 const result = answer?.result;
 
+                // True: the server withdrew it. Nothing comes back when the card was busy or no longer there.
                 if (result === "aborted") {
-                    return;
+                    return true;
                 }
 
                 if (result === "already_placed" || result === "settled" || result === "not_found") {
@@ -133,9 +146,11 @@ export const actions = {
             },
         ),
     /** Move one's own queued message to "steer" or "followUp", or send it now with "interrupt". */
-    move: (item, mode) =>
+    move: (itemOrId, mode) =>
         actOnQueued(
-            item,
+            typeof itemOrId === "object"
+                ? itemOrId
+                : store.state.view.inbox.find((item) => item.id === itemOrId),
             mode === "interrupt" ? { sending: true } : { mode },
             async (id, submissionId, signal) => {
                 const result = await api(`c/${id}/move`, { submissionId, mode }, { signal });
@@ -146,6 +161,8 @@ export const actions = {
                         "The server did not confirm the move. Check the queue.",
                     );
                 }
+
+                return result;
             },
         ),
     editQueued: (item) =>
@@ -172,6 +189,11 @@ export const actions = {
     configure: (change) => api(`c/${current()}/configure`, change),
     /** The owner's model and thinking level for new sessions, `{ provider, modelId, thinkingLevel }`; null clears it. */
     setDefaultModel: (choice) => api("settings", { defaultModel: choice }),
+    setWorktreesEnabled: (worktreesEnabled) => api("settings", { worktreesEnabled }),
+    setWorktreeCleanupOnComplete: (worktreeCleanupOnComplete) =>
+        api("settings", { worktreeCleanupOnComplete }),
+    setWorktreeCleanupDelayHours: (worktreeCleanupDelayHours) =>
+        api("settings", { worktreeCleanupDelayHours }),
     compact: (instructions) => api(`c/${current()}/compact`, { instructions }),
     reset: (note) => api(`c/${current()}/reset`, { note }),
     setInstructions: (text) => api(`c/${current()}/instructions`, { text }),
@@ -204,6 +226,7 @@ export const actions = {
             { signal },
         ),
     setPlan: (on) => api(`c/${current()}/plan`, { on }),
+    setOtherComputers: (id, on) => api(`c/${id}/other-computers`, { on }),
     approvePlan: () => api(`c/${current()}/plan`, { approve: true }),
     prompts: () => api(`c/${current()}/prompts`),
     trust: () => api(`c/${current()}/trust`),
@@ -222,11 +245,15 @@ export const actions = {
         ),
     continuePiSession: (path, runner, signal) =>
         api("pi-sessions/continue", { path, ...(runner ? { runner } : {}) }, { signal }),
-    /** `when` says when, then what Pi gets: `in 2h check the deploy`. Clock times are this device's. */
-    schedule: (when) =>
+    /**
+     * `when` says when, then what Pi gets: `in 2h check the deploy`. Clock times are this device's. `agentic`: a model
+     * writes each message, and the text says what it must aim for.
+     */
+    schedule: (when, agentic = false) =>
         api(`c/${current()}/schedules`, {
             when,
             zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            ...(agentic ? { agentic: true } : {}),
         }),
     /** From the Schedules sheet's editor: `{ text, next?, every? }`, when as data. Clock times are this device's. */
     addSchedule: (schedule) =>
@@ -254,7 +281,11 @@ export const actions = {
             ...(values ? { values } : {}),
         }),
     /** `worktree`: the session works in a git worktree of its own, made from the folder. */
-    createSession: (cwd, { worktree = false, runner, extraFolders = [] } = {}, signal) =>
+    createSession: (
+        cwd,
+        { worktree = false, runner, extraFolders = [], otherComputers } = {},
+        signal,
+    ) =>
         api(
             "sessions",
             {
@@ -262,6 +293,7 @@ export const actions = {
                 ...(worktree ? { worktree } : {}),
                 ...(runner ? { runner } : {}),
                 ...(extraFolders.length ? { extraFolders } : {}),
+                ...(otherComputers === true ? { otherComputers: true } : {}),
             },
             { signal },
         ),
@@ -273,6 +305,10 @@ export const actions = {
     /** Show a path in the server machine's file manager: the owner's only. */
     reveal: (path) => api(`c/${current()}/reveal`, { path }),
     history: (before) => api(`c/${current()}/history?before=${before}`),
+    historyAround: (around, until) =>
+        api(
+            `c/${current()}/history?around=${around}${until === undefined ? "" : `&until=${until}`}`,
+        ),
     context: (before, query) => api(`c/${current()}/context?before=${before}&${query}`),
 };
 
@@ -506,7 +542,10 @@ async function actOnQueued(item, change, request) {
         // A conflict can mean the row is out of date. An unclear reply does not say whether the server acted.
         if (
             !signal.aborted &&
-            (error.status === undefined || error.status === 409 || error.status >= 500)
+            (error.status === undefined ||
+                error.status === 0 ||
+                error.status === 409 ||
+                error.status >= 500)
         ) {
             refreshQueue(action);
         }

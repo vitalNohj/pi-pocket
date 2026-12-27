@@ -6,7 +6,7 @@
  */
 import type { JsonValue } from "@earendil-works/chord/json";
 import { pointer, readPath } from "../../../web/surfaces-expr.js";
-import { isOwner, isViewer } from "../roles.ts";
+import { isOwner, prompts, type Role } from "../roles.ts";
 import { type Component, LIMITS, type Surface, type Who } from "./types.ts";
 import { extensionComponent } from "./components.ts";
 import { isObject, optionValues } from "./validate.ts";
@@ -162,27 +162,26 @@ export function whoOf(surface: Surface, control: string): Who {
     return typeof own === "string" ? (own as Who) : surface.who;
 }
 
-/** Whether a person may act: the owner always; `requester` also the person Pi worked for; `steer` guests; `anyone` viewers. */
-export function mayAct(person: { id: string; role: string }, who: Who, by: string): boolean {
+/**
+ * Whether a person may act: the owner always; `requester` also the person Pi worked for; `steer` and `anyone` guests.
+ * A viewer (who does not prompt) acts on no control, `anyone` included: a card's action makes Pi do something.
+ */
+export function mayAct(person: { id: string; role: Role }, who: Who, by: string): boolean {
     if (isOwner(person)) {
         return true;
     }
 
-    if (who === "anyone") {
-        return true;
-    }
-
-    if (isViewer(person)) {
+    if (!prompts(person)) {
         return false;
     }
 
-    return who === "steer" || (who === "requester" && person.id === by);
+    return who === "anyone" || who === "steer" || (who === "requester" && person.id === by);
 }
 
 /** Every control of a surface that a person with `can` may use: the ids the browser enables. */
 export function controlsFor(
     surface: Surface,
-    person: { id: string; role: string },
+    person: { id: string; role: Role },
 ): Record<string, boolean> {
     const out: Record<string, boolean> = {};
 

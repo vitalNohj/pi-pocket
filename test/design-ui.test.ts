@@ -749,18 +749,27 @@ test("pointing at an element makes a comment that everyone sees, with a pin", br
         `return JSON.stringify(Boolean(document.querySelector(".dsn-hint")))`,
     );
 
-    // Tap the middle of the page, once it is there: the inspector picks whatever is at that place.
-    await waitFor(
-        "the page",
-        `return JSON.stringify(Boolean(document.querySelector(".dsn-frame.loaded")))`,
+    // Tap the page after the loaded frame has held still at the tap point.
+    const point = await waitFor<{ x: number; y: number }>(
+        "the preview to hold still",
+        `
+        const frame = document.querySelector(".dsn-frame.loaded");
+        if (!frame) return "null";
+        const box = frame.getBoundingClientRect();
+        const bounds = JSON.stringify(box);
+        const x = Math.round(box.x + box.width / 2);
+        const y = Math.round(box.y + box.height / 3);
+        const hittable = () => frame.matches(".loaded") && document.elementFromPoint(x, y) === frame;
+        if (!box.width || !box.height || !hittable()) return "null";
+        for (let sample = 0; sample < 5; sample++) {
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            if (JSON.stringify(frame.getBoundingClientRect()) !== bounds || !hittable()) return "null";
+        }
+        return JSON.stringify({ x, y });
+    `,
     );
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    const box = await inPage<{ x: number; y: number }>(`
-        const box = document.querySelector(".dsn-frame").getBoundingClientRect();
-        return JSON.stringify({ x: box.x + box.width / 2, y: box.y + box.height / 3 });
-    `);
 
-    await page.click({ x: Math.round(box.x), y: Math.round(box.y) });
+    await page.click(point);
     await waitFor(
         "the composer",
         `return JSON.stringify(Boolean(document.querySelector(".dsn-composer textarea")))`,

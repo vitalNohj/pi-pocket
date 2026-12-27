@@ -13,7 +13,7 @@ import type { PocketApp } from "./app.ts";
 import { LinkedSessionCallsDoc } from "./docs.ts";
 import { HttpError } from "./errors.ts";
 import type { CompactionApi } from "./host.ts";
-import { recordOf } from "./linked-sessions.ts";
+import { linkedCallIn } from "./linked-sessions.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -55,11 +55,12 @@ export class ExtensionCompaction implements CompactionApi {
      */
     async start(
         source: ConversationId,
-        request: { instructions?: string },
+        request: Parameters<CompactionApi["start"]>[1],
         key: string,
     ): Promise<Started> {
         const app = this.#app;
         const asked: unknown = request.instructions;
+        const reason: unknown = request.reason === undefined ? "manual" : request.reason;
 
         if (typeof key !== "string" || key.trim() === "") {
             throw new HttpError(400, "A compaction needs a key.");
@@ -67,6 +68,10 @@ export class ExtensionCompaction implements CompactionApi {
 
         if (asked !== undefined && typeof asked !== "string") {
             throw new HttpError(400, "instructions must be text");
+        }
+
+        if (reason !== "manual" && reason !== "threshold") {
+            throw new HttpError(400, 'reason must be "manual" or "threshold"');
         }
 
         const token = callToken(source, key);
@@ -88,16 +93,12 @@ export class ExtensionCompaction implements CompactionApi {
 
         const instructions = asked?.trim() || undefined;
         const input: CompactionInput = {
-            reason: "manual",
+            reason,
             ...(instructions === undefined ? {} : { instructions }),
         };
         const conversation = await app.conversation(source);
         const { answer, fresh } = await conversation.commit(async (tx) => {
-            const receipt = recordOf(
-                await tx.doc(LinkedSessionCallsDoc, source),
-                token,
-                Date.now(),
-            );
+            const receipt = await linkedCallIn(app, tx, source, token, Date.now());
             const first = recorded(receipt.result);
 
             if (first !== undefined) {
@@ -117,7 +118,7 @@ export class ExtensionCompaction implements CompactionApi {
             let started: Started;
 
             if (running === undefined) {
-                // As `Conversation.compact` makes it: a manual compaction, with its status for the tabs.
+                // As `Conversation.compact` makes it, with its status for the tabs.
                 const taskId = await tx.createTask(CompactionTask, input, {
                     ownership: { kind: "conversation" },
                     conversationId: source,
@@ -125,7 +126,7 @@ export class ExtensionCompaction implements CompactionApi {
                 });
 
                 live.compactions ??= [];
-                live.compactions.push({ taskId, trigger: "manual", blocking: false, attempt: 1 });
+                live.compactions.push({ taskId, trigger: reason, blocking: false, attempt: 1 });
                 started = { status: "started", taskId };
             } else {
                 started = { status: "running", taskId: running };

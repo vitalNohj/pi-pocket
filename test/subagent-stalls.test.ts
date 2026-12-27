@@ -15,19 +15,21 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, afterEach, before, beforeEach, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { type ConversationId, LiveDoc } from "@earendil-works/pi-durable";
 import { SubagentsDoc } from "../src/server/docs.ts";
 import { runningNow } from "../src/server/running.ts";
-import { STALL_LOOK } from "../src/server/stall-facts.ts";
+import { progressOf, STALL_LOOK } from "../src/server/stall-facts.ts";
 
 /** A command that prints nothing and never ends by itself. */
 const HANG = "exec tail -f /dev/null";
-/** How far the app's clock is ahead of the real one. */
+const wallNow = Date.now;
 let offset = 0;
+let frozenAt: number | undefined;
 
 const hang = (own = false) =>
     fauxAssistantMessage(
@@ -85,20 +87,28 @@ const route: FauxResponseStep = (request) => {
 let app: App;
 const alerts: string[] = [];
 
-before(async () => {
+before(() => {
     STALL_LOOK.ms = 100;
-    app = await openApp(
-        scriptedModel(route),
-        join(root, "subagent-stalls"),
-        () => Date.now() + offset,
-    );
+    // The harness clock and the times on messages and nudges must advance together.
+    Date.now = () => frozenAt ?? wallNow() + offset;
+});
+
+beforeEach(async () => {
+    offset = 0;
+    alerts.length = 0;
+    // A failed assertion must not leave a stalled subagent or its watch in the next case.
+    app = await openApp(scriptedModel(route), mkdtempSync(join(root, "subagent-stalls-")));
     // Only the stall watch stops calls here.
     app.background.limits.commandQuietMs = 0;
     app.alerts.ownerAlert = (_id, _title, body) => void alerts.push(body);
 });
 
-after(async () => {
+afterEach(async () => {
     await app?.close();
+});
+
+after(() => {
+    Date.now = wallNow;
     cleanUp();
 });
 
@@ -133,15 +143,41 @@ async function inbox(id: ConversationId): Promise<string[]> {
 const agent = async (id: ConversationId, name: string) =>
     (await app.harness.snapshot(SubagentsDoc, id, context))!.agents[name]!;
 
-/** The call a subagent waits on now, once it has one. */
-async function call(id: ConversationId, name: string): Promise<string | undefined> {
-    const live = await app.harness.snapshot(
-        LiveDoc,
-        (await agent(id, name)).conversationId,
-        context,
-    );
+const liveOf = async (id: ConversationId, name: string) =>
+    app.harness.snapshot(LiveDoc, (await agent(id, name)).conversationId, context);
 
-    return live?.tools?.find((tool) => tool.status === "running")?.callId;
+const runningCall = (live: Awaited<ReturnType<typeof liveOf>>) =>
+    live?.tools?.find((tool) => tool.status === "running")?.callId;
+
+const call = async (id: ConversationId, name: string) => runningCall(await liveOf(id, name));
+
+async function watchOf(id: ConversationId) {
+    return app.harness.commit(async (tx) => {
+        const task = (await tx.doc(SubagentsDoc, id)).stallWatch;
+
+        return task === undefined ? undefined : tx.task(task);
+    }, context);
+}
+
+/** The call, once a completed look has recorded its current progress. */
+async function watchedCall(id: ConversationId, name: string): Promise<string | undefined> {
+    const live = await liveOf(id, name);
+    const watch = (await watchOf(id))?.state;
+    const seen =
+        watch?.status === "sleeping"
+            ? (watch.checkpoint as { seen?: Record<string, { print: string }> }).seen
+            : undefined;
+
+    return live && seen?.[name]?.print === progressOf(live) ? runningCall(live) : undefined;
+}
+
+/** Wait for the watch to park after a pass on the new clock. */
+async function lookedAfter(id: ConversationId, at: number): Promise<void> {
+    await until(async () => {
+        const watch = (await watchOf(id))?.state;
+
+        return watch?.status === "sleeping" && (watch.until ?? 0) > at + STALL_LOOK.ms;
+    }, "the stall watch finished another pass");
 }
 
 /** Stop a subagent's run. */
@@ -160,10 +196,11 @@ test("helpers past the soft limit cost the parent one message, with what each wa
     await say(id, "spawn soft-a soft-b");
     await until(
         async () =>
-            (await call(id, "soft-a")) !== undefined && (await call(id, "soft-b")) !== undefined,
-        "both at work on a call",
+            (await Promise.all([watchedCall(id, "soft-a"), watchedCall(id, "soft-b")])).every(
+                (id) => id !== undefined,
+            ),
+        "the same watch has seen both running calls",
     );
-    await new Promise((resolve) => setTimeout(resolve, 300));
     offset += 31 * 60_000;
     await until(
         async () => (await inbox(id)).some((text) => text.includes("soft-b stalled")),
@@ -187,14 +224,38 @@ test("helpers past the soft limit cost the parent one message, with what each wa
         "Running now marks its call stalled",
     );
 
-    // A nudge starts the wait over: it brings no stall message again at once.
-    await say(id, "nudge soft-a");
-    await new Promise((resolve) => setTimeout(resolve, 800));
-    assert.equal((await inbox(id)).filter((text) => text.includes(" stalled: ")).length, 1);
+    // Nudge while the existing watch is asleep. Hold the clock short of its wake until the send commits.
+    let watchId: number | undefined;
 
-    for (const name of ["soft-a", "soft-b"]) {
-        await stop(id, name);
+    await until(async () => {
+        const watch = await watchOf(id);
+        const at = Date.now();
+
+        if (watch?.state.status !== "sleeping" || (watch.state.until ?? 0) <= at) {
+            return false;
+        }
+
+        watchId = watch.id;
+        frozenAt = at;
+
+        return true;
+    }, "the stall watch is asleep");
+    const nudged = Date.now();
+
+    try {
+        await say(id, "nudge soft-a");
+    } finally {
+        frozenAt = undefined;
     }
+
+    await lookedAfter(id, Date.now());
+    await until(
+        async () => (await app.harness.snapshot(SubagentsDoc, id, context))?.courier === undefined,
+        "any reports of that look reached the parent",
+    );
+    assert.equal((await inbox(id)).filter((text) => text.includes(" stalled: ")).length, 1);
+    assert.equal((await watchOf(id))?.id, watchId, "the nudge keeps the sleeping watch");
+    assert.ok((await agent(id, "soft-a")).stall!.since >= nudged, "the nudge restarts the wait");
 });
 
 test("a message to a subagent while the watch sleeps between looks starts no second watch", async () => {
@@ -218,19 +279,19 @@ test("a message to a subagent while the watch sleeps between looks starts no sec
 
 test("the hard limit stops the stuck call, 2 times until it answers, then leaves it to a person", async () => {
     settings(30, 60);
-    alerts.length = 0;
     const id = await session();
 
     await say(id, "spawn loop-x");
 
     for (let stop = 1; stop <= 3; stop++) {
-        const stuck = await (async () => {
-            await until(async () => (await call(id, "loop-x")) !== undefined, "a stuck call");
+        let stuck: string | undefined;
 
-            return (await call(id, "loop-x"))!;
-        })();
+        await until(async () => {
+            stuck = await watchedCall(id, "loop-x");
 
-        await new Promise((resolve) => setTimeout(resolve, 300));
+            return stuck !== undefined;
+        }, `pass ${stop}: the watch has seen the stuck call`);
+        assert.ok(stuck);
         offset += 61 * 60_000;
 
         if (stop <= 2) {
@@ -247,7 +308,13 @@ test("the hard limit stops the stuck call, 2 times until it answers, then leaves
                 async () => (await inbox(id)).join("\n").includes("stops it no more"),
                 "the parent told that a person decides",
             );
-            await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+
+        await until(() => alerts.length >= stop, `pass ${stop}: the owner was told`);
+
+        if (stop === 3) {
+            // Let another look finish after the handoff, not just the act that sent the alert.
+            await lookedAfter(id, Date.now() + STALL_LOOK.ms);
             assert.equal(await call(id, "loop-x"), stuck, "a third stall is not stopped");
         }
     }
@@ -291,7 +358,6 @@ test("a person's Stop is said as such, and the message it held reaches the paren
 
 test("a wait for a provider's limit is no quiet time once it ends", async () => {
     settings(30, 60);
-    alerts.length = 0;
     const id = await session();
 
     await say(id, "spawn wait-w");

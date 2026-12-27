@@ -188,10 +188,10 @@ export class Auth {
 
     constructor(
         config: ConfigStore,
+        push?: PushStore,
         mayInvite: MayInvite = byRole,
         codes?: Codes,
         maySignInAs: MaySignInAs = ownerOnly,
-        push?: PushStore,
     ) {
         this.#config = config;
         this.#mayInvite = mayInvite;
@@ -368,7 +368,11 @@ export class Auth {
         }
     }
 
-    /** What a live code is for, or undefined when it expired, was used, or is a device link for someone removed. */
+    /**
+     * What a live code is for, or undefined when it expired, was used, or is a device link for someone removed. An
+     * invite whose maker is gone, or may no longer invite to what it grants, is undefined too, as `redeem` refuses it:
+     * its page then names no session.
+     */
     invite(code: string): Invite | undefined {
         const invite = this.#config.invite(code);
 
@@ -384,6 +388,13 @@ export class Auth {
             }
 
             return this.#codes?.linked(device.id) === true ? { device, code: true } : { device };
+        }
+
+        // The same check as `redeem`: the person who made it is still here, and may still invite to what it grants.
+        const creator = this.#config.userById(invite.createdBy);
+
+        if (creator === undefined || !this.#mayInvite(creator, invite.session)) {
+            return undefined;
         }
 
         // A temporary account, whatever else the invite is to (`config.ts` `User.temporary`).
@@ -485,7 +496,7 @@ export class Auth {
 
         const clean = name.replace(/\s+/g, " ").trim().slice(0, 40) || "Guest";
         // Every invite starts its person as a viewer, also one saved before this rule with another role: steering
-        // takes their own authenticator and the owner's Let steer (`app.ts` `setAccess`).
+        // takes their own authenticator and the owner's Let steer (`access-changes.ts` `setAccess`).
         const added = this.#config.addUser(
             clean,
             STARTS_AS,
@@ -501,7 +512,7 @@ export class Auth {
         }
 
         // An invite to every session, to a folder's, or to the sessions its maker chose: the app shares the inviter's
-        // sessions with them (`app.ts` `welcome`).
+        // sessions with them (`access-changes.ts` `welcome`).
         return {
             ...added,
             invitedBy: creator.id,

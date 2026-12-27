@@ -9,6 +9,13 @@ export class HttpError extends Error {
     }
 }
 
+/**
+ * Why a fenced session (`app.ts` `fenced`, set by `linked-sessions.ts` `quiesce`) refuses new work: what every path
+ * that would start some says, with status 409.
+ */
+export const FENCED =
+    "Its lead stopped this session for good (fenced): nothing new starts here until the lead lifts the fence.";
+
 /** A refusal whose fix is the agent's: choose a model from the owner's list that suits the work. */
 export class ChooseModelError extends HttpError {
     readonly choose = true;

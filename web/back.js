@@ -61,7 +61,9 @@ function traverse(delta, { follow = false } = {}) {
 
         const timer = setTimeout(done, TRAVERSE_MS);
 
-        expected = { done, follow };
+        // The route shown as it goes: a route the app shows by the time it lands (`pushRoute` meanwhile) is newer than
+        // the address it lands on, and its own entry follows in the queue.
+        expected = { done, follow, from: shown };
         history.go(delta);
     });
 }
@@ -144,11 +146,11 @@ function settle() {
 
 addEventListener("popstate", (event) => {
     if (expected) {
-        const { done, follow } = expected;
+        const { done, follow, from } = expected;
 
         done();
 
-        if (follow && location.pathname !== shown) {
+        if (follow && shown === from && location.pathname !== shown) {
             shown = location.pathname;
             routeListener();
         }
@@ -214,23 +216,38 @@ addEventListener("popstate", (event) => {
  */
 let movedAt = -Infinity;
 let liftedAt = -Infinity;
+let liftedRail = null;
+let movedRail = null;
 const SETTLING_MS = 280;
 const AT_TAP_MS = 400;
 
 const moved = () => {
     if (performance.now() - liftedAt < AT_TAP_MS) {
         movedAt = performance.now();
+        movedRail = liftedRail;
     }
 };
 
-addEventListener("pointerup", () => (liftedAt = performance.now()), {
-    capture: true,
-    passive: true,
-});
+const railTarget = (event) => event.target.closest?.(".desktop-rail :is([data-nav], [data-pin])");
+
+addEventListener(
+    "pointerup",
+    (event) => {
+        liftedAt = performance.now();
+        liftedRail = railTarget(event) ? { y: event.clientY } : null;
+    },
+    { capture: true, passive: true },
+);
 
 /** A finger's or a mouse's press or click, just after something moved under it. */
-const tooSoon = (event) =>
-    event.isTrusted && event.detail > 0 && performance.now() - movedAt < SETTLING_MS;
+const tooSoon = (event) => {
+    if (!event.isTrusted || event.detail === 0 || performance.now() - movedAt >= SETTLING_MS) {
+        return false;
+    }
+
+    // The desktop rail stays put. A press a button away is a deliberate change of destination.
+    return !(movedRail && Math.abs(event.clientY - movedRail.y) >= 40 && railTarget(event));
+};
 
 // Held back from the press too: a field that slid in under the finger does not take the focus (and the keyboard).
 addEventListener(

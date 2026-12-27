@@ -50,6 +50,7 @@ function idleRecordFrom(
         typeof r.provider !== "string" ||
         typeof r.modelId !== "string" ||
         typeof r.payloadHash !== "string" ||
+        (r.route !== undefined && typeof r.route !== "string") ||
         typeof r.options !== "object" ||
         r.options === null ||
         // The provider session id it was sent under: the key it is filed by, and the conversation `restore` checks.
@@ -89,6 +90,8 @@ export type IdleRecord = {
     promptTokens: number;
     ttlMs?: number;
     payloadHash: string;
+    /** The account route that served the request (a model with an account pool): a refresh goes there or nowhere. */
+    route?: string;
     lastTouch: number;
     since: number;
     warms: number;

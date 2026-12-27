@@ -18,6 +18,7 @@ import {
     work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
+import { withAbortSignal } from "@earendil-works/chord/context";
 import {
     chmodSync,
     existsSync,
@@ -25,6 +26,7 @@ import {
     readdirSync,
     readFileSync,
     realpathSync,
+    statSync,
     unlinkSync,
     writeFileSync,
 } from "node:fs";
@@ -524,6 +526,7 @@ test("a HEIC attachment reaches the model as a JPEG, and its line says so", asyn
 test("long polling delivers the stream's events, resends until acknowledged, and waits for new ones", async () => {
     const { createServer } = await import("node:http");
     const { createHandler } = await import("../src/server/http.ts");
+    const observer = fakeTab(undefined, owner());
     const server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
@@ -543,7 +546,15 @@ test("long polling delivers the stream's events, resends until acknowledged, and
         ).json() as Promise<Poll>;
 
     try {
+        await app.attach(observer.client);
         const id = await newSession();
+
+        // Finish the fixture's debounced session-list broadcast before the poll attaches its tab.
+        await until(() => {
+            const sessions = observer.last("sessions");
+
+            return Array.isArray(sessions) && sessions.some((each) => each.id === id);
+        }, "the new session's list broadcast");
         const first = await poll(`tab=t1&c=${id}`);
 
         assert.deepEqual(
@@ -591,6 +602,7 @@ test("long polling delivers the stream's events, resends until acknowledged, and
         assert.notEqual(fresh.session, first.session, "a closed session starts over");
         await poll(`session=${fresh.session}&close=1`);
     } finally {
+        app.detach(observer.client);
         server.closeAllConnections();
         server.close();
     }
@@ -878,7 +890,7 @@ test("viewers read and chat but never steer; people invited to one session see o
         // Nor move it elsewhere: what they may read is its folder.
         await assert.rejects(app.commands.configure(id, scoped, { cwd: "/etc" }), {
             status: 403,
-            message: "You were invited to one session and cannot change its folders.",
+            message: "You were invited to one session and cannot move it to another folder.",
         });
         assert.equal(app.cwdOf(id), work);
         const tab = fakeTab(other, scoped);
@@ -888,22 +900,22 @@ test("viewers read and chat but never steer; people invited to one session see o
         app.detach(tab.client);
 
         // The owner widens Sam's access and makes Vee a guest.
-        app.setAccess(owner(), scoped.id, { sessions: null });
+        app.accessChanges.setAccess(owner(), scoped.id, { sessions: null });
         assert.equal(app.config.userById(scoped.id)?.sessions, undefined);
         // Steering needs Vee's own authenticator first.
-        assert.throws(() => app.setAccess(owner(), viewer.id, { role: "guest" }), {
+        assert.throws(() => app.accessChanges.setAccess(owner(), viewer.id, { role: "guest" }), {
             status: 409,
             message: /must link an authenticator first/,
         });
         linkAuthenticator(app, viewer);
-        app.setAccess(owner(), viewer.id, { role: "guest" });
+        app.accessChanges.setAccess(owner(), viewer.id, { role: "guest" });
         assert.equal(app.config.userById(viewer.id)?.role, "guest");
         assert.throws(
-            () => app.setAccess(viewer, scoped.id, { role: "viewer" }),
+            () => app.accessChanges.setAccess(viewer, scoped.id, { role: "viewer" }),
             /Only someone who manages users can do that/,
         );
         assert.throws(
-            () => app.setAccess(owner(), owner().id, { role: "viewer" }),
+            () => app.accessChanges.setAccess(owner(), owner().id, { role: "viewer" }),
             /owner can do everything/,
         );
     } finally {
@@ -949,6 +961,94 @@ test("take turns: only the driver steers, others ask, the driver hands over", as
         app.detach(ownerTab.client);
         app.detach(alexTab.client);
         app.config.removeUser(alex.id);
+    }
+});
+
+test("a message sent again for another person than the one signed in is refused", async () => {
+    const { createServer } = await import("node:http");
+    const { createHandler } = await import("../src/server/http.ts");
+    const server = createServer(
+        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const id = await newSession();
+    // Alex may send to this session: only whose message it is stands in the way.
+    const alex = app.config.addUser("Alex", "guest", [String(id)]);
+    const send = (token: string, person?: string) =>
+        fetch(`${base}/api/c/${id}/submit`, {
+            method: "POST",
+            headers: {
+                authorization: `Bearer ${token}`,
+                "x-pocket": "1",
+                "content-type": "application/json",
+            },
+            body: JSON.stringify({
+                text: "sent once, by its person",
+                requestId: "one-request",
+                ...(person === undefined ? {} : { person }),
+            }),
+        });
+    const placed = async () =>
+        (await app.transcripts.allEntries(id, true)).filter(
+            (entry) => entry.kind === "user" && entry.text.includes("sent once, by its person"),
+        ).length;
+
+    try {
+        // The owner's tab sends it, saying whose it is; its answer is lost.
+        const first = await send(app.config.ownerToken, owner().id);
+
+        assert.equal(first.status, 200);
+        await until(async () => (await placed()) === 1, "the message");
+        // Alex signs in on that browser, and the tab tries again: with Alex's sign-in, and the owner's name on it.
+        const other = await send(alex.token, owner().id);
+
+        assert.equal(other.status, 409);
+        assert.match(
+            ((await other.json()) as { error: string }).error,
+            /Someone else is signed in/,
+        );
+        // The owner's own retry is that message still.
+        const again = await send(app.config.ownerToken, owner().id);
+
+        assert.equal(again.status, 200);
+        assert.equal(
+            ((await again.json()) as { submissionId: number }).submissionId,
+            ((await first.json()) as { submissionId: number }).submissionId,
+        );
+        assert.equal(await placed(), 1, "once");
+    } finally {
+        server.closeAllConnections();
+        server.close();
+        app.config.removeUser(alex.user.id);
+    }
+});
+
+test("a person's message row names the submission it came from, so the tab that sent it knows it", async () => {
+    const id = await newSession();
+    const tab = fakeTab(id, owner());
+
+    await app.attach(tab.client);
+
+    try {
+        const sent = await app.commands.submit(id, owner(), {
+            text: "which row is mine",
+            requestId: crypto.randomUUID(),
+        });
+
+        type Row = { kind?: string; text?: string; submission?: number };
+        const row = () =>
+            tab.events
+                .flatMap((each) =>
+                    each.event === "view" ? ((each.data.entries ?? []) as Row[]) : [],
+                )
+                .findLast((entry) => entry.kind === "user" && entry.text === "which row is mine");
+
+        await until(() => row()?.submission !== undefined, "the row to name its submission");
+        assert.equal(row()!.submission, Number(sent.submissionId));
+    } finally {
+        app.detach(tab.client);
     }
 });
 
@@ -999,7 +1099,7 @@ test("the queue is sent only when it changes, with full drafts only for the send
         const from = views().length;
 
         // The answer streams on, updating the view every 90 ms.
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+        await until(() => views().length >= from + 5, "five more streaming views");
         assert.ok(streaming(), "it still streams");
         const later = views().slice(from);
 
@@ -1255,9 +1355,25 @@ test("a tab of protocol 6 that kept a session gets only what came after, and the
         of.events.filter((each) => each.event === "view").map((each) => each.data as View);
 
     const settled = async (of: ReturnType<typeof fakeTab>, count: number) => {
-        await until(() => views(of).length >= count, "the views");
-        // The light first view's whole entries come right after it: let them.
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await until(() => {
+            const received = views(of);
+
+            if (received.length < count) {
+                return false;
+            }
+
+            const light = received
+                .slice(0, count)
+                .flatMap((view) =>
+                    view.entries.filter((entry) => entry.partial).map((entry) => entry.id),
+                );
+
+            return light.every((id) =>
+                received.some((view) =>
+                    view.entries.some((entry) => entry.id === id && !entry.partial),
+                ),
+            );
+        }, "the views and their whole entries");
     };
 
     // A tab opens the session as any does, and keeps what it got.
@@ -1280,6 +1396,18 @@ test("a tab of protocol 6 that kept a session gets only what came after, and the
     again.client.have = kept(order.length);
     await app.attach(again.client);
     await settled(again, 1);
+    // A later message and its answer are a barrier on the same view path.
+    await say(id, "message 4");
+    await until(() => {
+        const entries = views(again)
+            .slice(1)
+            .flatMap((view) => view.entries);
+
+        return (
+            entries.some((entry) => entry.text === "message 4") &&
+            entries.some((entry) => entry.kind === "assistant")
+        );
+    }, "the next message and answer on the reconnecting tab");
     app.detach(again.client);
     const [none, ...rest] = views(again);
 
@@ -1292,10 +1420,7 @@ test("a tab of protocol 6 that kept a session gets only what came after, and the
         },
         { full: true, entries: 0, order: [], orderFrom: order.length },
     );
-    assert.ok(rest.every((each) => each.entries.length === 0 && each.order === undefined));
-
     // Two messages later: only their entries, and their part of the order.
-    await say(id, "message 4");
     const later = fakeTab(id, owner(), 6);
 
     later.client.have = kept(order.length);
@@ -1311,6 +1436,16 @@ test("a tab of protocol 6 that kept a session gets only what came after, and the
     assert.deepEqual(
         view.entries.map((entry) => entry.text ?? entry.kind),
         ["message 4", "assistant"],
+    );
+    const allowed = new Set(view.entries.map((entry) => entry.id));
+
+    assert.ok(
+        rest.every(
+            (each) =>
+                each.entries.every((entry) => allowed.has(entry.id)) &&
+                (each.order === undefined || each.order.every((entry) => allowed.has(entry))),
+        ),
+        "no extra entries or order beyond the barrier message and answer",
     );
 
     // An update of a tab that has the order brings only the end of it, too.
@@ -1356,6 +1491,19 @@ test("a tab of protocol 6 that kept a session gets only what came after, and the
     part.client.have = kept(order.length, 4);
     await app.attach(part.client);
     await settled(part, 1);
+    const afterFirst = views(part).length;
+
+    await say(id, "part barrier");
+    await until(() => {
+        const entries = views(part)
+            .slice(afterFirst)
+            .flatMap((view) => view.entries);
+
+        return (
+            entries.some((entry) => entry.text === "part barrier") &&
+            entries.some((entry) => entry.kind === "assistant")
+        );
+    }, "the next message and answer on the partially caught-up tab");
     app.detach(part.client);
     const opened = views(part)[0]!;
     const sent = new Set(views(part).flatMap((each) => each.entries.map((entry) => entry.id)));
@@ -1442,8 +1590,27 @@ test("a tab switches session on the connection it has: the new one comes, and no
     // To the second: `switched` first, then its view, chat, notes, and browser, as a new connection gets them; no hello,
     // list, or PiP state again.
     assert.equal(app.switchTo(owner(), tab.client.connection, second, undefined, 1), true);
-    await until(() => views(tab, second).length > 0, "the second session");
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await until(
+        () => ["view", "chat", "notes", "browser"].every((event) => names(before).includes(event)),
+        "the second session's view, chat, notes, and browser",
+    );
+    // The switch also asks for a list pass, 400 ms later (`#scheduleSessions`), which sends the list and the PiP state
+    // when they changed. A session made now comes with that pass or with the next one: both are behind it then.
+    const marker = await newSession();
+
+    await until(
+        () =>
+            tab.events
+                .slice(before)
+                .some(
+                    (each) =>
+                        each.event === "sessions" &&
+                        (each.data as unknown as { id: number }[]).some(
+                            (session) => session.id === Number(marker),
+                        ),
+                ),
+        "the list pass after the switch",
+    );
     const after = names(before);
 
     assert.equal(after[0], "switched");
@@ -1501,8 +1668,8 @@ test("a tab switches session on the connection it has: the new one comes, and no
     const late = tab.events.length;
 
     app.switchTo(owner(), tab.client.connection, undefined, undefined, 3);
+    // No wait: `switchTo` drops the older one inside the call, and a tab that keeps no views gets nothing for it.
     app.switchTo(owner(), tab.client.connection, first, undefined, 2);
-    await new Promise((resolve) => setTimeout(resolve, 300));
     assert.equal(tab.client.conversationId, undefined, "the list, as the newer one asked");
     assert.deepEqual(
         tab.events
@@ -1589,7 +1756,7 @@ test("a session no longer shared while its room opens sends nothing of it, on a 
 
             if (!hit && opened === id) {
                 hit = true;
-                app.setAccess(owner(), userId, { sessions: keep });
+                app.accessChanges.setAccess(owner(), userId, { sessions: keep });
             }
 
             return opening;
@@ -1630,9 +1797,18 @@ test("a session no longer shared while its room opens sends nothing of it, on a 
         let hit = unshareAsItOpens(first, guest.user.id, [String(second), String(third)]);
 
         await app.attach(fresh.client);
-        await new Promise((resolve) => setTimeout(resolve, 300));
         (app as { room: typeof room }).room = room;
         assert.ok(hit(), "its room opened");
+        assert.equal(app.switchTo(guest.user, fresh.client.connection, second, undefined, 1), true);
+        await until(
+            () =>
+                fresh.events.some(
+                    (each) =>
+                        each.event === "view" &&
+                        (each.data as View).conversation.id === Number(second),
+                ),
+            "the allowed session after the refused connection",
+        );
         nothingOf(fresh, first, "a new connection");
         app.detach(fresh.client);
 
@@ -1644,11 +1820,24 @@ test("a session no longer shared while its room opens sends nothing of it, on a 
         hit = unshareAsItOpens(third, guest.user.id, [String(second)]);
         assert.equal(app.switchTo(guest.user, tab.client.connection, third, undefined, 1), true);
         await until(() => tab.last("missing") !== undefined, "missing");
-        await new Promise((resolve) => setTimeout(resolve, 300));
         (app as { room: typeof room }).room = room;
         assert.ok(hit(), "its room opened");
-        nothingOf(tab, third, "a switch");
         assert.equal(tab.client.conversationId, undefined, "the tab shows nothing");
+        const afterMissing = tab.events.length;
+
+        assert.equal(app.switchTo(guest.user, tab.client.connection, second, undefined, 2), true);
+        await until(
+            () =>
+                tab.events
+                    .slice(afterMissing)
+                    .some(
+                        (each) =>
+                            each.event === "view" &&
+                            (each.data as View).conversation.id === Number(second),
+                    ),
+            "the allowed session after the refused switch",
+        );
+        nothingOf(tab, third, "a switch");
         app.detach(tab.client);
     } finally {
         (app as { room: typeof room }).room = room;
@@ -1661,17 +1850,30 @@ test("a tab does not get the session list again when it did not change", async (
     const tab = fakeTab(id, owner());
     const again = fakeTab(id, owner());
     const lists = () => tab.events.filter((each) => each.event === "sessions").length;
-    const pause = () => new Promise((resolve) => setTimeout(resolve, 600));
+    const otherLists = () => again.events.filter((each) => each.event === "sessions").length;
 
     await app.attach(tab.client);
 
     try {
-        await pause();
+        await app.commands.updateSession(id, owner(), { title: "List baseline marker" });
+        await until(
+            () =>
+                tab.events.some(
+                    (each) =>
+                        each.event === "sessions" &&
+                        JSON.stringify(each.data).includes("List baseline marker"),
+                ),
+            "the first tab's updated session list",
+        );
         const before = lists();
 
         // The same person in the same session again: the list says the same, though it is worked out again.
         await app.attach(again.client);
-        await pause();
+        const otherBefore = otherLists();
+
+        // Force only the second tab's copy to be sent. It follows the first tab in the same scheduled list pass.
+        again.client.sessionsSent = undefined;
+        await until(() => otherLists() > otherBefore, "the second tab's recomputed session list");
         assert.equal(lists(), before);
     } finally {
         app.detach(tab.client);
@@ -2056,6 +2258,304 @@ test("a restart between an Interrupt's stop and send keeps the handoff and every
     } finally {
         await again.close();
     }
+});
+
+test("a message sent while Stop still winds the run down is answered once the run stopped", async () => {
+    // Each mode against a Stop of its own: one that waited must not let the next one through.
+    for (const mode of ["followUp", "steer"] as const) {
+        const id = await newSession();
+
+        await app.commands.submit(id, owner(), {
+            text: "stream a long answer",
+            requestId: `sw-run-${mode}`,
+        });
+        await until(() => app.isBusy(id), "the run to start");
+        // Held at its last step: the abort has gone out, and the run still winds down.
+        const told = holdNext(app.collab, "activity");
+        const stopping = app.commands.abort(id, owner());
+
+        await told.reached;
+        // Sent before the stopped run ends: no Stop holds it, so it must not wait in the queue.
+        const sending = app.commands.submit(id, owner(), {
+            text: `sent after the stop, ${mode}`,
+            mode,
+            requestId: `sw-${mode}`,
+        });
+
+        told.release();
+        await stopping;
+        const sent = await sending;
+
+        assert.equal(await answered(sent.submissionId), "done", mode);
+        assert.equal(
+            (await modelTexts(app, id)).join("\n").match(/echo: sent after the stop/g)?.length,
+            1,
+            mode,
+        );
+        assert.equal((await app.harness.snapshot(InboxDoc, id, context))!.items.length, 0);
+        assert.deepEqual((await app.harness.snapshot(HeldDoc, id, context))?.items ?? [], []);
+    }
+});
+
+test("a message sent in the same moment as Stop is answered after it, not withdrawn by it", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "sm-1" });
+    await until(() => app.isBusy(id), "the run to start");
+
+    const [, sent] = await Promise.all([
+        app.commands.abort(id, owner()),
+        app.commands.submit(id, owner(), { text: "sent with the stop", requestId: "sm-2" }),
+    ]);
+    const record = await (await app.harness.submission(sent.submissionId, context))!.wait(context);
+
+    assert.equal(record.status, "done");
+    assert.match((await modelTexts(app, id)).join("\n"), /echo: sent with the stop/);
+});
+
+/** A gate on the next call of `object[name]`: `reached` once it is called, and it goes on at `release`. */
+function holdNext<T extends object, K extends keyof T>(object: T, name: K) {
+    const original = object[name] as (...args: unknown[]) => Promise<unknown>;
+    let release!: () => void;
+    let reach!: () => void;
+    const gate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    const reached = new Promise<void>((resolve) => {
+        reach = resolve;
+    });
+
+    (object as Record<K, unknown>)[name] = async (...args: unknown[]) => {
+        (object as Record<K, unknown>)[name] = original;
+        reach();
+        await gate;
+
+        return original.apply(object, args);
+    };
+
+    return { reached, release };
+}
+
+/** How a message ended, or "stuck" when it has not within 15 s: a message stranded in the queue never ends. */
+const answered = async (submissionId: unknown) =>
+    Promise.race([
+        app.harness
+            .submission(submissionId as never, context)
+            .then(async (submission) => (await submission!.wait(context)).status as string),
+        new Promise<string>((resolve) => setTimeout(() => resolve("stuck"), 15_000).unref()),
+    ]);
+
+test("a message past its wait for Stop before the Stop began still goes in after the Stop", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "gs-1" });
+    await until(() => app.isBusy(id), "the run to start");
+    // Held after `stopped` and before its admission commit, as a slow turn-note annotator holds it.
+    const late = holdNext(app.turnNotes, "submit");
+    const sending = app.commands.submit(id, owner(), {
+        text: "sent before the stop landed",
+        requestId: "gs-2",
+    });
+
+    await late.reached;
+    await app.commands.abort(id, owner());
+    late.release();
+
+    assert.equal(await answered((await sending).submissionId), "done");
+    assert.equal((await app.harness.snapshot(InboxDoc, id, context))!.items.length, 0);
+});
+
+test("a message sent while a run winds down from an abort that is not a Stop goes in once it ended", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "ga-1" });
+    await until(() => app.isBusy(id), "the run to start");
+    const late = holdNext(app.turnNotes, "submit");
+    const sending = app.commands.submit(id, owner(), {
+        text: "sent while the abort winds down",
+        requestId: "ga-2",
+    });
+
+    await late.reached;
+    // As a spend limit stops it: the run has its abort mark, and no Stop of this process knows of it.
+    void (await app.conversation(id)).abort(context);
+    await app.harness.commit(() => undefined, context);
+    late.release();
+
+    assert.equal(await answered((await sending).submissionId), "done");
+});
+
+test("held messages sent while a run winds down from an abort go in once it ended", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "gh-1" });
+    await until(() => app.isBusy(id), "the run to start");
+    await app.commands.submit(id, owner(), {
+        text: "held through the stop",
+        mode: "followUp",
+        requestId: "gh-2",
+    });
+    await app.commands.abort(id, owner());
+    await until(() => !app.isBusy(id), "the run to stop");
+    assert.equal((await app.harness.snapshot(HeldDoc, id, context))!.items.length, 1);
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "gh-3" });
+    await until(() => app.isBusy(id), "the next run to start");
+    void (await app.conversation(id)).abort(context);
+    await app.harness.commit(() => undefined, context);
+
+    assert.equal(await app.commands.sendHeld(id, owner()), 1);
+    await until(
+        async () => /echo: held through the stop/.test((await modelTexts(app, id)).join("\n")),
+        "the held message to be answered",
+    );
+});
+
+test("an Interrupt sent while a Stop ends the run waits for it, and the Stop does not stop the Interrupt's run", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "gi-1" });
+    await until(() => app.isBusy(id), "the run to start");
+    const stop = holdNext(app, "noteStop");
+    const stopping = app.commands.abort(id, owner());
+
+    await stop.reached;
+    const interrupting = app.commands.submit(id, owner(), {
+        text: "stream a long answer, interrupted",
+        mode: "interrupt",
+        requestId: "gi-2",
+    });
+
+    // Time for an Interrupt that did not wait to stop the run and start its own.
+    await Promise.race([interrupting, new Promise((resolve) => setTimeout(resolve, 1500))]);
+    stop.release();
+    await stopping;
+
+    assert.equal(await answered((await interrupting).submissionId), "done");
+});
+
+test("a message whose caller gives up while a Stop hangs ends, and lets its admission lease go", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "gc-1" });
+    await until(() => app.isBusy(id), "the run to start");
+    const stop = holdNext(app, "noteStop");
+    const controller = new AbortController();
+    let stopping: Promise<unknown> | undefined;
+    let released = false;
+    const sending = app.commands.submit(
+        id,
+        owner(),
+        { text: "given up", requestId: "gc-2" },
+        undefined,
+        {
+            // The Stop begins once the message waited for none: its admission commit meets it, and it hangs.
+            beforeSubmit: async () => {
+                stopping = app.commands.abort(id, owner());
+                await stop.reached;
+
+                return { user: owner(), context: withAbortSignal(controller.signal, context) };
+            },
+            afterSubmit: () => {
+                released = true;
+            },
+        },
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(released, false, "it waits for the Stop");
+    controller.abort();
+    const outcome = await Promise.race([
+        sending.then(
+            () => "sent",
+            () => "refused",
+        ),
+        new Promise((resolve) => setTimeout(() => resolve("parked"), 5000).unref()),
+    ]);
+
+    assert.equal(outcome, "refused");
+    assert.equal(released, true);
+    stop.release();
+    await stopping;
+    await until(() => !app.isBusy(id), "the run to stop");
+});
+
+test("a message sent while an Interrupt stops the run goes in behind the Interrupt's message", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "go-1" });
+    await until(() => app.isBusy(id), "the run to start");
+    const run = (await app.harness.snapshot(LiveDoc, id, context))!.run!.taskId;
+    const harness = app.harness;
+    const waitForTask = harness.waitForTask;
+    let release!: () => void;
+    let reach!: () => void;
+    const gate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    const reached = new Promise<void>((resolve) => {
+        reach = resolve;
+    });
+
+    // Held where the Interrupt waits for the run it stopped to end.
+    harness.waitForTask = (async (task, waiting) => {
+        if (Number(task) === Number(run)) {
+            harness.waitForTask = waitForTask;
+            reach();
+            await gate;
+        }
+
+        return waitForTask.call(harness, task, waiting);
+    }) as typeof waitForTask;
+
+    const interrupting = app.commands.submit(id, owner(), {
+        text: "INTERRUPT-MESSAGE",
+        mode: "interrupt",
+        requestId: "go-2",
+    });
+
+    await reached;
+    const following = app.commands.submit(id, owner(), {
+        text: "FOLLOW-MESSAGE",
+        requestId: "go-3",
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    release();
+    const sent = await Promise.all([interrupting, following]);
+
+    for (const each of sent) {
+        assert.equal(await answered(each.submissionId), "done");
+    }
+
+    const texts = (await modelTexts(app, id)).join("\n");
+
+    assert.ok(
+        texts.indexOf("INTERRUPT-MESSAGE") < texts.indexOf("FOLLOW-MESSAGE"),
+        "the Interrupt's message is answered first",
+    );
+});
+
+test("two Stops at once: a message sent after one ended waits for the other too, and is answered", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "gd-1" });
+    await until(() => app.isBusy(id), "the run to start");
+    const first = holdNext(app, "noteStop");
+    const slow = app.commands.abort(id, owner());
+
+    await first.reached;
+    await app.commands.abort(id, owner());
+    await until(() => !app.isBusy(id), "the second Stop to end the run");
+    const sending = app.commands.submit(id, owner(), {
+        text: "stream a long answer between the stops",
+        requestId: "gd-2",
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    first.release();
+    await slow;
+
+    assert.equal(await answered((await sending).submissionId), "done");
 });
 
 test("Stop holds queued follow-ups and steers, and sends nothing until someone sends them", async () => {
@@ -2824,7 +3324,7 @@ test("the owner and users can sign another device in as themselves: the link wor
         // A user can make a link while limited to a session. A viewer must ask for one.
         const left = await link(scoped.token);
 
-        app.setAccess(owner(), scoped.user.id, { role: "viewer" });
+        app.accessChanges.setAccess(owner(), scoped.user.id, { role: "viewer" });
 
         for (const token of [viewer.token, scoped.token]) {
             const refused = await call(token, "me/device", {});
@@ -3005,7 +3505,7 @@ test("an invite lasts as long as asked (a device link always 15 minutes), outliv
     const MINUTE = 60_000;
 
     // The owner lets Gil invite people: off until then.
-    app.setRight(owner(), { person: guest.user.id, right: "invites", on: true });
+    app.accessChanges.setRight(owner(), { person: guest.user.id, right: "invites", on: true });
 
     try {
         // As long as asked, 15 minutes when not said; a device link, 15 whatever is asked.
@@ -3118,6 +3618,15 @@ test("an invite lasts as long as asked (a device link always 15 minutes), outliv
         app.config.removeUser(leaving.id);
         assert.equal(auth.invite(left.code), undefined);
         assert.ok(!(await live(left.code)));
+
+        // Someone made view only may no longer invite: the join page no longer offers what they made.
+        const demoted = (await addPerson(app, "Dee", "guest")).user;
+        const stale = auth.createInvite(demoted, { role: "guest" }, 60);
+
+        app.config.giveRole(demoted.id, "viewer");
+        assert.equal(auth.invite(stale.code), undefined);
+        assert.ok(!(await live(stale.code)));
+        app.config.removeUser(demoted.id);
 
         // A new owner token ends the owner's device links not yet used; invites for someone new stay.
         const mine = auth.createDeviceLink(owner());
@@ -3391,27 +3900,40 @@ test("the web edge: page policy, local redirects, asked account switches, no cro
 
         assert.equal(big.status, 200);
         const before = readdirSync(join(uploads, String(id))).length;
+        const staged = () =>
+            readdirSync(join(root, "data")).filter((name) => name.startsWith(".upload-"));
 
-        await new Promise<void>((resolve) => {
-            const cut = rawRequest({
-                port,
-                method: "POST",
-                path: `/api/c/${id}/upload?name=cut.bin`,
-                headers: {
-                    authorization: `Bearer ${ownerToken}`,
-                    "x-pocket": "1",
-                    "content-length": "1000000",
-                },
-            });
-
-            cut.on("error", () => resolve());
-            cut.write(Buffer.alloc(1000));
-            setTimeout(() => cut.destroy(), 200);
+        assert.deepEqual(staged(), []);
+        const cut = rawRequest({
+            port,
+            method: "POST",
+            path: `/api/c/${id}/upload?name=cut.bin`,
+            headers: {
+                authorization: `Bearer ${ownerToken}`,
+                "x-pocket": "1",
+                "content-length": "1000000",
+            },
         });
-        await until(
-            () => readdirSync(join(uploads, String(id))).length === before,
-            "the cut-off upload to be removed",
-        );
+        const cutError = new Promise<void>((resolve) => cut.on("error", () => resolve()));
+
+        try {
+            cut.write(Buffer.alloc(1000));
+            await until(() => {
+                const names = staged();
+
+                return (
+                    names.length === 1 &&
+                    statSync(join(root, "data", names[0]!), { throwIfNoEntry: false })?.size ===
+                        1000
+                );
+            }, "the partial upload's 1000 bytes to reach its staging file");
+        } finally {
+            cut.destroy();
+        }
+
+        await cutError;
+        await until(() => staged().length === 0, "the cut-off upload's staging file to be removed");
+        assert.equal(readdirSync(join(uploads, String(id))).length, before);
         const declared = await new Promise<number>((resolve) => {
             const huge = rawRequest({
                 port,
@@ -3480,6 +4002,7 @@ test("access holds: a refused tab hears nothing, narrowed access evicts, removal
     const sneaky = fakeTab(other, sam);
     const samTab = fakeTab(id, sam);
     const veeTab = fakeTab(id, vee);
+    const observer = fakeTab(id, owner());
     let closed = 0;
 
     (veeTab.client as { close?: () => void }).close = () => closed++;
@@ -3490,7 +4013,7 @@ test("access holds: a refused tab hears nothing, narrowed access evicts, removal
         assert.equal(sneaky.client.conversationId, undefined);
         await app.commands.updateSession(other, owner(), { title: "Secret plans" });
         app.notice("warning", "server-wide detail");
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        // No wait: `notice` chooses its tabs and sends inside the call.
         assert.ok(
             !sneaky.events.some((each) => each.event === "notice"),
             "no notices from the other session or the server",
@@ -3503,10 +4026,20 @@ test("access holds: a refused tab hears nothing, narrowed access evicts, removal
 
         // Narrowing Sam's access takes his tab out of the session at once.
         await app.attach(samTab.client);
-        app.setAccess(owner(), sam.id, { sessions: [String(other)] });
+        await app.attach(observer.client);
+        app.accessChanges.setAccess(owner(), sam.id, { sessions: [String(other)] });
         assert.match(String(samTab.last("missing")?.message), /no longer shared/);
         await app.collab.postChat(id, owner(), { text: "after the change", requestId: "acc-1" });
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await until(
+            () =>
+                observer.events.some(
+                    (each) =>
+                        each.event === "chat" &&
+                        JSON.stringify(each.data).includes("after the change"),
+                ),
+            "the original room's chat delivery",
+        );
+        // The room sends a chat message to all its tabs in one pass: the owner's tab has it, so Sam's turn is over.
         assert.ok(
             !samTab.events.some(
                 (each) =>
@@ -3539,11 +4072,11 @@ test("access holds: a refused tab hears nothing, narrowed access evicts, removal
 
         // Removing Vee closes her tab.
         await app.attach(veeTab.client);
-        await app.removeUser(owner(), vee.id);
+        await app.accessChanges.removeUser(owner(), vee.id);
         assert.equal(closed, 1);
         assert.ok(veeTab.events.some((each) => each.event === "closing"));
     } finally {
-        for (const tab of [sneaky, samTab, veeTab]) {
+        for (const tab of [sneaky, samTab, veeTab, observer]) {
             app.detach(tab.client);
         }
 
@@ -3598,12 +4131,12 @@ test("an invite stops working when its creator loses the right to invite", async
 
     try {
         // Let by the owner, so the invite would work; then made a viewer, who invites nobody.
-        app.setRight(owner(), { person: guest.id, right: "invites", on: true });
+        app.accessChanges.setRight(owner(), { person: guest.id, right: "invites", on: true });
 
         const { code } = auth.createInvite(guest, { role: "guest" });
 
         assert.ok(auth.inviteValid(code));
-        app.setAccess(owner(), guest.id, { role: "viewer" });
+        app.accessChanges.setAccess(owner(), guest.id, { role: "viewer" });
         assert.equal(auth.redeem(code, "Mallory"), undefined);
         assert.ok(!app.config.users.some((each) => each.name === "Mallory"));
         const fine = auth.createInvite(owner(), { role: "viewer" });

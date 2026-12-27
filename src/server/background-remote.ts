@@ -45,18 +45,29 @@ export class RemoteBackground {
         await this.env.connection.info();
     }
 
+    /** `guard`: checked again once the computer is online, and before a start sent again (`runners.ts` `taskStart`). */
     async spawn(
         item: BackgroundTask,
         added: Record<string, string>,
         segment: number,
+        guard?: () => void,
     ): Promise<number> {
-        return this.env.link.taskStart(this.#scope(), {
-            task: item.id,
-            command: item.command,
-            cwd: item.cwd,
-            env: added,
-            segment: item.segment ?? segment,
-        });
+        return this.env.link.taskStart(
+            this.#scope(),
+            {
+                task: item.id,
+                command: item.command,
+                cwd: item.cwd,
+                env: added,
+                segment: item.segment ?? segment,
+            },
+            guard,
+        );
+    }
+
+    /** The tasks the computer has now under this session's permission, its siblings' too (`runners.ts` `taskList`). */
+    async tasks(): Promise<{ task: string; pid: number; ended?: boolean; left?: number[] }[]> {
+        return this.env.link.taskList(this.#scope());
     }
 
     async processes(

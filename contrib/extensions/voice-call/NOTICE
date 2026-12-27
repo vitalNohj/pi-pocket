@@ -1,0 +1,13 @@
+Voice Call, a drop-in extension for Pi Pocket.
+Copyright the Pi Pocket authors. Licensed under the MIT License (see LICENSE at the root of this repository).
+
+voice-call/speak-worker.js turns text into phonemes as these projects do, and carries their symbol table and text
+fixes. Both are licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0):
+
+- kokoro-js 1.2.1 (https://github.com/hexgrad/kokoro, kokoro.js), by Joshua Lochner (Xenova) and hexgrad.
+- kitten-tts-js 0.1.2 (https://www.npmjs.com/package/kitten-tts-js), Copyright 2026 Algiras, a port of KittenTTS
+  (https://github.com/KittenML/KittenTTS), Copyright 2026 KittenML / Stellon Labs. The symbol table and phoneme
+  tokenization are KittenML's work.
+
+The package holds no third-party code or model files besides these. The files that it downloads when the owner sets
+up an engine (listed with their licences in README.md and pinned in voice-call/manifest.json) keep their own licences.

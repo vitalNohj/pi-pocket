@@ -6,19 +6,20 @@ A tool can start a session from the session that it runs in, send messages betwe
 
 ## What a linked session is
 
-A linked session is an ordinary session. The session list shows it under the session that started it (the source).
+A linked session is an ordinary session. The session list shows it under its lead, initially the session that started it (the source).
 
-- It works in `cwd` when supplied, otherwise the source's folder. Since 0.33.0, with `worktree: true` it works in a git worktree of its own made from that folder.
+- It works on the source's computer unless the extension names another. It works in `cwd` when supplied. Since 0.33.0, with `worktree: true` it works in a git worktree of its own made from that folder.
 - It starts with a copy of the source's agent settings. It does not get the source's history, plan mode, or budget. The source's budget covers it (see [Limits of a team](#limits-of-a-team)).
 - The link (`linkedFrom` in its session entry) gives no access, and owns nothing.
 
 ## Start a session
 
-`start(source, { title?, message, model?, thinking?, cwd?, worktree?, extraFolders?, extraFiles?, report? }, key)` makes the session, and sends `message` to it as its first message. It returns `{ session, address }`: the id of the new session, and the source's address for it.
+`start(source, { title?, message, model?, thinking?, cwd?, computer?, worktree?, extraFolders?, extraFiles?, report? }, key, signal?)` makes the session, and sends `message` to it as its first message. It returns `{ session, address }`: the id of the new session, and the source's address for it.
 
-- Since 0.33.0, `worktree: true` makes the session in a git worktree of its own, as a person's worktree session is made (`SessionCommands.inPlace`), and stores it in its session entry. The result then has `worktree: { path, branch }`. The first message gets one line that names the branch, says that ignored files (such as `node_modules`) are not there, and asks it to commit there before it answers. Its run-end reports say where its work is. A folder that is not in a git repository, a remote workspace, or a sandbox is refused (400). A start that fails before its session is made removes the worktree; once the session is made, the worktree is its own, and a repeat of the start delivers the first message again.
+- Since 0.33.0, `worktree: true` makes the session in a git worktree of its own, as a person's worktree session is made (`SessionCommands.inPlace`), and stores it in its session entry. The result then has `worktree: { path, branch }`. The first message gets one line that names the branch, says that ignored files (such as `node_modules`) are not there, and asks it to commit there before it answers. Its run-end reports say where its work is. A folder that is not in a git repository, a remote workspace, or a sandbox is refused (400). A start that fails before its session is made removes the worktree; once the session is made, the worktree is its own, and a repeat of the start delivers the first message again. Since 0.36.0, `worktree: true` also respects the owner's **Allow new worktrees** setting (403 when off), drive-aware placement, and space checks (409 on low space). When **Clean up finished workers' worktrees** is enabled at creation, newly created owner-owned linked workers (never parents/leads) can release their clean worktree after the owner's configured inactivity delay (default 2 hours; configurable in App settings → Worktrees) following explicit lead acceptance (`accept`, which leaves the worker visible and unarchived) or manual archive, skipping dirty checkouts, ignored files (including dependencies), running jobs, and waiting decisions; follow-up activity cancels a pending release and requires a new acceptance. The branch and frozen read-only transcript stay visible (not auto-archived), and resumed execution (`send`, `submit`, shell) in a released worker is refused (`409`) so continuation starts a new session or worker instead of falling back to a shared folder.
 
 - `cwd` selects an existing working folder using the same path rules as the folder picker (including `~`). Prefer an absolute path. A blank `cwd` counts as no `cwd`. A relative `cwd` resolves against the folder of the server process, not the folder of the source. The child loads that folder's project context and tools; the source stays in its own folder. A missing path or a file is rejected before a session is created. Since 0.19.0: an older Pi Pocket ignores `cwd` and uses the source's folder, so a gallery entry that needs it sets `minPocket` to `0.19.0`.
+- `computer` selects a computer by name or id. Without it, the start stays on the source's computer, even when the source is on a runner. A named computer requires **Start subagents and linked teammates on other computers** to be on in the source and the person to have access to the computer and folder. An offline destination on another computer is refused; there is no fallback. Without `cwd`, the child uses the source's folder on the same computer or the new-session default on another. An optional `signal` ends the wait for folder approval. A stop during extra path checks also prevents the start. See [Work on other computers](../runners.md#work-on-other-computers).
 - Without `title`, the title is the first line of the message.
 - `model` is `provider/modelId`. While the owner's list (Menu → Providers → Subagent models) is empty, it must be the source's model. Once the list has models, it must be one of them, and the source's own model counts only when it is listed. Without `model`, the session uses the source's model if the list is empty or has it. If the list does not have it, the call is refused with an error that names the allowed models: the caller must choose one (the error is a 400 for a human route).
 - `send` refuses a session that runs on a model off the list (a person changed it, or the owner changed the list), when the list is not empty. A message from a linked session to the session that started it is a reply, not work: it goes whatever model that session runs on.
@@ -39,7 +40,7 @@ Each list accepts up to 16 entries of the form `{ path: string, access: "read" |
 - `extraFolders` names directories where the same person could start a session. The session's settings show the folder grants and let an authorized person remove them.
 - `extraFiles` names regular files. The same person must be able to start a session in each file's real parent folder. The grant includes only the file, not the parent or its other files. The runner checks each request against that exact path and access mode.
 
-Linked sessions do not inherit extra paths from their source. Replaying a start preserves the original grants, not the paths on the repeated request. A runner that does not support a requested grant must be updated before the start can succeed. For sessions on **This server**, grants are saved but do not change what the session can reach.
+Extra folders and files do not need separate approvals. The approval for the new session covers them. Linked sessions do not inherit extra paths from their source. Replaying a start preserves the original grants, not the paths on the repeated request. A runner that does not support a requested grant must be updated before the start can succeed. For sessions on **This server**, grants are saved but do not change what the session can reach.
 
 Set these grants in the extension's own code or owner settings, not from a model tool argument or a chat message. These options belong to `host.linkedSessions.start`, not the human-bound route or any other session start API. See [the runner's file check](../runners.md#what-a-session-can-reach-on-the-computer) for how the runner checks file requests.
 
@@ -62,9 +63,9 @@ Check for `web.conversationRoute` at runtime and set gallery `minPocket: "0.16.0
 
 - Since 0.28.0 the message lands at the session's next pause, after its current tool round, as `steer: true` did before. With `steer: false` it waits for the session's run to end. Before 0.28.0 the default was to wait.
 - `send` returns when the session takes the message, not when it answers.
-- It returns `{ answers }` (since 0.28.0; before, nothing): whether the target's final answer comes back to the source by itself, which it does only when the source started the target (see below).
+- It returns `{ answers }` (since 0.28.0; before, nothing): whether the target's final answer comes back to the source by itself, which it does only when the source started the target and left automatic reports on (see below). With `report: "none"`, `answers` is false.
 - Since 0.33.0 it also returns `busy`, whether the target was at work, and `queued`, how many messages wait in its queue before this one. A message to an idle session starts its run.
-- The session that gets the message reads it in a fence. Words before it say that another session's agent wrote it, that it is a request and not an order from a person, and which address to write to. With automatic reports on, a message from the lead asks for one short update if a blocker, handoff, or changed expectation affects the lead’s next decision. It discourages routine progress and acknowledgments: the final answer goes back by itself. When the final answer will not go back automatically, the message asks the recipient to send the answer once if requested.
+- The session that gets the message reads it in a fence. Words before it say that another session's agent wrote it, that it is a request and not an order from a person, and which address to write to. With automatic reports on, a message from the lead asks for one short update if a blocker, handoff, or changed expectation affects the lead’s next decision. It discourages routine progress and acknowledgments: the final answer goes back by itself. If the lead started the session with `report: "none"`, they instead say reports are off and to follow the message's return instructions, without asking for a second return channel. In all other cases when the final answer will not go back automatically, the message asks the recipient to send the answer once if requested.
 - Every message that waits in a session's queue goes in together at its next pause (Pi Pocket sets Pi's `steeringMode` and `followUpMode` to `all` unless the owner set them in Pi's settings): a queue of agents' messages costs one turn, not one each.
 
 ## A session's final answer comes back by itself
@@ -91,7 +92,7 @@ With `report: "none"`, the extension must deliver results, failures, and stops t
 
 `stop(source, { to, reason?, keepJobs? }, key)` stops the run of the linked session at the address `to`.
 
-- Since 0.33.0 only the session that started it may stop it (403 for any other: the session itself, a sibling). Stopping is the safe direction: it needs the person Pi works for to see and steer both sessions, but not the turn, plan mode off, or room under a spend limit.
+- Only the current lead may stop it (403 for the session itself or a sibling). Since 0.33.0 this was the session that started it; a move changes the lead. Stopping is the safe direction: it needs the person Pi works for to see and steer both sessions, but not the turn, plan mode off, or room under a spend limit.
 - The messages that agents queued there are withdrawn. A person's own queued messages are held, as a person's Stop holds them: a person sends or drops them.
 - Its running background jobs stop too, unless `keepJobs` is true.
 - `reason` is a few words, kept with the stop.
@@ -113,24 +114,72 @@ With `report: "none"`, the extension must deliver results, failures, and stops t
 `archive(source, { to, archived? }, key)` archives the linked session at the address `to`. With `archived: false`, it brings the session back. Without `archived`, it archives.
 
 - It returns `{ archived, repeating }`. `archived` says whether the session is archived now. `repeating` is how many of its repeating schedules keep running: an archive does not stop them.
-- It needs the same access as `send`, and since 0.33.0 only the session that started it may archive it.
+- It only changes visibility: `archive` does not initiate automatic worktree release on its own (use `accept` for explicit lead acceptance, or manual archival by a person in the app). Existing acceptance or already-archived manual/legacy handoffs are preserved on hide or no-op, while restoring (`archived: false`) still revokes archive-dependent release eligibility.
+- It needs the same access as `send`, and only the current lead may archive it.
 - Since 0.28.0.
+
+## Stop a session for good
+
+`quiesce(source, { to, archive?, timeoutMs? }, key)` (since next, experimental) stops a linked session for good, and proves it. A plain `stop` and `archive` leave its schedules, and they do not report what still runs. Use `quiesce` to clean up a helper:
+
+1. Call `quiesce`. It fences the session first: from that commit on, nothing new starts there from any path, until `lift`. Then it cancels its schedules, drops its queued and held messages, and stops its run and its background commands, here or on its computer. It archives the session too, unless `archive: false`.
+2. If `quiet` is true, nothing runs or waits there now: release what the helper used.
+3. If not, keep it. Show `unconfirmed` or `stopOwed`, and call `quiescence(source, { to })` again later. Never release on a timeout or an error.
+
+When its computer is offline, the stop is kept, also across a server restart, and lands when the computer is back. Until then `stopOwed` is true and `quiet` is false. `lift(source, { to }, key)` lifts the fence; bringing the session back from the archive does not. See [`linkedSessions.quiesce`](reference/host.md#linkedsessionsquiesce).
+
+A start can give the session its role in the same commit that makes it: `assignment` in `start`, read with `assignment(conversation)`. After a lost reply or a reload, `find(source, key)` gives back the session that a start key made.
+
+## Accept a finished worktree worker
+
+`accept(source, { to }, key)` explicitly accepts an eligible direct worktree worker's result without archiving or hiding it.
+
+- Only its current lead (the session that started it, or that adopted it) may call it, with owner authority and the same access as `archive`.
+- It refuses ineligible targets (ordinary or shared-folder sessions, legacy/unstamped or disqualified workers, non-owner workers, or workers that are busy, failed/stopped, have active background jobs/shell/schedules, or wait on a person's decision).
+- When **Clean up finished workers' worktrees** is enabled, it returns `{ accepted: true, scheduled: true, delayHours }` and schedules clean worktree release after the configured inactivity delay. When disabled, it returns `{ accepted: false, scheduled: false }` without scheduling release.
+- Follow-up activity cancels pending acceptance; a new acceptance is needed after follow-up work finishes. Manual archive stays independent of acceptance.
+- Once released after acceptance, the direct lead can page bounded visible text history (`team read` with `history: true`) through the durable accepted entry ceiling without waking the worker, enforcing current reset, edit, hidden-value, audience, and recipient-provider controls (siblings, legacy/archive-only releases, and active or idle workers are refused).
+- Since 0.36.0.
 
 ## List the sessions
 
 `list(source)` gives the sessions linked to the source, at any distance, that the person whom Pi works for can see.
 
 - Each one has an `address` of the source's own, so no session's id goes into the source's transcript.
+- A session on another computer has a `computer` name only when everyone who sees the source can see that session and is allowed to know the computer's name. Same-computer sessions omit it.
 - Each one has its title, folder, and state only when all the people who see the source also see it. Since 0.28.0 that state includes `failed`: why its last run gave up, the same short line the session list shows, and only while that failure stands. A later run clears it. A run that was stopped is not a failure.
 - Since 0.33.0 the state also has `stopped` (who or what stopped its last run, and when, while it is idle after it), `waiting` (it waits for a person), `queued` (messages in its queue), `jobs` (background jobs that run there), and, while it works, `since` (when its run started) and `doing` (what it waits on now, such as "its bash call").
+- Since 0.36.0 worktree workers also include `worktree: { branch, state, history? }` (`active`, `accepted`, `releasing`, or `released`, with `history: true` only for an authorized direct lead of a released lead-accepted worker) under the same audience check, so leads can tell released read-only workers apart from active ones.
 
-Addresses belong to the session that has them. A fork starts with none, so it leaves the team: the addresses in the history that it copied do not work there.
+Addresses belong to the session that has them. A normal fork starts with none and does not join the team. With Undo, the team and the original’s addresses move to the replacement. As usual, Pi must work for someone in the session before the host calls can act.
+
+## Read the quota of a start
+
+`quota(source, { model })` tells how much quota the model of a new linked session has left. It reads the model that `start` would use with the same `model` (left out: the source's model, as `start` picks it). It does not start a session or send a model request, and it asks nobody.
+
+- The numbers come from the limit headers of the model's last response, the same headers that Usage left shows. Only a response that took the same route counts: the same base URL and API format, and exactly the same credentials (the API key in the adapter's own header, and every configured key in its own header), or the same sign-in of a subscription. A request that shared only one of its keys, or carried them in other headers, took another route. Usage left shows one row for each provider. This read is for one exact model.
+- `windows` gives each limit with `usedPercent` (0 to 100), `resetAt`, and `state` (`ok`, `low`, or `limited`). A window whose reset time passed is left out. `observedAt` is when the response came, and `source` is `"response"`. `checkedAt` is when the read was made.
+- When no numbers for the route are known, `windows` is empty and `unknown` says why: `no-observation` (no response of the model since the server started, or since a sign-in or sign-out), `not-reported` (its last response had no limit headers, or none for this model), `other-credential` (its last response took another base URL or credential), `reset-passed`, or `not-observable` (Pi Pocket cannot hear this model's responses).
+- `held` says that the limit gate holds the model's requests, and why. `held.until` is when the gate lets the next request try. It is not the provider's reset time, and the limit can still be there then.
+- The result has no key, token, header, or URL. Pi Pocket keeps a credential only as an HMAC with a key that it makes at each server start, and only in memory. After a restart, the numbers are unknown until the next response.
+- It needs the checks of `start` that say who may start a session: someone Pi works for in the source, who can steer it, start sessions on its computer, and has the turn; a source that is not a linked session; and a model that `start` allows and can use now. A session whose approval ended is refused. Plan mode and the spend limit do not refuse a read.
+- Since next. An older Pi Pocket has no `quota`: check for it.
+
+## Move a worker to another session
+
+A plain archive does not move the workers. The owner can use `host.linkedSessions.adopt(to, { from, workers }, key)` to move a batch from an archived lead to an active lead. Both leads must be sessions the owner started. Pi must work for the owner in `to`, and the owner must be able to steer each worker and both leads.
+
+Give each worker as `{ address }` or `{ session }`, with its conversation id as `session`. Each worker must be directly linked to `from` and have a saved address there. Pi Pocket moves the whole batch in one save or moves nothing. It returns an array of `{ session, address }` in request order. An empty batch returns an empty array. The single-worker forms `{ from, address }` and `{ from, session }` use the same move and return one item instead of an array.
+
+A retry with the same key and workers returns the saved result, even if the owner unarchived the old lead. A different list or order with that key is refused (409). Recovery can call `adopt(to, { from, replayOnly: true }, key)` to read the saved array without a move or an archive check. It returns `null` if the key has no receipt. You can also add `replayOnly: true` to a batch or single-worker request to keep its result shape. Only the owner can read the receipt. Check that `adopt` is present before calling it.
+
+A move gives no person access, and the worker keeps its folder, work, and own report setting. Every person who can see the new lead must also be able to see the worker before adoption. The old lead can no longer direct it. The new lead can list, send to, stop, or archive the worker with the usual checks. Run-end reports go to the current lead, not to the archived one. A worker can list its new lead for explicit replies; an address for the old lead does not point to the new one.
 
 ## Who it acts for
 
-`start`, `send`, `stop`, and `archive` act for the person whom Pi works for in the source. They need that person's access and right to steer. To start a session, that person must also have access to all sessions. `stop` and `archive` reach only a session that the source started and that the person can see.
+`start`, `send`, `stop`, and `archive` act for the person whom Pi works for in the source. They need that person's access and right to steer. To start a session, that person must also have access to all sessions. `stop` and `archive` reach only a session that the source leads and that the person can see.
 
-Pi Pocket refuses `start`, `send`, and `archive` while the source is in plan mode, past a spend limit, or while another person has the turn. `send` also needs the turn, and room under the spend limit, in the target session. `stop` needs none of these.
+Pi Pocket refuses `start`, `send`, `archive`, and `adopt` while the source is in plan mode, past a spend limit, or while another person has the turn. `send` also needs the turn, and room under the spend limit, in the target session. `stop` needs none of these.
 
 ## Limits of a team
 

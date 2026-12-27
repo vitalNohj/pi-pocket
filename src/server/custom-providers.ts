@@ -26,6 +26,7 @@ import { getAgentDir, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { PocketApp } from "./app.ts";
 import { describe, HttpError } from "./errors.ts";
 import { MODELS_JSON_REFUSED } from "./model-refresh.ts";
+import { PI_ONLY_PROVIDERS } from "./pi-only-providers.ts";
 
 const DEFAULT_API = "openai-completions";
 /** What an endpoint without a key sends: Pi needs some key to count the provider as signed in. */
@@ -548,7 +549,9 @@ export class CustomProviders {
                     each in providers ||
                     keyed.has(each) ||
                     this.#app.models.getProvider(each) !== undefined ||
-                    getBuiltinProviders().includes(each as never),
+                    getBuiltinProviders().includes(each as never) ||
+                    // Taken out of Pi's runtime here, and still Pi's: a key under its id would replace Pi's sign-in.
+                    PI_ONLY_PROVIDERS[each] !== undefined,
             );
 
             providers[id] = {
@@ -696,7 +699,7 @@ export class CustomProviders {
         id?: unknown;
     }): Promise<ListedModel[]> {
         const baseUrl = baseUrlOf(input.baseUrl);
-        const headers = new Headers();
+        const headers = new Headers({ accept: "application/json" });
         let key =
             typeof input.apiKey === "string" && input.apiKey.trim() !== ""
                 ? input.apiKey.trim()
@@ -729,19 +732,11 @@ export class CustomProviders {
             headers.set("authorization", `Bearer ${key}`);
         }
 
-        // Fetch can forward custom authentication headers to a redirect target on another origin.
-        const redirect = headers.keys().next().done ? "follow" : "manual";
-
-        if (!headers.has("accept")) {
-            headers.set("accept", "application/json");
-        }
-
         let response: Response;
 
         try {
             response = await fetch(`${baseUrl}/models`, {
                 headers,
-                redirect,
                 signal: AbortSignal.timeout(DISCOVER_MS),
             });
         } catch (error) {
@@ -756,13 +751,6 @@ export class CustomProviders {
 
         if (!response.ok) {
             await response.body?.cancel().catch(() => {});
-
-            if (redirect === "manual" && response.status >= 300 && response.status < 400) {
-                throw new HttpError(
-                    502,
-                    "The endpoint redirects its model list. Add model IDs by hand.",
-                );
-            }
 
             throw new HttpError(
                 502,

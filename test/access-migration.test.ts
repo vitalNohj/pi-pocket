@@ -1,5 +1,5 @@
 // Moving to the access rules (`access.ts`). A server from before them gave everyone not held to a session the whole
-// server: its people keep what they had (`config.ts` `keepAccess`, `app.ts` `#finishUpgrade`), and what comes later
+// server: its people keep what they had (`config.ts` `keepAccess`, `access-changes.ts` `#finishUpgrade`), and what comes later
 // follows the rules. A server that had the rules already keeps who is chosen. The owner's sessions work as before.
 import {
     answerRequests,
@@ -243,7 +243,6 @@ test("the owner keeps every session, and steers them as before", async () => {
 });
 
 test("what comes after the upgrade follows the rules: a new session is its starter's alone", async () => {
-    assert.equal(app.config.server.sharesNew, undefined);
     assert.equal(app.config.server.sees, undefined);
 
     const mine = await newSession(app);
@@ -279,7 +278,7 @@ test("every folder is a guest's to read through a session, but never this app's 
 test("it happens once: what the owner takes back afterwards stays taken back at the next start", async () => {
     await app.commands.shareSession(ownersSession, owner(app), [viewer.id]);
     assert.equal(app.canSee(person(guest), ownersSession), false);
-    await app.choosePerson(THIS_SERVER, viewer.id, false);
+    await app.accessChanges.choosePerson(THIS_SERVER, viewer.id, false);
     await app.close();
 
     app = await openApp(model);
@@ -510,8 +509,8 @@ test("with nobody to choose, a person held to a session is still not locked out 
     }
 });
 
-test("the old computer switches become separate lists for the linker and the chosen people", () => {
-    const dir = join(root, "migrate-new-shares");
+test("sharing of new sessions is no more: the old switch and each giver's list are dropped, and a new session starts private", async () => {
+    const dir = join(root, "drop-new-shares");
     const config = new ConfigStore(dir);
     const boss = config.linkerOf(THIS_SERVER)!;
     const gail = config.addUser("Gail", "guest").user.id;
@@ -519,61 +518,46 @@ test("the old computer switches become separate lists for the linker and the cho
     const add = (name: string) => config.addRunner(name, gail, newIdentity().publicKey);
     const laptop = add("Laptop");
     const off = add("Off");
-    const empty = add("Nobody chosen");
-    const old = saved(config.file);
+    const lists = add("Lists");
 
-    old.server = { shareNew: true, users: [gail, vic] };
+    config.setUsers(THIS_SERVER, [gail, vic]);
+    const old = saved(config.file);
+    const server = { ...config.server };
+
+    // Both shapes a file can have: the computer's one switch, and the lists of each giver that came after it.
+    old.server = { ...server, shareNew: true, sharesNew: { [boss]: [gail, vic], [gail]: [vic] } };
     old.runners = [
         { ...laptop, shareNew: true, users: [vic] },
         { ...off, shareNew: false, users: [vic] },
-        { ...empty, shareNew: true, users: [] },
+        { ...lists, users: [vic], sharesNew: { [gail]: [vic] } },
     ];
-    writeFileSync(config.file, JSON.stringify(old));
-    const next = new ConfigStore(dir);
-    const upgraded = saved(config.file);
-
-    assert.deepEqual(upgraded.server, {
-        users: [gail, vic],
-        sharesNew: { [boss]: [gail, vic], [gail]: [vic], [vic]: [gail] },
-    });
-    assert.deepEqual(upgraded.runners, [
-        { ...laptop, users: [vic], sharesNew: { [gail]: [vic] } },
-        { ...off, users: [vic] },
-        { ...empty, users: [] },
-    ]);
-    assert.deepEqual(next.sharesNew(laptop.id, vic), []);
-    assert.deepEqual(new ConfigStore(dir).server, next.server, "it happens once");
-});
-
-test("migration ignores a removed person still named in the computer's users, or as its linker", async () => {
-    const dir = join(root, "migrate-stale-new-shares");
-    const config = new ConfigStore(dir);
-    const boss = config.linkerOf(THIS_SERVER)!;
-    const here = config.addUser("Here", "viewer").user;
-    const removed = config.addUser("Removed", "guest").user;
-    const orphan = config.addRunner("Orphan", removed.id, newIdentity().publicKey);
-
-    config.setUsers(THIS_SERVER, [here.id, removed.id]);
-    config.removeUser(removed.id);
-    const old = saved(config.file);
-
-    old.server = { ...config.server, shareNew: true };
-    old.runners = [{ ...orphan, shareNew: true, users: [here.id, removed.id] }];
     writeFileSync(config.file, JSON.stringify(old));
     const migrated = await openApp(model, dir);
 
     try {
-        assert.equal(migrated.config.userById(removed.id), undefined);
-        assert.deepEqual(migrated.config.server.users, [here.id, removed.id]);
-        assert.deepEqual(saved(config.file).server, {
-            users: [here.id, removed.id],
-            sharesNew: { [boss]: [here.id] },
-        });
-        assert.deepEqual(saved(config.file).runners, [{ ...orphan, users: [here.id, removed.id] }]);
-        assert.deepEqual(migrated.policy.initialShares(THIS_SERVER, boss), [here.id]);
-        assert.deepEqual(migrated.policy.initialShares(THIS_SERVER, removed.id), []);
-        assert.deepEqual(migrated.policy.initialShares(orphan.id, removed.id), []);
+        const upgraded = saved(config.file);
+
+        assert.deepEqual(upgraded.server, server, "this server keeps the rest of its record");
+        assert.deepEqual(upgraded.runners, [
+            { ...laptop, users: [vic] },
+            { ...off, users: [vic] },
+            { ...lists, users: [vic] },
+        ]);
+        assert.equal(JSON.stringify(upgraded).includes("hareNew"), false);
+        assert.equal(JSON.stringify(upgraded).includes("haresNew"), false);
+
+        // What the owner starts now is the owner's alone, though the file said to share it with both.
+        const mine = await newSession(migrated);
+
+        assert.equal(migrated.sessionMeta(mine)?.sharedWith, undefined);
+        assert.equal(migrated.canSee(migrated.config.userById(gail)!, mine), false);
+        assert.equal(migrated.canSee(migrated.config.userById(vic)!, mine), false);
     } finally {
         await migrated.close();
     }
+
+    const before = readFileSync(config.file, "utf8");
+
+    assert.deepEqual(new ConfigStore(dir).server, server, "it happens once");
+    assert.equal(readFileSync(config.file, "utf8"), before, "and the file is not written again");
 });

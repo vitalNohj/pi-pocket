@@ -14,6 +14,7 @@
  * fails when this file and Pi Pocket's code do not agree.
  */
 import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import type {
     Api,
     ClassifierAnswer,
@@ -614,6 +615,18 @@ export interface AppEvents {
      * @experimental
      */
     "session.archived": { conversationId: number; archived: boolean };
+    /**
+     * Undo archived `from` and made `to` in its place. `by` is the person who used Undo.
+     * @since next
+     * @experimental
+     */
+    "session.replaced": { from: number; to: number; by: string };
+    /**
+     * A linked session moved from one lead to another, by Undo or adoption.
+     * @since next
+     * @experimental
+     */
+    "session.reparented": { conversationId: number; from: number; to: number; by: string };
     /**
      * The owner removed an archived session from the app. Its id is not shown again.
      * @since 0.30.0
@@ -1266,6 +1279,28 @@ export interface InboxApi {
     deliver(target: ConversationId, delivery: InboxDelivery): Promise<{ sent: boolean }>;
 }
 
+type LinkedAdoptWorker =
+    { address: string; session?: never } | { address?: never; session: ConversationId };
+
+type LinkedAdoptOne = { from: ConversationId; workers?: never } & LinkedAdoptWorker;
+
+type LinkedAdoptBatch = {
+    from: ConversationId;
+    workers: readonly LinkedAdoptWorker[];
+    address?: never;
+    session?: never;
+};
+
+type LinkedAdoptLookup = {
+    from: ConversationId;
+    replayOnly: true;
+    workers?: never;
+    address?: never;
+    session?: never;
+};
+
+type LinkedAdopted = { session: ConversationId; address: string };
+
 /**
  * Sessions that a session starts and sends messages to. Each call acts as the person that Pi works for in `source`,
  * with that person's checks. A call again with the same `key` acts once, and returns what the first call returned.
@@ -1316,6 +1351,15 @@ export interface LinkedSessions {
              */
             report?: "all" | "none";
             worktree?: boolean;
+            /**
+             * What this extension gives the session as its role: any JSON value, up to 4096 bytes. It is saved in the
+             * same commit that makes the session, so it is in place before the session takes any input, and it stays
+             * across restarts and reloads. Read it back with `assignment`. An older Pi Pocket ignores it: check for
+             * `assignment`.
+             * @since next
+             * @experimental
+             */
+            assignment?: JsonValue;
         },
         key: string,
     ): Promise<{
@@ -1365,6 +1409,45 @@ export interface LinkedSessions {
         key: string,
     ): Promise<{ archived: boolean; repeating: number }>;
     /**
+     * The owner moves all selected direct workers from an archived lead to an active lead in one save, or none.
+     * A batch returns the workers and their saved addresses in request order; the single form returns one item.
+     * With `replayOnly: true`, it only reads the receipt for the key, or returns null when none exists.
+     * @since next
+     * @experimental
+     */
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptLookup | (LinkedAdoptBatch & { replayOnly: true }),
+        key: string,
+    ): Promise<LinkedAdopted[] | null>;
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptOne & { replayOnly: true },
+        key: string,
+    ): Promise<LinkedAdopted | null>;
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptBatch & { replayOnly?: false },
+        key: string,
+    ): Promise<LinkedAdopted[]>;
+    adopt?(
+        to: ConversationId,
+        request: LinkedAdoptOne & { replayOnly?: false },
+        key: string,
+    ): Promise<LinkedAdopted>;
+    /**
+     * Explicitly accepts an eligible direct worktree worker's result without archiving or hiding it, scheduling
+     * clean worktree release after the owner's configured inactivity delay. Only the current lead may call it,
+     * and follow-up activity cancels the pending release.
+     * @since 0.36.0
+     * @experimental
+     */
+    accept?(
+        source: ConversationId,
+        request: { to: string },
+        key: string,
+    ): Promise<{ accepted: boolean; scheduled: boolean; delayHours?: number }>;
+    /**
      * Sets whether `source`, as a lead, takes the final answers of the sessions it started when their runs end.
      * `take: false` turns them off for every one: old, new, archived. Then `send` from `source` returns
      * `answers: false`, and its message asks the target to send the answer. `take: true` turns them back on, the
@@ -1385,6 +1468,156 @@ export interface LinkedSessions {
      * @experimental
      */
     list(source: ConversationId): Promise<LinkedSession[]>;
+    /**
+     * The quota of the model a linked session of `source` would start on now. `model` is chosen as `start` chooses
+     * it. The numbers come from the last response of that model whose request took the same route: the same base URL
+     * and the same set of credentials, or the same sign-in. It needs the checks of `start` that say who may start one; it starts and
+     * sends nothing. `unknown` says why no numbers for the route are known. No credential is in the result. An older
+     * Pi Pocket has no `quota`: check for it.
+     * @since next
+     * @experimental
+     */
+    quota?(source: ConversationId, request?: { model?: string }): Promise<RouteQuota>;
+    /**
+     * Stops the linked session at address `to` for good, as its current lead, and proves it. First it is fenced: from
+     * that commit on nothing new starts there, from any path (a person's message, Pi, a queued or held message, a
+     * schedule, a background command, another extension), until `lift`. Then its run stops, its queued and held
+     * messages go, its schedules (ones that go out once and repeats) are cancelled, and its background commands stop,
+     * here or on its computer. With `archive` (the default) it is archived too. It waits up to `timeoutMs` (default
+     * 10000, at most 60000) for all of that, then returns what it reads now, as `quiescence` does. A stop its
+     * computer could not take yet (offline) is kept, also across a restart, and lands when the computer is back:
+     * until then `stopOwed` is true and `quiet` is false. The same `key` again fences and archives nothing again;
+     * while the fence holds, it stops what is left again and reads anew. It needs the access of `archive` (with
+     * `archive: false`, that of `stop`). An older Pi Pocket has no `quiesce`: check for it.
+     * @since next
+     * @experimental
+     */
+    quiesce?(
+        source: ConversationId,
+        request: { to: string; archive?: boolean; timeoutMs?: number },
+        key: string,
+    ): Promise<LinkedQuiescence>;
+    /**
+     * What runs or waits in the linked session at address `to`, read now. It changes nothing. The person Pi works
+     * for in `source` must see both sessions. An older Pi Pocket has no `quiescence`: check for it.
+     * @since next
+     * @experimental
+     */
+    quiescence?(source: ConversationId, request: { to: string }): Promise<LinkedQuiescence>;
+    /**
+     * Lifts the fence `quiesce` set on the linked session at address `to`, as its current lead: it can take work
+     * again. It stays archived, and what was stopped stays stopped. Bringing it back from the archive does not lift
+     * the fence. It needs the access of `stop`. While the stops `quiesce` began have not all landed (`stopOwed`), it is
+     * refused with 409. A repeat with the same `key` changes nothing again.
+     * @since next
+     * @experimental
+     */
+    lift?(source: ConversationId, request: { to: string }, key: string): Promise<LinkedQuiescence>;
+    /**
+     * The linked session that the call with this `key` from `source` made (a `start`) or acted on, and its address,
+     * without sending anything: for an extension that lost a reply, or reloaded. Undefined when that call made none,
+     * or the session is no longer linked to `source`. Plan mode and spend limits do not stop the read; who may see the
+     * session still applies.
+     * @since next
+     * @experimental
+     */
+    find?(
+        source: ConversationId,
+        key: string,
+    ): Promise<{ session: ConversationId; address: string } | undefined>;
+    /**
+     * What this extension gave session `conversation` as its `assignment` at `start`, read in memory, so a hook can
+     * call it on every turn. A subagent reads its session's. Undefined for a session another extension started, or
+     * one started without an assignment.
+     * @since next
+     * @experimental
+     */
+    assignment?(conversation: ConversationId): JsonValue | undefined;
+}
+
+/**
+ * What still runs or waits in a linked session, read now, as `LinkedSessions.quiescence` and `quiesce` give it.
+ * `quiet` is true only when every part was checked now and nothing is left: a saved receipt is never the proof.
+ * @since next
+ * @experimental
+ */
+export interface LinkedQuiescence {
+    /** Its lead fenced it (`quiesce`): nothing new starts there until the lead lifts the fence. */
+    fenced: boolean;
+    archived: boolean;
+    /** A model run is under way, in it or in one of its subagents. */
+    busy: boolean;
+    /** Messages that wait: queued for Pi, and held after a Stop. */
+    queued: number;
+    /** Its schedules still set, paused ones included. */
+    schedules: { oneShot: number; repeating: number };
+    /** Its background commands that still run, here or on its computer, with what they left running. */
+    background: { running: number };
+    /** Where it runs: `remote` is false on this server. `online`: its computer answers now (always true here). */
+    computer: { remote: boolean; online: boolean; name?: string };
+    /**
+     * Its durable tasks (and its subagents') not ended yet: a run, a watch, an Interrupt's hand-over, a stop under way.
+     */
+    tasks: number;
+    /** A stop is asked but has not landed yet (its computer is offline, or the stop is under way). */
+    stopOwed: boolean;
+    /** Fenced, nothing above runs or waits, no stop is owed, and every part was checked now. */
+    quiet: boolean;
+    /** Why `quiet` could not be shown: a part could not be checked now (an offline computer, a stop that timed out). */
+    unconfirmed?: string;
+}
+
+/**
+ * One limit window of a route's quota, as `LinkedSessions.quota` gives it.
+ * @since next
+ * @experimental
+ */
+export interface RouteQuotaWindow {
+    /** Stable inside one provider: `5h`, `7d`, `primary`, `requests`. */
+    id: string;
+    label: string;
+    /** Percent used, 0 to 100, rounded. Absent when the provider said only that the window is open. */
+    usedPercent?: number;
+    /** When the window resets, as epoch milliseconds on the server's clock. */
+    resetAt?: number;
+    state: "ok" | "low" | "limited";
+    /** The model family the window applies to, when the provider scopes it (`sonnet`). */
+    model?: string;
+}
+
+/**
+ * Why no quota bound to a route is known. `no-observation`: no response of the model since the server started, a
+ * sign-in, or a sign-out. `not-reported`: its last response had no limit headers. `other-credential`: its last
+ * response went to another base URL or with another credential. `reset-passed`: every window's reset time passed.
+ * `not-observable`: Pi Pocket cannot hear this model's responses.
+ * @since next
+ * @experimental
+ */
+export type RouteQuotaUnknown =
+    "no-observation" | "not-reported" | "other-credential" | "reset-passed" | "not-observable";
+
+/**
+ * A route's quota, as `LinkedSessions.quota` gives it.
+ * @since next
+ * @experimental
+ */
+export interface RouteQuota {
+    /** The model, as `provider/modelId`. */
+    model: string;
+    /** When the read was made. */
+    checkedAt: number;
+    /** When the response that gave `windows` came. */
+    observedAt?: number;
+    /** Where the numbers come from: the limit headers of a response on this route. */
+    source?: "response";
+    windows: RouteQuotaWindow[];
+    /** Set when `windows` is empty: why no numbers bound to this route are known. */
+    unknown?: RouteQuotaUnknown;
+    /**
+     * The limit gate holds this model's requests, or all of its provider's. `until` is when the gate lets the next
+     * request try, not a promise that the limit is gone then. `reason` says why.
+     */
+    held?: { until: number; reason: string };
 }
 
 /**
@@ -1423,14 +1656,16 @@ export interface Sessions {
  */
 export interface Compaction {
     /**
-     * Starts compacting the context of `source`, with `instructions` for the summary. `"running"`: a compaction ran
-     * there already, and `taskId` is its task; nothing new starts. Wait for the task to know how it ended.
+     * Starts compacting the context of `source`, with `instructions` for the summary. `reason` (default `"manual"`)
+     * is what the compaction's entry and status record: `"threshold"` for a compaction that a policy starts.
+     * `"running"`: a compaction ran there already, and `taskId` is its task; nothing new starts. Wait for the task to
+     * know how it ended.
      * @since 0.33.0
      * @experimental
      */
     start(
         source: ConversationId,
-        request: { instructions?: string },
+        request: { instructions?: string; reason?: "manual" | "threshold" },
         key: string,
     ): Promise<{ status: "started" | "running"; taskId: TaskId<CompactionResult> }>;
 }
@@ -1459,6 +1694,13 @@ export interface LinkedSession {
      * @experimental
      */
     cwd?: string;
+    /**
+     * Its computer's name when it runs on another computer and everyone who sees the source knows that computer.
+     * Also subject to the same condition as `title`.
+     * @since next
+     * @experimental
+     */
+    computer?: string;
     /**
      * Whether Pi works in it now, with the same condition as `title`.
      * @since 0.14.0
@@ -1515,6 +1757,18 @@ export interface LinkedSession {
      * @experimental
      */
     doing?: string;
+    /**
+     * Worktree lifecycle state for a worktree worker (`active`, `accepted`, `releasing`, or `released`), with the
+     * same audience condition as `title`. `history` is true only for an authorized direct lead of a released
+     * lead-accepted worker whose bounded history can be read.
+     * @since 0.36.0
+     * @experimental
+     */
+    worktree?: {
+        branch: string;
+        state: "active" | "accepted" | "releasing" | "released";
+        history?: true;
+    };
 }
 
 /**
@@ -1754,6 +2008,58 @@ export interface ConversationWebRequest extends WebRequest {
      * @experimental
      */
     conversationUsage(conversationId?: ConversationId): Promise<ConversationUsage>;
+    /**
+     * Streams one model call for the person who asked: no tools, nothing in the transcript. It uses the source's model,
+     * or a model on the owner's list for subagents and linked sessions. The person must be able to steer the source and
+     * have the wheel, and spend limits must allow more work. The cost counts as the source's spend, paid by that
+     * person. A person has one call at a time, and so has a session with the sessions it started: another one while it
+     * runs is refused with a 429. Call it while the handler runs; the stream can go on after the handler returns.
+     * @since next
+     * @experimental
+     */
+    streamModel(request: ModelStreamRequest): Promise<ModelStream>;
+}
+
+/**
+ * What `ConversationWebRequest.streamModel` takes.
+ * @since next
+ * @experimental
+ */
+export interface ModelStreamRequest {
+    /** 1 to 200 messages, the last one the user's. All text with `system` is up to 200,000 characters. */
+    readonly messages: readonly { readonly role: "user" | "assistant"; readonly text: string }[];
+    /** The system prompt. */
+    readonly system?: string;
+    /** provider/modelId: the source's model, or one on the owner's list. Without it, the source's model. */
+    readonly model?: string;
+    /** The thinking level, lowered to what the model supports. Without it, `off`. */
+    readonly thinking?: ModelThinkingLevel;
+    /** The most output tokens, 1 to 8192. Without it, 1024. */
+    readonly maxTokens?: number;
+}
+
+/**
+ * A model call that `ConversationWebRequest.streamModel` started. Iterate it once for the text as it comes.
+ * @since next
+ * @experimental
+ */
+export interface ModelStream extends AsyncIterable<string> {
+    /** The model that answers, as provider/modelId. */
+    readonly model: string;
+    /** How the call ended, with its whole text. It does not reject: a failure is `stopReason: "error"`. */
+    readonly done: Promise<ModelStreamResult>;
+}
+
+/**
+ * How a `ModelStream` ended.
+ * @since next
+ * @experimental
+ */
+export interface ModelStreamResult {
+    readonly text: string;
+    readonly model: string;
+    readonly stopReason: "stop" | "length" | "error" | "aborted";
+    readonly error?: string;
 }
 
 /**
@@ -2060,10 +2366,11 @@ export interface Web {
      */
     surfaceComponent(spec: SurfaceComponentSpec): void;
     /**
-     * Sends an event to the browser module: to everyone it loads for, or to the person `to`. It never throws.
+     * Sends an event to the browser module: to everyone it loads for, or to the person `to`.
+     * With `session`, only people who can see that session receive it. It never throws.
      * @since 0.14.0
      */
-    send(event: string, data?: unknown, options?: { to?: string }): void;
+    send(event: string, data?: unknown, options?: { to?: string; session?: number }): void;
     /**
      * Makes an error for a route or command to throw. The person who asked gets `status` and `message` as they are.
      * @since 0.14.0
@@ -2411,6 +2718,22 @@ export interface SheetSpec<P extends object = object> {
      * @since 0.14.0
      */
     wide?: boolean;
+    /**
+     * What it holds, for its size and layout on a desktop: `small` (a confirm, 1 or 2 fields) is the dialog size, 440 px
+     * wide; `form` (settings and forms), `list` (a list or a manager of items), and `wide` (a list at the left and a
+     * detail at the right) are the standard size, 860 by 720 px. Another value is `form`. A sheet with a size takes the
+     * desktop dialog layout. Phones and tablets show the sheet as before.
+     * @since 0.35.0
+     * @experimental
+     */
+    size?: "small" | "form" | "list" | "wide";
+    /**
+     * With `true`, this sheet is the module's own settings view, so the Extensions inspector links to it instead of
+     * rendering a duplicate generic settings form. Safe mode and unloaded modules still fall back to the generic form.
+     * @since 0.34.0
+     * @experimental
+     */
+    settings?: boolean;
 }
 
 /**
@@ -3446,6 +3769,66 @@ export interface SwitchProps {
 export type PipAskResult = { ok: true; sent: boolean } | { ok: false; reason: string };
 
 /**
+ * What `pocket.session.send` and `pocket.session.stop` answer. They do not throw for a refusal: `reason` tells why
+ * nothing happened. `submissionId` is the message's id on the server.
+ * @since next
+ * @experimental
+ */
+export type SessionActResult = { ok: true; submissionId?: number } | { ok: false; reason: string };
+
+/**
+ * What `pocket.session.grant` answers: the grant's session and how to end it, or why there is none.
+ * @since next
+ * @experimental
+ */
+export type SessionGrantResult =
+    { ok: true; conversationId: number; end(): void } | { ok: false; reason: string };
+
+/**
+ * Why a grant ended: `ended` by the person or `end()`, `left` for another session in the tab, `idle` after 10 minutes
+ * with no use, `replaced` by a new grant, or `unloaded` with the module.
+ * @since next
+ * @experimental
+ */
+export type SessionGrantEnd = "ended" | "left" | "idle" | "replaced" | "unloaded";
+
+/**
+ * The part of `pocket` that acts as the person in the session the tab shows. Each call needs the person to be able to
+ * steer there, and a tap or a key press just before it (one tap serves for 5 seconds and for one call), or an open
+ * grant for that session. The server checks the person's rights as for their own message.
+ * @since next
+ * @experimental
+ */
+export interface SessionApi {
+    /**
+     * Sends `text` as the person's own message, as the message box does. `mode` is what a message does while Pi works:
+     * `followUp` (the default) waits, `steer` joins the work, and `interrupt` stops the run and sends. Text that is
+     * empty or past 100,000 characters throws.
+     * @since next
+     * @experimental
+     */
+    send(
+        text: string,
+        options?: { mode?: "steer" | "followUp" | "interrupt" },
+    ): Promise<SessionActResult>;
+    /**
+     * Stops the run, as the Stop button does.
+     * @since next
+     * @experimental
+     */
+    stop(): Promise<SessionActResult>;
+    /**
+     * Opens a grant, with a tap just before: until it ends, `send` and `stop` need no tap in the session the tab shows
+     * now. An item under the message box shows `label` while it is open, and a tap on it ends it. Another session in
+     * the tab, the module going, `end()`, or 10 minutes with no send or stop end it too. A module has one grant at a
+     * time: a new one replaces it. `onEnd` hears why it ended.
+     * @since next
+     * @experimental
+     */
+    grant(options?: { label?: string; onEnd?: (why: SessionGrantEnd) => void }): SessionGrantResult;
+}
+
+/**
  * The part of `pocket` that talks to PiP.
  * @since 0.26.0
  * @experimental
@@ -3795,6 +4178,12 @@ export interface Pocket {
      * @experimental
      */
     readonly pip: PipApi;
+    /**
+     * Sends the person's own message to the session the tab shows, and stops its run, after a tap or with a grant.
+     * @since next
+     * @experimental
+     */
+    readonly session: SessionApi;
     /**
      * Hides or reorders a slot's items, the app's own too. A person's own choices in Appearance → Layout win.
      * @since 0.19.0

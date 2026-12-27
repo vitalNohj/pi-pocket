@@ -22,7 +22,6 @@ export function uid() {
 /** How many transcript rows a session shows when opened; "Show earlier messages" adds this many more. */
 export const TRANSCRIPT_ROWS = 60;
 
-const TAB_KEY = "pocket.tab";
 const UNREAD_KEY = "pocket.unread";
 
 /** Sessions this browser has marked unread, like the pinned list beside it (`pocket.unread`). */
@@ -60,9 +59,8 @@ export function readChatReads() {
 
 const firstReads = readChatReads();
 
-export const TAB = sessionStorage.getItem(TAB_KEY) ?? uid();
-
-sessionStorage.setItem(TAB_KEY, TAB);
+// A duplicated tab inherits sessionStorage, but its visibility must not change the original's.
+export const TAB = uid();
 
 export const emptyView = () => ({
     conversation: null,
@@ -166,6 +164,8 @@ export const store = {
         directUnread: {},
         ...peopleFor(routeConversation(), firstReads),
         history: null,
+        /** Metadata for the loaded archived history window (`{ detached, aroundEntryId, hasOlder } | null`). */
+        historyMeta: null,
         /** The id of the oldest transcript entry shown, or null for the newest `TRANSCRIPT_ROWS` rows. */
         transcriptFrom: null,
         /**
@@ -207,8 +207,11 @@ export const store = {
         templates: null,
         /** Whether Pi trusts a conversation's project, for its own skills (`trust.js`): `{ conversationId, cwd, info }`. */
         trust: null,
-        /** The conversation whose work bar is unfolded, a row for each worker and subagent (`team-bar.js`); null for none. */
-        teamOpen: null,
+        /**
+         * The conversations whose work bar is unfolded, a row for each worker and subagent (`team-bar.js`): `{ [id]: true }`.
+         * Each session keeps its own, so back from a subagent opened there shows the bar as it was.
+         */
+        teamOpen: {},
         /**
          * What shows in the conversation's place: `"subagents"`, the subagents board (`subagents-board.js`),
          * `"running"`, the Running now board (`running-board.js`), or `"branches"`, the Branches board
@@ -382,6 +385,7 @@ export function workspaceOrder(state = store.state) {
             sessions,
             pinned,
             open,
+            shortcuts: shortcuts.length,
             order: Object.freeze([
                 ...shortcuts,
                 ...pinned.map((id) => byId.get(id)).filter(Boolean),
@@ -394,6 +398,13 @@ export function workspaceOrder(state = store.state) {
 }
 
 let ordered = {};
+
+/** How many of `workspaceOrder` are linked shortcuts, ahead of the pins: they keep their places, and nothing goes before them. */
+export function workspaceShortcuts(state = store.state) {
+    workspaceOrder(state);
+
+    return ordered.shortcuts;
+}
 
 const PROJECT_CHAT_READ_PREFIX = "pocket.projectChatRead.";
 
@@ -425,3 +436,35 @@ function sessionOrder(state = store.state) {
 let orderedAll = {};
 
 export { PROJECT_CHAT_READ_PREFIX, sessionOrder };
+
+/**
+ * Authoritative released-worktree state for session `id` (or a session list entry), combining the
+ * open conversation view (which arrives ahead of the coalesced session list on live release) and
+ * the session list (which can arrive ahead of a fresh or cached view on navigation or coalesced
+ * updates).
+ */
+export function worktreeReleasedOf(target, state = store.state) {
+    if (target == null) {
+        return null;
+    }
+
+    const fromList = typeof target === "object";
+    const id = fromList ? target.id : target;
+
+    if (id == null) {
+        return null;
+    }
+
+    const viewReleased =
+        state.view.conversation?.id === id
+            ? (state.view.conversation.worktreeReleased ?? null)
+            : null;
+
+    if (viewReleased !== null) {
+        return viewReleased;
+    }
+
+    const entry = fromList ? target : state.sessions.find((session) => session.id === id);
+
+    return entry?.worktreeReleased ?? null;
+}

@@ -247,16 +247,19 @@ test("a card goes to the chat as numbered text, and replies act on it for the pe
     );
     await until(() => mock().sent.length === 4, "the third confirmation");
 
-    // A stranger may use only what says `anyone`: 2 and 3 yes, 1 and 4 no; the refusal goes to Pi as data too.
+    // A stranger is a viewer and acts on no control, `anyone` included (`bindings.ts` `mayAct`): 2, 3, and 1 change
+    // nothing, and each goes to Pi as ordinary data, with nothing said of the card.
     mock().push([event("e3", "stranger", "2", { replyTo: "m1" })]);
-    await until(async () => (await surface())!.data.pub === true, "the stranger's toggle");
     mock().push([event("e4", "stranger", "3: hi there", { replyTo: "m1" })]);
-    await until(async () => (await surface())!.data.note === "hi there", "the stranger's text");
     mock().push([event("e5", "stranger", "1", { replyTo: "m1" })]);
     await until(
-        () => mock().sent.some((each) => /That did not work on card s1\./.test(each.text)),
-        "the refusal",
+        async () =>
+            (await userTexts()).slice(before).filter((text) => text.includes("<relay-message"))
+                .length === 3,
+        "the stranger's messages reaching Pi",
     );
+    assert.equal((await surface())!.data.pub, false, "no stranger's toggle");
+    assert.equal((await surface())!.data.note, "", "no stranger's text");
     assert.equal((await surface())!.data.agree, true, "unchanged by a stranger");
 
     // A number the card does not have, and a message that is not an action at all.
@@ -277,18 +280,17 @@ test("a card goes to the chat as numbered text, and replies act on it for the pe
     await until(
         async () =>
             (await userTexts()).slice(before).filter((text) => text.includes("<relay-message"))
-                .length === 4,
+                .length === 6,
         "the bare number reaching Pi",
     );
     assert.equal((await surface())!.data.agree, agreed, "a bare number leaves the card alone");
 
     const fresh = (await userTexts()).slice(before);
 
-    assert.equal(fresh.join("\n").includes("hi there"), false, "a handled reply never reaches Pi");
     assert.equal(
         fresh.filter((text) => text.includes("<relay-message")).length,
-        4,
-        "only the refused, the unknown number, the plain message, and the bare number reach Pi",
+        6,
+        "only the stranger's three, the unknown number, the plain message, and the bare number reach Pi",
     );
 
     // Go: the card is done, and the surface's action reaches the session once.

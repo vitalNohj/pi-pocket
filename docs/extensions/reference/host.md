@@ -612,19 +612,19 @@ The call acts as the person that Pi works for in `source`, and the checks of tha
 ```ts
 start(
     source: ConversationId,
-    request: { instructions?: string },
+    request: { instructions?: string; reason?: "manual" | "threshold" },
     key: string,
 ): Promise<{ status: "started" | "running"; taskId: TaskId<CompactionResult> }>;
 ```
 
 Since 0.33.0 · Experimental
 
-Starts a compaction of the context of `source`, and returns its task. `instructions` tell the summary what to keep.
+Starts a compaction of the context of `source`, and returns its task. `instructions` tell the summary what to keep. `reason` is what the compaction's entry and status record: `"manual"` (the default), or `"threshold"` for a compaction that a policy of the extension starts. `reason` is since 0.34.0.
 
 - `status` is `"started"` when this call started the compaction. It is `"running"` when a compaction runs in `source` already: then `taskId` is that compaction's task, and nothing new starts.
 - The compaction is the one Compact starts: the same task, the same "Compacting…" line in the session's tabs, and the same notice when it ends. PiP writes its own summary.
 - A source where Pi works for nobody, or whose person cannot see it, is refused. So is a person who is not the driver while take turns is on, a PiP that is off, and a source past its spend limit.
-- A blank or missing `key`, and `instructions` that are not text, are refused.
+- A blank or missing `key`, `instructions` that are not text, and a `reason` that is not `"manual"` or `"threshold"`, are refused.
 
 ## Outside data
 
@@ -706,6 +706,7 @@ start(
         extraFolders?: readonly { path: string; access: "read" | "read-write" }[];
         extraFiles?: readonly { path: string; access: "read" | "read-write" }[];
         report?: "all" | "none";
+        assignment?: JsonValue;
     },
     key: string,
 ): Promise<{
@@ -728,6 +729,8 @@ Makes a session linked to `source` and sends it `message` as its first message. 
 - When Pi cannot use the model now, `start` makes nothing and throws an error.
 - `report` (since 0.29.0) selects automatic end-of-run reports: `"all"` (the default) or `"none"`. `"none"` sends no report or fallback notice for done, failed, or aborted runs. It applies to every run of that session, survives server restarts, and is not changed by replaying a start key. It changes no visibility or access, and explicit messages still work. An extension that opts out owns return delivery, including failures and stops. Older versions ignore the option: check `host.pocketVersion` and set gallery `minPocket` to `0.29.0` when suppression is required.
 - `worktree` (since 0.33.0): the session works in a git worktree of its own, made from its folder, and the result names its `path` and `branch`. A folder outside a git repository, a remote workspace, or a sandbox is refused.
+- `assignment` (since next, experimental) is the session's role from this extension: any JSON value, up to 4096 bytes (else 413). It is saved in the same commit that makes the session, so it is in place before the session takes any input, and it stays across restarts and reloads. Read it with [`linkedSessions.assignment`](#linkedsessionsassignment). Only the extension module that gave it reads it back. An older Pi Pocket ignores it: check for `assignment`.
+- `computer`, from a drop-in module, names another computer than the source's only when whoever is in charge of that computer turned on "Let sessions start helpers here" (off by default), and the source's owner may start sessions there. Each refusal (403) names its rule. Built-in modules keep only the person's "Other computers" switch.
 
 #### `linkedSessions.send`
 
@@ -773,6 +776,35 @@ Since 0.28.0 · Experimental
 
 Archives the linked session at the address `to`. With `archived: false`, it brings the session back. Without `archived`, it archives. `archived` in the result says whether the session is archived now. `repeating` is how many of its repeating schedules keep running: an archive does not stop them. It needs the same access as `send`, and since 0.33.0 only the session that started it may. An older Pi Pocket has no `archive`.
 
+#### `linkedSessions.accept`
+
+```ts
+accept?(
+    source: ConversationId,
+    request: { to: string },
+    key: string,
+): Promise<{ accepted: boolean; scheduled: boolean; delayHours?: number }>;
+```
+
+Since 0.36.0 · Experimental
+
+Explicitly accepts an eligible direct worktree worker's result without archiving or hiding it, scheduling clean worktree release after the owner's configured inactivity delay (`delayHours`, default 2). Only its current lead may call it, and it requires the owner's authority plus the same access as `archive`. Returns `{ accepted: false, scheduled: false }` when the owner disabled finished-worker worktree cleanup. Follow-up activity cancels the pending release and requires a new acceptance. An older Pi Pocket has no `accept`: check for it.
+
+#### `linkedSessions.adopt`
+
+```ts
+type Worker = { address: string; session?: never } | { address?: never; session: ConversationId };
+type Adopted = { session: ConversationId; address: string };
+
+adopt?(to: ConversationId, request: { from: ConversationId; workers: readonly Worker[] }, key: string): Promise<Adopted[]>;
+adopt?(to: ConversationId, request: { from: ConversationId } & Worker, key: string): Promise<Adopted>;
+adopt?(to: ConversationId, request: { from: ConversationId; replayOnly: true }, key: string): Promise<Adopted[] | null>;
+```
+
+Since next · Experimental
+
+Moves all selected direct workers from an archived lead `from` to an active lead `to` in one save. Only the owner can call it, and the owner must have started both leads. An empty array moves nothing. The batch result lists the worker ids and saved addresses in request order. A repeat returns the saved result even after the old lead is unarchived. If the list or order differs, a move request returns 409. `replayOnly: true` reads a past receipt without moving workers or checking the archive state. A missing receipt returns `null`. Add the option to a single-worker request to get one item instead of an array. See [Move a worker to another session](../linked-sessions.md#move-a-worker-to-another-session).
+
 #### `linkedSessions.reports`
 
 ```ts
@@ -797,6 +829,123 @@ Since 0.14.0 · Experimental
 
 The sessions linked to `source`, at any distance, that the person Pi works for can see. Each has an address of the `source` session's own, so no session id goes into its transcript.
 
+#### `linkedSessions.quota`
+
+```ts
+quota?(source: ConversationId, request?: { model?: string }): Promise<RouteQuota>;
+
+interface RouteQuota {
+    model: string;
+    checkedAt: number;
+    observedAt?: number;
+    source?: "response";
+    windows: RouteQuotaWindow[];
+    unknown?: "no-observation" | "not-reported" | "other-credential" | "reset-passed" | "not-observable";
+    held?: { until: number; reason: string };
+}
+
+interface RouteQuotaWindow {
+    id: string;
+    label: string;
+    usedPercent?: number;
+    resetAt?: number;
+    state: "ok" | "low" | "limited";
+    model?: string;
+}
+```
+
+Since next · Experimental
+
+The quota of the model that a linked session of `source` would start on now, with `model` chosen as `start` chooses it. The numbers come from the last response of that model whose request took the same route: the same base URL and the same set of credentials, or the same sign-in. `held.until` is when the limit gate lets the next request try. It needs the checks of `start` that say who may start a session. It starts nothing and sends nothing. `unknown` says why no numbers bound to the route are known. The result has no credential. An older Pi Pocket has no `quota`: check for it. See [Read the quota of a start](../linked-sessions.md#read-the-quota-of-a-start).
+
+#### `linkedSessions.quiesce`
+
+```ts
+quiesce?(
+    source: ConversationId,
+    request: { to: string; archive?: boolean; timeoutMs?: number },
+    key: string,
+): Promise<LinkedQuiescence>;
+
+interface LinkedQuiescence {
+    fenced: boolean;
+    archived: boolean;
+    busy: boolean;
+    queued: number;
+    schedules: { oneShot: number; repeating: number };
+    background: { running: number };
+    computer: { remote: boolean; online: boolean; name?: string };
+    tasks: number;
+    stopOwed: boolean;
+    quiet: boolean;
+    unconfirmed?: string;
+}
+```
+
+Since next · Experimental
+
+Stops the linked session at the address `to` for good, as its current lead, and proves it.
+
+1. **Fence.** One commit fences the session, archives it (unless `archive: false`), and keeps the call's receipt. From that commit on, nothing new starts there from any path: a person's message, Pi, a queued or held message, a continue, a schedule that fires, a new or changed schedule, a background command (also one that waits for its offline computer), a lead's send, or another extension. Each refusal is a 409 that says the session is fenced.
+2. **Stop.** Its schedules (ones that go out once and repeats) are cancelled, its held messages go, its background commands stop (here or on its computer), its run stops and its queued messages go, and then every task of the session and of its subagents. No background command tells Pi of its end.
+3. **Read.** It waits up to `timeoutMs` (default 10000, from 0 to 60000) for that, then returns what it reads now, as [`quiescence`](#linkedsessionsquiescence) does. The read of another computer also keeps to `timeoutMs`. `quiet` is true only once every stop that it began has ended.
+
+A stop that its computer cannot take yet (it is offline) is kept. It survives a server restart and lands when the computer is back. Until then `stopOwed` is true, `quiet` is false, and `unconfirmed` says why. `quiesce` returns at once when the computer is offline: call `quiescence` later.
+
+It needs the access of [`archive`](#linkedsessionsarchive): only the current lead, the person Pi works for sees and steers both, the turn, no plan mode, and room under the spend limit. With `archive: false`, it needs only the access of [`stop`](#linkedsessionsstop). A repeat with the same `key` fences and archives nothing again. While the fence holds, the repeat stops what is left again and reads anew. After [`lift`](#linkedsessionslift), the repeat only reads. A key that already did something else is refused with 409. An older Pi Pocket has no `quiesce`: check for it. See [Stop a session for good](../linked-sessions.md#stop-a-session-for-good).
+
+#### `linkedSessions.quiescence`
+
+```ts
+quiescence?(source: ConversationId, request: { to: string }): Promise<LinkedQuiescence>;
+```
+
+Since next · Experimental
+
+What runs or waits in the linked session at the address `to`, read now. It changes nothing, and needs no key.
+
+- `busy`: a model run is under way, in the session or in one of its subagents.
+- `queued`: messages queued for Pi, and messages held after a Stop.
+- `schedules`: its schedules that are still set, paused ones included.
+- `background.running`: its background commands that still run, and those that ended but left processes running. On another computer, the computer is asked afresh.
+- `computer`: `remote` is false on this server. `online` says whether its computer answers now.
+- `tasks`: its durable tasks, and those of its subagents, that have not ended yet: a run, a watch, an Interrupt's hand-over, or a stop under way.
+- `stopOwed`: a stop is asked but has not landed yet. It stays true until every stop that `quiesce` began has ended, also across a restart.
+- `quiet` is true only when the session is fenced, nothing above runs or waits, no stop is owed, and every part was checked now. A saved receipt is never the proof. A fence lifted or set again during the read gives `quiet: false`.
+- `unconfirmed` says why `quiet` could not be shown: an offline computer, a computer that did not answer, or a stop that did not finish within `timeoutMs`.
+
+The person Pi works for in `source` must see both sessions. An older Pi Pocket has no `quiescence`: check for it.
+
+#### `linkedSessions.lift`
+
+```ts
+lift?(source: ConversationId, request: { to: string }, key: string): Promise<LinkedQuiescence>;
+```
+
+Since next · Experimental
+
+Lifts the fence of the linked session at the address `to`, as its current lead: it takes work again. It stays archived, and what was stopped stays stopped. Bringing a session back from the archive does not lift its fence. It needs the access of `stop`. While stops that `quiesce` began have not all landed (`stopOwed`, for example while its computer is offline), it is refused with 409: lifted then, they could stop work that started after the lift. A repeat with the same `key` changes nothing again.
+
+#### `linkedSessions.find`
+
+```ts
+find?(source: ConversationId, key: string): Promise<{ session: ConversationId; address: string } | undefined>;
+```
+
+Since next · Experimental
+
+The linked session that the call with this `key` from `source` made (a `start`) or acted on, and its address. It sends nothing. Use it after a lost reply or a reload, to know which session is your own. It is `undefined` when that call made none, or the session is no longer linked to `source`. Plan mode and spend limits do not stop the read. Who may see the session still applies.
+
+#### `linkedSessions.assignment`
+
+```ts
+assignment?(conversation: ConversationId): JsonValue | undefined;
+```
+
+Since next · Experimental
+
+What this extension module gave session `conversation` as its `assignment` at `start`. It is read in memory, so a hook can call it on every turn. A subagent reads the assignment of its session. It is `undefined` for a session that another module started, or one started without an assignment.
+
 #### `LinkedSession`
 
 ```ts
@@ -804,9 +953,15 @@ interface LinkedSession {
     address: string;
     title?: string;
     cwd?: string;
+    computer?: string;
     busy?: boolean;
     archived?: boolean;
     failed?: string;
+    worktree?: {
+        branch: string;
+        state: "active" | "accepted" | "releasing" | "released";
+        history?: true;
+    };
 }
 ```
 
@@ -815,8 +970,10 @@ Since 0.14.0 · Experimental
 A linked session, as `list` gives it.
 
 - `address`: the address that the asking session uses for it. It is never the session's id.
-- `title`, `cwd` (its folder), `busy` (Pi works in it now), `archived`, and `failed`: these are there only when all the people who see the asking session see this session too.
+- `title`, `cwd` (its folder), `busy` (Pi works in it now), `archived`, `failed`, and `worktree`: these are there only when all the people who see the asking session see this session too.
+- `computer` (since next): the name of a computer other than the source's. It follows the same visibility rule as `title`, and everyone who sees the source must also be allowed to know that computer's name.
 - `failed` (since 0.28.0): why its last run gave up, the same short line the session list shows. It is there only while that failure stands. A later run clears it, and a run that was stopped leaves none.
+- `worktree` (since 0.36.0): the worker's Pocket branch and worktree lifecycle state (`active`, `accepted`, `releasing`, or `released`), when it has or had a Pocket worktree. `history` is `true` only for an authorized direct lead of a genuinely released, previously lead-accepted worker whose bounded history can be paged.
 
 ## Types for events
 
@@ -833,6 +990,8 @@ interface AppEvents {
     };
     "session.renamed": { conversationId: number; title: string };
     "session.archived": { conversationId: number; archived: boolean };
+    "session.replaced": { from: number; to: number; by: string };
+    "session.reparented": { conversationId: number; from: number; to: number; by: string };
     "session.removed": { conversationId: number };
     "message.sent": {
         conversationId: number;
@@ -863,6 +1022,8 @@ What each event's listener gets.
 
 - `session.created`: a session in the list was made, by a person, a fork (`forkedFrom`), a linked start (`linkedFrom`), or a resend. `createdBy` is a person's id. Subagents are not sessions in the list, and send none.
 - `session.renamed`, `session.archived`: its new title, or whether it is archived now.
+- `session.replaced` (since next): only Undo sends it. `from` is the original session, `to` the fork in its place, and `by` the person who used Undo. The fork, link changes, and archive are stored before the event.
+- `session.reparented` (since next): Undo or `linkedSessions.adopt` moved the linked session `conversationId` from one lead to another. `from` and `to` are the lead ids and `by` is the person’s id.
 - `session.removed` (since 0.30.0): the owner removed an archived session from the app (Session cleanup). Its id is not shown again: drop what your module keeps for it.
 - `message.sent`: a person's message to Pi, a steer or a queued one too. `by` is their id. `text` is the words as stored, with values that extensions hide already hidden and attachments left out. `via` names what sent it for them, such as PiP or a schedule.
 - `run.started`, `run.ended`: Pi started or stopped working in a conversation. `conversationId` is that conversation, a session's or a subagent's; `session` is the session it belongs to. Since 0.28.0, `run.ended` also says how the run stopped: `outcome` is `done` when it finished, `failed` when it gave up, or `aborted` when it was stopped. `failure` is why it gave up, the same short line the session list shows, and only when `outcome` is `failed`. A session's failure stands until a later run starts. Since 0.33.0, `stop` says why an `aborted` session run was stopped, when Pi Pocket knows: a person's Stop, its lead, a spend limit, an Interrupt, lost access, or the stall watch (`deadline`). `who` is the person, and `note` the lead's reason, the limit, or how long it made no progress.
@@ -875,7 +1036,7 @@ type AppEventName = keyof AppEvents;
 
 Since 0.22.0 · Experimental
 
-The name of an event: `"session.created"`, `"session.renamed"`, `"session.archived"`, `"session.removed"`, `"message.sent"`, `"run.started"`, or `"run.ended"`.
+The name of an event: `"session.created"`, `"session.renamed"`, `"session.archived"`, `"session.replaced"`, `"session.reparented"`, `"session.removed"`, `"message.sent"`, `"run.started"`, or `"run.ended"`.
 
 ## Types for asking, hiding, and the browser
 
@@ -1107,7 +1268,8 @@ The host has more members, for Pi Pocket's built-in modules only. They are not i
 
 - `approvals`: the mutable approval service, for the guard and app only. For public, read-only snapshots and events, use [`pendingApprovals`](#pendingapprovals).
 - `guard`: Lancet Guard.
-- `schedules`: scheduled messages, for the schedule tool. `schedules.limits` holds the limits in force (`perSession`, `chars`, `repeatMinutes`, `aheadDays`); the schedules module copies the owner's settings into it, so a module should read it and not change it. A server from before 0.24.0 has no `limits`.
+- `schedules`: scheduled messages, for the schedule tool. `schedules.limits` holds the limits in force (`perSession`, `chars`, `repeatMinutes`, `aheadDays`); the schedules module copies the owner's settings into it, so a module should read it and not change it. A server from before 0.24.0 has no `limits`. `schedules.relevant` checks `ScheduleDoc` in O(1) for active schedules or a prior scheduled delivery.
+    - `schedules.shapeMessage(shaper)` lets a module write what an agentic schedule (`agentic: true`) sends, just before each sending; it returns how to stop, so pass that to `web.onDispose`. The newest shaper shapes. `shaper(run)` gets one sending, bound to the schedule's own session: `schedule`, `run` (1 for the first), `lastSent`, `signal` (aborted when the schedule is cancelled or the server closes), `cwd` and `env` (the session's folder and its execution environment), the session's `model` and `thinkingLevel`, `readSession(options)` (the session as PiP's `session_read` shows it, with `before` to page back; it reads as the schedule's person, who must still steer there), `complete(model, request, options)` (one model request, which counts against the session and its payer), `heldBack()`, `redact(text)`, and `checkpoint()` and `save(value)`, which keep JSON for that sending in the schedule's task, so a restart in the middle finds it. It returns `{ text, note? }` (the message, cut at 12000 characters), `{ failure, note? }` (one line on why it could not write one: the schedule's whole instruction goes out after it, never cut), or undefined to send the schedule's own text; a shaper that throws sends it too, so a sending is never skipped. Whether the schedule may go out (its person still steers there, no spend limit reached, not cancelled) is asked again after the shaper, whatever it gave, just before it goes out. With no shaper (the Agentic schedules module off), an agentic schedule sends its text as any schedule does. A schedule that is not agentic never meets a shaper. A server from before agentic schedules has no `shapeMessage`: check that it is a function.
 - `background`: commands Pi runs in the background, for the background tool: `start`, `read`, `head` (the first whole lines of a task's output, moving nothing), `lines` (since 0.32.0: whole lines from a byte on, for a reader that goes through all of the output in order, and how much a sweep removed before them; moving nothing), `stop`, `list`, and `limits` (`running`, which the background module copies from the owner's setting). A server from before 0.24.0 has none.
 - `goals`: Done when, for the goals module.
 - `browsers`: the built-in browser, for the browser tool.
@@ -1124,4 +1286,6 @@ The host has more members, for Pi Pocket's built-in modules only. They are not i
 - `linkedSessions.step` (since 0.33.0): for `team step`. It stores the step a session says it is at (one line, and the minutes left as a time) on its session entry.
 - `linkedSessions.changed` (since 0.33.0): for the same-file note of Agent Teams. It records a change of a file by a team member, and returns the other member that changed it in the last hour, once for each file and pair.
 - `linkedSessions.role` (since 0.33.0): for the prompt of Agent Teams. It says what a session is in its team: `worker` when another session started it, `isolated` in a sandbox (where `team` is refused), else `lead`.
+- `linkedSessions.read`: for `team read`. It returns a bounded slice of a linked peer's latest finished assistant answer without waking it, checking both requester and audience visibility.
+- `linkedSessions.readHistory`: for lead-only `team read` with `history: true`. It pages bounded visible text history (human, linked/automated input, and assistant text only, newest first) of a genuinely released, previously lead-accepted direct worktree worker through its durable accepted ceiling without waking it, enforcing direct-parent, requester, whole-audience, reset, omit/replace, both-session hidden-value, and recipient-provider controls and failing closed when controls are unavailable or capped.
 - `updates`: updates of Pi Pocket itself, for the Updates module's routes. Its status says how the copy was installed (`installKind`: `git`, `npm-global`, `npm-local`, `npx`, or `unknown`) and what stands in the way of an update from the app.

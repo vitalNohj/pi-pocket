@@ -42,7 +42,7 @@ export const BLOCK_MEMORY_MS = 7 * 24 * 60 * 60_000;
 
 /** What a wrong code gets, and a banned address for any code. */
 export const WRONG_CODE =
-    "This code is wrong, already used, or expired. Get a new one in Menu → Runners.";
+    "This code is wrong, already used, or expired. Get a new one in Menu → Access → Computers.";
 
 /** A lockout for the Runners sheet: who, until when, and which of `BLOCKS_TO_BAN` it is. */
 export type LinkLock = { address: string; until: number; blocks: number };
@@ -180,7 +180,7 @@ export class LinkLimits {
         if (this.#serverUntil > now) {
             throw new HttpError(
                 429,
-                `Too many wrong link codes: linking is paused for ${minutes(this.#serverUntil - now)} min. Then get a new code in Menu → Runners.`,
+                `Too many wrong link codes: linking is paused for ${minutes(this.#serverUntil - now)} min. Then get a new code in Menu → Access → Computers.`,
             );
         }
 

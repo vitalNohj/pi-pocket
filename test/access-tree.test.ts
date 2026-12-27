@@ -2,8 +2,17 @@
 // (`web/sheets/access-tree.js`). It follows the server's rules: which given folder holds a folder (`access.ts`
 // `inFolder`), and which folder a session in a git worktree counts as working in (`app.ts` `#accessFolder`).
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { inFolder as serverInFolder } from "../src/server/access.ts";
+import {
+    AccessPolicy,
+    inFolder as serverInFolder,
+    type Person,
+    THIS_SERVER,
+} from "../src/server/access.ts";
+import { ConfigStore } from "../src/server/config.ts";
 // @ts-expect-error: a browser module, without types.
 import * as tree from "../web/sheets/access-tree.js";
 
@@ -62,6 +71,41 @@ const ranked = tree.ranked as (rows: Row[], order: Map<number, number>) => Row[]
 const HOUR = 3_600_000;
 const NOW = 1_800_000_000_000;
 const ids = (list: Session[]) => list.map((each) => each.id);
+
+/** The owner is chosen, but not in charge, on a runner linked by another person. */
+function folderPolicy(
+    given: string[],
+    sees: string[],
+    until: Record<string, number> = {},
+    from: Record<string, number> = {},
+) {
+    const owner: Person = { id: "owner", role: "owner" };
+    const linker: Person = { id: "linker", role: "guest" };
+    const people = new Map([owner, linker].map((each) => [each.id, each]));
+    const computer = {
+        id: "runner",
+        linker: linker.id,
+        chosen: [owner.id],
+        leaving: [],
+        given: () => given,
+        sees: () => sees,
+        seesUntil: () => until,
+        seesFrom: () => from,
+        givenBy: () => ({}),
+        holders: () => [],
+    };
+    const policy = new AccessPolicy({
+        ownerId: owner.id,
+        person: (id) => people.get(id),
+        computer: (id) => (id === computer.id ? computer : undefined),
+        computers: () => [computer.id],
+        name: (id) => id,
+        session: () => undefined,
+        approved: () => false,
+    });
+
+    return { policy, owner };
+}
 
 test("a given folder holds itself and what is in it, as the server judges it", () => {
     const cases: [string, string][] = [
@@ -424,6 +468,16 @@ test("a folder they see every session in gives them the sessions in it, in what 
         assert.equal(seenBy(["/home/a/app"], each, there), undefined, String(each.id));
     }
 
+    const { policy, owner } = folderPolicy(["/home/a/app"], ["/home/a/app"]);
+
+    for (const each of there) {
+        assert.equal(
+            seenBy(["/home/a/app"], each, there) !== undefined,
+            policy.seesFolder(owner, "runner", accessFolder(each, there), 0),
+            `server and page agree for session ${each.id}`,
+        );
+    }
+
     assert.equal(seenBy([], inside, there), undefined, "no such folder, no session");
     assert.equal(seenBy(["/other", "/home/a"], above, there), "/home/a");
 });
@@ -457,12 +511,80 @@ test("a folder seen up to a time or from a time on gives only the sessions made 
     // All sessions: both.
     assert.equal(seenBy(sees, made(1), [], {}, {}), "/home/a/app");
 
+    for (const [until, from] of [
+        [at, {}],
+        [{}, at],
+        [{}, {}],
+    ]) {
+        const { policy, owner } = folderPolicy(sees, sees, until, from);
+
+        for (const time of [199, 200, 201]) {
+            assert.equal(
+                seenBy(sees, made(time), [], until, from) !== undefined,
+                policy.seesFolder(owner, "runner", "/home/a/app", time),
+                `server and page agree at ${time}, until ${JSON.stringify(until)}, from ${JSON.stringify(from)}`,
+            );
+        }
+    }
+
     // The level, in the order of the server's `folderLevel`.
     assert.equal(levelOf("/x", [], [], {}, {}), "none");
     assert.equal(levelOf("/x", ["/x"], [], {}, { "/x": 1 }), "start");
     assert.equal(levelOf("/x", ["/x"], ["/x"], { "/x": 1 }, {}), "past");
     assert.equal(levelOf("/x", ["/x"], ["/x"], {}, { "/x": 1 }), "new");
     assert.equal(levelOf("/x", ["/x"], ["/x"], {}, {}), "all");
+
+    const directory = mkdtempSync(join(tmpdir(), "access-tree-level-"));
+
+    try {
+        const config = new ConfigStore(directory);
+        const person = config.addUser("Person", "guest").user;
+
+        config.setUsers(THIS_SERVER, [person.id]);
+
+        for (const level of ["none", "start", "past", "new", "all"] as const) {
+            config.setFolderLevel(THIS_SERVER, person.id, "/x", level, 1);
+            assert.equal(
+                levelOf(
+                    "/x",
+                    [...config.givenFolders(THIS_SERVER, person.id)],
+                    [...config.seenFolders(THIS_SERVER, person.id)],
+                    config.seenUntil(THIS_SERVER, person.id),
+                    config.seenFrom(THIS_SERVER, person.id),
+                ),
+                config.folderLevel(THIS_SERVER, person.id, "/x"),
+                level,
+            );
+        }
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+});
+
+test("a given child inherits a parent's time without becoming an unrestricted grant", () => {
+    const given = ["/a", "/a/b"];
+    const sees = ["/a"];
+
+    for (const [until, from, expected] of [
+        [{ "/a": 200 }, {}, [true, true, false]],
+        [{}, { "/a": 200 }, [false, true, true]],
+    ] as const) {
+        const { policy, owner } = folderPolicy(given, sees, until, from);
+        const roots = policy.seenRoots(owner, "runner");
+
+        assert.deepEqual(roots, ["/a"]);
+        assert.equal(tree.levelOf("/a/b", given, roots, until, from), "start");
+
+        for (const [index, time] of [199, 200, 201].entries()) {
+            const page =
+                tree.seenBy(roots, { id: time, cwd: "/a/b", createdAt: time }, [], until, from) !==
+                undefined;
+            const server = policy.seesFolder(owner, "runner", "/a/b", time);
+
+            assert.equal(server, expected[index], `server at ${time}`);
+            assert.equal(page, server, `page and server at ${time}`);
+        }
+    }
 });
 
 type Browsed = { folder?: { name: string; path: string }; note?: string; more?: number };

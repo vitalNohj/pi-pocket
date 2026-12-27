@@ -23,9 +23,12 @@ import {
     AgentDoc,
     AssistantEntry,
     CompactionEntry,
+    type CompactionPolicy,
     type ConversationId,
     type Cursor,
+    DEFAULT_COMPACTION_POLICY,
     defineTask,
+    type EntryId,
     InboxDoc,
     LiveDoc,
     ResetEntry,
@@ -33,7 +36,10 @@ import {
     type TaskRuntime,
     type Tx,
 } from "@earendil-works/pi-durable";
+import { THIS_SERVER } from "./access.ts";
+import { ComputerRefusal, lineOf, linesOf, startable, startTarget } from "./agent-computers.ts";
 import type { PocketApp } from "./app.ts";
+import { normalCompactionReserve } from "./compaction.ts";
 import type { User } from "./config.ts";
 import { AuthorsDoc, FollowsDoc, PipAskedDoc, SessionsDoc } from "./docs.ts";
 import { presentationOptions, presentationPip } from "./entry-presentation.ts";
@@ -48,12 +54,19 @@ import { homePath } from "./paths.ts";
 import { type ClientEntry, projectEntry, snippet } from "./projection.ts";
 import type { RepoWatchRequest, RepoWatchView } from "./repo-watches.ts";
 import { clientKey, requestFor } from "./requests.ts";
+import { afterStops } from "./resend.ts";
 import { describeMoment, describeRepeat } from "./when.ts";
 
 const context = BACKGROUND_CONTEXT;
 
 /** PiP's extension: its tools, its prompt, and the follow task. Selected in PiP's conversation only. */
 export const PIP_EXTENSION = "pocket-pip";
+/**
+ * PiP's part for other computers: its `computers` tool, `computer` of its session_start, and the `Computers:` line of
+ * its prompt (`extensions/pip.ts`). Selected by a PiP only while its person may start sessions on two computers or
+ * more (`Pip` `extensions`): everyone else's PiP runs without it.
+ */
+export const PIP_COMPUTERS_EXTENSION = "pocket-pip-computers";
 /** What PiP is called, in the app and in what it sends. */
 export const PIP_NAME = "PiP";
 /**
@@ -131,7 +144,10 @@ export type PipSession = {
     id: number;
     title: string;
     state: "working" | "needs approval" | "idle";
+    /** Its folder: on this server with `~` for the home folder; on another computer as it is there. */
     folder: string;
+    /** The name of its computer, when that is not this server. */
+    computer?: string;
     archived: boolean;
     model?: string;
     branch?: string;
@@ -159,8 +175,9 @@ function answerPart(
     text: string,
     from: number,
     session: ConversationId,
+    size = ANSWER_CHARS,
 ): { text: string; note?: string } {
-    let end = Math.min(text.length, from + ANSWER_CHARS);
+    let end = Math.min(text.length, from + size);
 
     // Never split a surrogate pair.
     if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) {
@@ -375,7 +392,7 @@ export class Pip {
                 init: async (tx, id) => {
                     const agent = await tx.doc(AgentDoc, id);
 
-                    agent.extensions = this.extensions();
+                    agent.extensions = this.extensions(user);
                     agent.tools = { remove: [...PIP_WITHOUT] };
                     // This initializer only adds the new session's record.
                     (await tx.doc(SessionsDoc)).items[String(id)] = {
@@ -392,7 +409,7 @@ export class Pip {
         );
 
         // A module that came or went while it was made: `tuneAll` may not list this PiP yet.
-        await this.#tune(conversation.id);
+        await this.#tune(conversation.id, user.id);
 
         return conversation.id;
     }
@@ -421,34 +438,117 @@ export class Pip {
     }
 
     /**
-     * What PiP runs with: its own extensions, then those of the modules that are on and send theirs to PiP too. A module
-     * turned off takes its extensions from the registry, so PiP has them no more, also before the next tune.
+     * What PiP runs with: its own extensions, then those of modules that are on and send theirs to PiP too.
+     * The computers extension is for a person who may start sessions on at least 2 computers, even if one is offline.
      */
-    extensions(): string[] {
-        const added = this.#app.loader
-            .pipExtensions()
-            .filter((name) => !PIP_EXTENSIONS.includes(name));
+    extensions(user?: User): string[] {
+        const app = this.#app;
+        const own = [...PIP_EXTENSIONS];
 
-        return [...PIP_EXTENSIONS, ...new Set(added)];
+        if (
+            user !== undefined &&
+            startable(app, user).length > 1 &&
+            app.loader.extensionNames().includes(PIP_COMPUTERS_EXTENSION)
+        ) {
+            own.push(PIP_COMPUTERS_EXTENSION);
+        }
+
+        const added = app.loader.pipExtensions().filter((name) => name !== PIP_COMPUTERS_EXTENSION);
+
+        return [...new Set([...own, ...added])];
     }
 
-    /**
-     * Give PiP the extensions and tools this version runs it with, when it has others: made by an older one, or before a
-     * module that sends its extensions to PiP came or went.
-     */
-    async #tune(id: ConversationId): Promise<void> {
+    /** Normal per-model compaction overrides so ordinary-session thresholds never affect PiP. */
+    #pipCompaction(): { modelOverrides: Record<string, Partial<CompactionPolicy>> } | undefined {
+        const modelOverrides: Record<string, Partial<CompactionPolicy>> = {};
+
+        for (const spec of Object.keys(this.#app.config.modelAutoCompactAt).sort()) {
+            const slash = spec.indexOf("/");
+            const model =
+                slash > 0
+                    ? this.#app.models.getModel(spec.slice(0, slash), spec.slice(slash + 1))
+                    : undefined;
+
+            if (model !== undefined) {
+                modelOverrides[spec] = {
+                    reserveTokens: normalCompactionReserve(this.#app.settings, model),
+                    backgroundTokens: DEFAULT_COMPACTION_POLICY.backgroundTokens,
+                };
+            }
+        }
+
+        return Object.keys(modelOverrides).length === 0 ? undefined : { modelOverrides };
+    }
+
+    /** Give PiP the extensions, tools, and compaction isolation this version runs it with. */
+    async #tune(id: ConversationId, userId = this.ownerOf(id)): Promise<void> {
         // Compared in the commit, not with the app's copy of the agent, which a commit just made may not have reached:
         // two tunes close together then both see what is stored. One that changes nothing writes nothing.
         await this.#app.harness.commit(async (tx) => {
             const state = await tx.doc(AgentDoc, id);
-            const extensions = this.extensions();
-            const want = JSON.stringify({ extensions, tools: { remove: PIP_WITHOUT } });
+            const user = userId === undefined ? undefined : this.#app.config.userById(userId);
+            const extensions = this.extensions(user);
+            const compaction = this.#pipCompaction();
+            const want = JSON.stringify({
+                extensions,
+                tools: { remove: PIP_WITHOUT },
+                compaction,
+            });
 
-            if (JSON.stringify({ extensions: state.extensions, tools: state.tools }) !== want) {
+            if (
+                JSON.stringify({
+                    extensions: state.extensions,
+                    tools: state.tools,
+                    compaction: state.compaction,
+                }) !== want
+            ) {
                 state.extensions = extensions;
                 state.tools = { remove: [...PIP_WITHOUT] };
+
+                if (compaction === undefined) {
+                    delete state.compaction;
+                } else {
+                    state.compaction = compaction;
+                }
             }
         }, context);
+    }
+
+    /** One `tuneAll` at a time; a change that comes meanwhile gets one more after it. */
+    #retuning: Promise<void> | undefined;
+    #retuneAgain = false;
+
+    /**
+     * The computers changed, or who may use them (`PocketApp` `#runnersChanged`, `accessChanged`): each PiP gets the
+     * part for other computers, or loses it, when its person's count of computers crossed two. Nothing is written for a
+     * PiP that already has what it should.
+     */
+    retune(): void {
+        if (this.#retuning !== undefined) {
+            this.#retuneAgain = true;
+
+            return;
+        }
+
+        this.#retuning = this.tuneAll((line) => this.#app.log(line))
+            .catch((error: unknown) => {
+                this.#app.log(`PiP could not be brought up to date: ${describe(error)}`);
+            })
+            .finally(() => {
+                this.#retuning = undefined;
+
+                if (this.#retuneAgain) {
+                    this.#retuneAgain = false;
+                    this.retune();
+                }
+            });
+    }
+
+    /** What `retune` started, settled: for a close, and for tests. */
+    async retuned(): Promise<void> {
+        while (this.#retuning !== undefined) {
+            await this.#retuning;
+        }
     }
 
     /** Count one more of PiP's actions of a kind, or refuse when it made `max` in the last hour. */
@@ -864,12 +964,16 @@ export class Pip {
         const words = (filter.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
         const all = app.sessions(user).map((session): PipSession => {
             const counts = session.subagents;
+            const id = session.id as unknown as ConversationId;
+            const runner = app.runnerOf(id);
 
             return {
                 id: session.id,
                 title: session.title ?? "New session",
                 state: session.waiting ? "needs approval" : session.busy ? "working" : "idle",
-                folder: homePath(app.cwdOf(session.id as unknown as ConversationId)),
+                // This server's home folder is not another computer's: a path there stays as it is.
+                folder: runner === undefined ? homePath(app.cwdOf(id)) : app.cwdOf(id),
+                ...(runner === undefined ? {} : { computer: app.computerTitle(runner) }),
                 archived: session.archived === true,
                 ...(session.model === undefined ? {} : { model: session.model }),
                 ...(session.worktree === undefined ? {} : { branch: session.worktree.branch }),
@@ -891,15 +995,20 @@ export class Pip {
                       }),
             };
         });
+        // The folders a start without a computer can go to: this server's.
         const folders = [
-            ...new Set(all.filter((each) => !each.archived).map((each) => each.folder)),
+            ...new Set(
+                all
+                    .filter((each) => !each.archived && each.computer === undefined)
+                    .map((each) => each.folder),
+            ),
         ];
         const matching = all.filter(
             (session) =>
                 (filter.archived === true ? session.archived : !session.archived) &&
                 (filter.state === undefined || session.state === filter.state) &&
                 words.every((word) =>
-                    `${session.title} ${session.folder} ${session.branch ?? ""}`
+                    `${session.title} ${session.folder} ${session.branch ?? ""} ${session.computer ?? ""}`
                         .toLowerCase()
                         .includes(word),
                 ),
@@ -917,14 +1026,53 @@ export class Pip {
     }
 
     async read(pipId: ConversationId, sessionId: number, entries = 40, from = 0): Promise<string> {
-        const answerFrom = Number.isFinite(from) ? Math.max(0, Math.floor(from)) : 0;
-        const app = this.#app;
         const user = this.#person(pipId);
         const id = this.#session(pipId, user, sessionId);
-        const meta = app.sessionMeta(id)!;
+        const text = await this.readSession(id, { entries, answerFrom: from });
+
+        this.#looked(pipId, id);
+
+        return text;
+    }
+
+    /**
+     * A session as `session_read` shows it: its state, what waits and is scheduled there, and its newest entries, or
+     * (`before`) the entries before that one; with `pages`, a note says how to read older ones. `redact` takes hidden
+     * values out of the whole text. `maxChars` bounds the whole text as redacted: the oldest entries go first, and the
+     * note then reads from the oldest one kept; when the newest entry alone is too long, the start of what is left goes
+     * too, never the newest lines or the note. It checks no person: callers do (`read`, and a schedule's shaper, bound to
+     * its own session).
+     */
+    async readSession(
+        id: ConversationId,
+        options: {
+            entries?: number;
+            answerFrom?: number;
+            before?: number;
+            pages?: boolean;
+            maxChars?: number;
+            redact?: (text: string) => string;
+        } = {},
+    ): Promise<string> {
+        const redact = options.redact ?? ((text: string) => text);
+        const from = options.answerFrom ?? 0;
+        const answerFrom = Number.isFinite(from) ? Math.max(0, Math.floor(from)) : 0;
+        const entries = Number.isFinite(options.entries) ? options.entries! : 40;
+        const before =
+            options.before !== undefined && Number.isFinite(options.before)
+                ? Math.max(1, Math.floor(options.before))
+                : undefined;
+        const app = this.#app;
+        const meta = app.sessionMeta(id);
+
+        if (meta === undefined) {
+            throw new Error(`There is no session ${String(id)}.`);
+        }
+
+        const sessionId = Number(id);
         const conversation = await app.conversation(id);
         const page = await conversation.entries(
-            {},
+            before === undefined ? {} : { maxEntryId: (before - 1) as unknown as EntryId },
             Math.max(4, Math.min(entries, 200)),
             undefined,
             context,
@@ -946,7 +1094,9 @@ export class Pip {
                 entry.kind === "assistant" && entry.blocks.some((block) => block.type === "text"),
         );
         const lastAnswer = last?.id;
-        const answer =
+        // With `redact`, the answer is redacted whole before it is paged, and `answerFrom` counts its characters as
+        // redacted: a page's start or end can then never fall inside a hidden value.
+        const answer = redact(
             last?.kind === "assistant"
                 ? last.blocks
                       .flatMap((block) =>
@@ -954,7 +1104,8 @@ export class Pip {
                       )
                       .join("\n")
                       .trim()
-                : "";
+                : "",
+        );
 
         if (answerFrom > answer.length) {
             throw new Error(`The last answer has only ${answer.length} characters.`);
@@ -966,10 +1117,14 @@ export class Pip {
             ),
         );
         const lines: string[] = [];
-        const part = answerPart(answer, answerFrom, id);
+        // Where each entry's lines start, oldest first: a bound drops whole entries from the oldest.
+        const starts: { id: number; at: number }[] = [];
+        let part = answerPart(answer, answerFrom, id);
         let shown = false;
 
         for (const entry of projected) {
+            starts.push({ id: entry.id, at: lines.length });
+
             if (entry.kind === "user") {
                 lines.push(
                     entry.presentation === undefined
@@ -1040,37 +1195,156 @@ export class Pip {
                   ]),
         ];
 
-        this.#looked(pipId, id);
-        const body = answerFrom > 0 ? [`Pi: ${part.text}`] : [...pending, ...lines];
-        const head = [
-            `#${String(sessionId)} ${quoted(meta.title ?? "New session")} · ${state}${meta.archived === true ? " · archived" : ""}`,
-            `Folder: ${snippet(homePath(app.cwdOf(id)), 300)}${meta.worktree === undefined ? "" : ` (worktree, branch ${snippet(meta.worktree.branch, 120)})`}`,
-            "",
-            body.length === 0 ? "(no messages yet)" : fenced(body.join("\n")),
-            ...(part.note === undefined ? [] : [part.note]),
-        ];
+        // `dropped`: how many of the oldest entries are left out; the note then reads from the oldest one kept. `trim`:
+        // how many characters of the redacted body's start are left out too. The body is redacted before it is cut, so
+        // a cut never leaves part of a hidden value. `size`: how long the redacted body is before its cut.
+        const render = (dropped: number, trim = 0): { text: string; size: number } => {
+            const kept = dropped === 0 ? lines : lines.slice(starts[dropped]!.at);
+            const oldest = dropped === 0 ? page.items.at(-1)?.id : starts[dropped]!.id;
+            const more = dropped > 0 || page.next !== undefined;
+            const whole = redact(
+                (answerFrom > 0
+                    ? [`Pi: ${part.text}`]
+                    : [...(before === undefined ? pending : []), ...kept]
+                ).join("\n"),
+            );
+            // Never split a surrogate pair.
+            const from = trim > 0 && /[\uDC00-\uDFFF]/.test(whole.charAt(trim)) ? trim + 1 : trim;
+            const body =
+                from === 0
+                    ? whole
+                    : `[… ${String(from)} earlier characters left out]\n${whole.slice(from)}`;
+            const head = [
+                redact(
+                    `#${String(sessionId)} ${quoted(meta.title ?? "New session")} · ${state}${meta.archived === true ? " · archived" : ""}`,
+                ),
+                redact(
+                    `Folder: ${snippet(meta.runner === undefined ? homePath(app.cwdOf(id)) : app.cwdOf(id), 300)}${meta.runner === undefined ? "" : ` on ${snippet(app.computerTitle(meta.runner), 120)}`}${meta.worktree === undefined ? "" : ` (worktree, branch ${snippet(meta.worktree.branch, 120)})`}`,
+                ),
+                ...(before === undefined ? [] : [`Entries before ${String(before)}:`]),
+                "",
+                body.length === 0 ? "(no messages yet)" : fenced(body),
+                ...(part.note === undefined ? [] : [part.note]),
+                ...(options.pages !== true || !more || oldest === undefined
+                    ? []
+                    : [`[older entries: read them with before ${String(oldest)}]`]),
+            ];
 
-        return head.join("\n");
+            return { text: head.join("\n"), size: whole.length };
+        };
+
+        const max = options.maxChars;
+
+        if (max === undefined) {
+            return render(0).text;
+        }
+
+        let shownNow = render(0);
+
+        // A page of Pi's last answer: a shorter page, until it fits as redacted. Its note reads on from where it ends.
+        if (answerFrom > 0) {
+            let size = ANSWER_CHARS;
+
+            while (shownNow.text.length > max && size > 1) {
+                size = Math.max(
+                    1,
+                    Math.min(size - 1, Math.floor((size * max) / shownNow.text.length)),
+                );
+                part = answerPart(answer, answerFrom, id, size);
+                shownNow = render(0);
+            }
+
+            return shownNow.text;
+        }
+
+        // The oldest entries go first. The newest entry always stays.
+        let dropped = 0;
+
+        while (shownNow.text.length > max && dropped < starts.length - 1) {
+            dropped += 1;
+            shownNow = render(dropped);
+        }
+
+        // The newest entry alone is too long: its start goes, and what waits before it, so its end and the note stay.
+        // Each step cuts at least one more character, until it fits or nothing of the body is left.
+        const size = shownNow.size;
+        let trim = 0;
+
+        while (shownNow.text.length > max && trim < size) {
+            trim = Math.min(size, trim + Math.max(1, shownNow.text.length - max));
+            shownNow = render(dropped, trim);
+        }
+
+        return shownNow.text;
+    }
+
+    /**
+     * The computers PiP's person may start sessions on, one line each, with their load (`agent-computers.ts`
+     * `linesOf`). PiP is one person's, and only they read what it reads: the lines are theirs whole.
+     */
+    computers(pipId: ConversationId): Promise<string[]> {
+        const user = this.#person(pipId);
+
+        return linesOf(this.#app, user, THIS_SERVER, [user]);
+    }
+
+    /** The `Computers:` line of PiP's prompt: its person's computers, by name and system; none with fewer than two. */
+    computersLine(pipId: ConversationId): string | undefined {
+        const userId = this.ownerOf(pipId);
+        const user = userId === undefined ? undefined : this.#app.config.userById(userId);
+
+        return user === undefined ? undefined : lineOf(this.#app, user, THIS_SERVER, [user]);
     }
 
     /**
      * Start a session for PiP's person, in a folder (the default one when absent), with a model only when its person
      * named it. Its first message goes with `send`, so a replayed call that made the session sends it once; it is checked
      * here first (`message`), so a message that names a model nobody chose leaves no session behind.
+     *
+     * `computer` names another computer to start it on, one its person's own New session can go to: it is a session of
+     * theirs there, with every check a New session there has (`commands.ts` `createSession`). `signal` (Stop) ends the
+     * wait for that computer's answer, and for an approval there.
+     *
+     * Some models fill every parameter and send "" for what they leave out: an empty folder, repository, title, model
+     * or computer is one left out.
      */
     async start(
         pipId: ConversationId,
-        request: {
+        asked: {
             folder?: string;
             repo?: string;
             title?: string;
             worktree?: boolean;
             model?: string;
             message?: string;
+            computer?: string;
         },
+        signal?: AbortSignal,
     ): Promise<ConversationId> {
         const app = this.#app;
         const user = this.#person(pipId);
+        const given = (value: unknown) =>
+            typeof value === "string" && value.trim() !== "" ? value : undefined;
+        const request = {
+            ...asked,
+            folder: given(asked.folder),
+            repo: given(asked.repo),
+            title: given(asked.title),
+            model: given(asked.model),
+        };
+        const named = given(asked.computer)?.trim();
+        // A name that is none of their computers, and a computer that is not connected, are refused before anything is
+        // counted or made, as for every agent's start there (`agent-computers.ts` `startTarget`). PiP is no sandbox.
+        const computer = startTarget(app, user, THIS_SERVER, named, () => false);
+
+        if (computer !== THIS_SERVER && request.repo !== undefined) {
+            throw new ComputerRefusal(409, "A repository's checkout is on this server.");
+        }
+
+        if (request.worktree === true) {
+            app.requireWorktreesEnabled();
+        }
+
         // Before anything is made: a model that is not there, or that nobody chose, leaves no session behind.
         const model =
             request.model === undefined
@@ -1096,8 +1370,9 @@ export class Pip {
                 ...(folder === undefined ? {} : { cwd: folder }),
                 ...(request.title === undefined ? {} : { title: request.title }),
                 worktree: request.worktree === true,
+                ...(computer === THIS_SERVER ? {} : { runner: computer }),
             },
-            { projectDefaults: model === undefined },
+            { projectDefaults: model === undefined, ...(signal === undefined ? {} : { signal }) },
         );
 
         if (model !== undefined) {
@@ -1167,7 +1442,11 @@ export class Pip {
 
         for (const meta of Object.values(app.sessionCatalogue())) {
             // A session on another computer has its folder there.
-            if (meta.pip === undefined && meta.runner === undefined && meta.createdBy === user.id) {
+            if (
+                meta.pip === undefined &&
+                meta.runner === undefined &&
+                app.policy.starter(meta) === user.id
+            ) {
                 folders.add(meta.worktree?.source ?? meta.cwd);
             }
         }
@@ -1265,7 +1544,14 @@ export class Pip {
     }
 
     /** Watch a session's pull request for PiP's person: its branch's, or `pr` (a number, address, or owner/name#12). */
-    async watchPr(pipId: ConversationId, sessionId: number, pr: string | undefined, key: string) {
+    async watchPr(
+        pipId: ConversationId,
+        sessionId: number,
+        pr: string | undefined,
+        key: string,
+        // The tool call's own: stopped, it counts nothing and saves no watch.
+        callContext: Context = context,
+    ) {
         const user = this.#person(pipId);
         const id = this.#session(pipId, user, sessionId);
 
@@ -1274,14 +1560,20 @@ export class Pip {
             this.#requireLooked(pipId, sessionId, "watch a pull request from");
         }
 
+        callContext.abortSignal?.throwIfAborted();
         // Counted even when refused: it asked GitHub, which the hourly count also keeps in bounds.
         this.#count(user, "act", ACTIONS_PER_HOUR);
 
-        return this.#app.watches.start(id, user.id, {
-            ...(pr === undefined || pr.trim() === "" ? {} : { pr }),
-            byPi: true,
-            key,
-        });
+        return this.#app.watches.start(
+            id,
+            user.id,
+            {
+                ...(pr === undefined || pr.trim() === "" ? {} : { pr }),
+                byPi: true,
+                key,
+            },
+            callContext,
+        );
     }
 
     /** A session's PR watch, or stopping it. */
@@ -1301,6 +1593,8 @@ export class Pip {
         pipId: ConversationId,
         request: Omit<RepoWatchRequest, "target" | "byPi" | "key"> & { to?: number },
         key: string,
+        // The tool call's own: stopped, it counts nothing and saves no watch.
+        callContext: Context = context,
     ): Promise<RepoWatchView> {
         const user = this.#person(pipId);
         const { to, ...rest } = request;
@@ -1317,10 +1611,11 @@ export class Pip {
         // What each event will have done: no model in it that its person did not name.
         await this.#requireNoModelChoice(pipId, user, rest.instructions ?? "");
 
+        callContext.abortSignal?.throwIfAborted();
         // Counted even when refused: it asked GitHub, which the hourly count also keeps in bounds.
         this.#count(user, "act", ACTIONS_PER_HOUR);
 
-        return this.#app.repoWatches.add(user, { ...rest, target, byPi: true, key });
+        return this.#app.repoWatches.add(user, { ...rest, target, byPi: true, key }, callContext);
     }
 
     /** PiP's person's repository watches, each with where it sends. */
@@ -1417,6 +1712,8 @@ export class Pip {
         when: string,
         message: string,
         key: string,
+        // The tool call's own: stopped, it counts nothing and saves no schedule.
+        callContext: Context = context,
     ) {
         const app = this.#app;
         const user = this.#person(pipId);
@@ -1431,6 +1728,8 @@ export class Pip {
             await this.#requireNoModelChoice(pipId, user, message);
         }
 
+        callContext.abortSignal?.throwIfAborted();
+
         // A schedule is work to come, counted like a message.
         return this.countSchedule(
             id,
@@ -1444,8 +1743,9 @@ export class Pip {
                         requestedBy: user.id,
                         key,
                     },
-                    // The checks above read and waited: it is saved only while PiP's person still drives that session.
-                    app.admission(id, user),
+                    // The checks above read and waited: it is saved only while PiP's person still drives that session,
+                    // and the tool call's own context, stopped, saves no schedule.
+                    app.admission(id, user, { parent: callContext }),
                 ),
             user,
         );
@@ -1847,34 +2147,72 @@ export class Pip {
         this.#looked(pipId, input.sessionId);
 
         if (pip !== undefined && canReport()) {
+            let off = false;
+
             try {
-                if (this.#app.spend.heldBack(pipId, input.userId) === undefined) {
-                    await pip.submit(
-                        { type: "input", content: text, whenBusy: "followUp", requestId },
-                        context,
-                    );
-                } else {
-                    await pip.submit(
-                        {
-                            type: "write",
-                            entry: {
-                                kind: NOTE_ENTRY,
-                                data: { text, by: "pip", name: PIP_NAME },
-                                model: [
-                                    {
-                                        role: "user",
-                                        content: [{ type: "text", text }],
-                                        timestamp: Date.now(),
+                // A Stop of PiP under way would withdraw a report that goes in now, and the follow is settled after it:
+                // the report waits for the Stop (`RunQueue.gate`), and goes in after it. What it checked before is
+                // asked again in the commit, as the Stop can take a while: PiP turned off, the session gone, a limit.
+                await afterStops(
+                    () =>
+                        this.#app.harness.commit(async (tx) => {
+                            const now = this.#app.steeringUser(pipId, input.userId);
+
+                            if (now === undefined || !canReport()) {
+                                return;
+                            }
+
+                            if (!this.available(now)) {
+                                off = true;
+
+                                return;
+                            }
+
+                            if (this.#app.spend.heldBack(pipId, input.userId) !== undefined) {
+                                await pip.admit(tx, {
+                                    type: "write",
+                                    entry: {
+                                        kind: NOTE_ENTRY,
+                                        data: { text, by: "pip", name: PIP_NAME },
+                                        model: [
+                                            {
+                                                role: "user",
+                                                content: [{ type: "text", text }],
+                                                timestamp: Date.now(),
+                                            },
+                                        ],
                                     },
-                                ],
-                            },
-                            requestId,
-                        },
-                        context,
-                    );
-                }
+                                    requestId,
+                                });
+
+                                return;
+                            }
+
+                            await this.#app.commands.gate(tx, pipId);
+                            await pip.admit(tx, {
+                                type: "input",
+                                content: text,
+                                whenBusy: "followUp",
+                                requestId,
+                            });
+                        }, context),
+                    context,
+                );
             } catch (error) {
+                // A close or an abort ends the task here, the follow kept: it reports once the server is back.
+                if (context.abortSignal?.aborted === true || this.#app.isClosingError(error)) {
+                    throw error;
+                }
+
                 runtime.report(new Error(`PiP's report was not delivered: ${describe(error)}`));
+            }
+
+            if (off) {
+                return runtime.sleepUntil(
+                    runtime.now() + this.holdMs,
+                    { phase: "report", text },
+                    context,
+                );
             }
         }
 

@@ -243,7 +243,8 @@ test("a start has the rights of the person Pi works for: theirs when chosen, ref
     });
     assert.equal(app.sessions().length, count);
 
-    // No longer chosen for this server, as the settings alone say it: nothing starts, and they learn nothing.
+    // No longer chosen for this server, as the settings alone say it: nothing starts. Pi is told that it works for
+    // nobody here (0.31, `steeringUser`).
     const chosen = [...(app.config.server.users ?? [])];
 
     app.config.setUsers(
@@ -254,7 +255,7 @@ test("a start has the rights of the person Pi works for: theirs when chosen, ref
 
     try {
         await assert.rejects(app.extensionSessions.start(id, { cwd: given }, "kit-unchosen"), {
-            status: 404,
+            status: 403,
         });
         assert.equal(app.sessions().length, count);
     } finally {

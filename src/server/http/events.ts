@@ -35,9 +35,15 @@ const MAX_BEHIND_BYTES = 128 * 1024 * 1024;
 const PERSON_LISTS = new Set([
     "sessions",
     "subagents",
+    "users",
     "folder-approvals",
+    "folder-requests",
+    "trust-requests",
     "runners",
     "this-server",
+    "folder-favorites",
+    "runner-favorites",
+    "pinned-sessions",
 ]);
 
 /**
@@ -57,6 +63,7 @@ interface Poller {
         data: unknown;
         size: number;
         conversation?: ConversationId;
+        accessEpoch?: number;
     }[];
     /** The queue's events, as JSON, in bytes. */
     bytes: number;
@@ -224,6 +231,38 @@ export function createEventStreams(app: PocketApp) {
         poller.waiting = undefined;
 
         if (response !== undefined && !response.writableEnded) {
+            // A hello is the base for the events after it. Do not replay a stale one or deliver the rest
+            // without it. The next poll will attach afresh, with a new hello and a full view.
+            if (
+                poller.queue.some(
+                    (item) =>
+                        item.event === "hello" &&
+                        item.accessEpoch !== undefined &&
+                        item.accessEpoch < app.accessEpoch,
+                )
+            ) {
+                closePoller(poller);
+                json(response, 200, { session: poller.id, hold: POLL_HOLD_MS, events: [] });
+
+                return;
+            }
+
+            // Access may have changed since these went into the queue or were last sent without an ack.
+            let bytes = 0;
+
+            poller.queue = poller.queue.filter(({ event, data, conversation, size }) => {
+                if (
+                    event !== "cached-view" &&
+                    !app.mayDeliver(poller.client.user, event, data, conversation)
+                ) {
+                    return false;
+                }
+
+                bytes += size;
+
+                return true;
+            });
+            poller.bytes = bytes;
             const events = poller.queue.map(({ seq, event, data, conversation }) => {
                 // A cached first view can wait in the queue for a session the tab already left. That session
                 // will not be evicted from the tab on revocation, so check access before delivering its view.
@@ -364,7 +403,7 @@ export function createEventStreams(app: PocketApp) {
                 expiry: undefined,
             };
 
-            created.client = newClient(request, url, user, (event, data, conversation) => {
+            created.client = newClient(request, url, user, (event, data, conversation, options) => {
                 // This tab must load its chat again. Do not deliver project messages still waiting from before the change.
                 if (event === "project-chat-access") {
                     created.queue = created.queue.filter(
@@ -381,7 +420,14 @@ export function createEventStreams(app: PocketApp) {
                     // Not JSON: its answer would fail as it is, and it weighs nothing here.
                 }
 
-                created.queue.push({ seq: ++created.seq, event, data, size, conversation });
+                created.queue.push({
+                    seq: ++created.seq,
+                    event,
+                    data,
+                    size,
+                    conversation,
+                    accessEpoch: options?.accessEpoch,
+                });
                 created.bytes += size;
 
                 // A tab far behind that took nothing for long, or one too far behind: its session ends, and its next
@@ -465,6 +511,11 @@ export function createEventStreams(app: PocketApp) {
         // One waiting request per tab: an older one answers now.
         if (current.waiting !== undefined) {
             answerPoll(current);
+
+            // Its hello may have been out of date. Do not hold a new request on the closed poller.
+            if (!pollers.has(current.id)) {
+                return json(response, 200, { session: current.id, hold: POLL_HOLD_MS, events: [] });
+            }
         }
 
         current.waiting = response;

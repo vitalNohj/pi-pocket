@@ -138,6 +138,22 @@ export type PiSessionsResult = {
     companions?: string[];
 };
 
+/** Server to runner: how busy this computer is now. Sent only to a runner whose hello has `stats`. */
+export type StatsRequest = { type: "stats"; id: string };
+/** Runner to server, the answer to `StatsRequest`. Sizes are bytes. A number the computer cannot give is left out. */
+export type StatsResult = {
+    type: "stats-result";
+    id: string;
+    /** The processor load of the last minute. Left out on Windows, which has none. */
+    load?: number;
+    /** How many processors it has. */
+    cores: number;
+    /** Memory programs can still take. */
+    memoryFree: number;
+    /** Free space on the disk of the home folder. Left out when it cannot be read. */
+    diskFree?: number;
+};
+
 /** Runner-owned background tasks, independent of the pi-env daemon session. `scope`: the session's, for its folder. */
 export type TaskRequest = { type: "task"; id: string; permission: string; scope: SessionScope } & (
     | {
@@ -178,6 +194,8 @@ export type Hello = {
     extraFolders?: 1;
     /** This runner checks exact-file grants on scoped file requests. */
     extraFiles?: 1;
+    /** This runner answers a `stats` request. */
+    stats?: 1;
     /** Plain HTTP to this server is allowed on this computer (`pi-pocket-runner link --allow-http`), for the sheet. */
     allowHttp?: boolean;
 };
@@ -243,7 +261,9 @@ export type ControlMessage =
     | TaskRequest
     | TaskResult
     | PiSessionsRequest
-    | PiSessionsResult;
+    | PiSessionsResult
+    | StatsRequest
+    | StatsResult;
 
 /** The first byte of a network stream's binary message. */
 export const STREAM_DATA = 1;
@@ -368,6 +388,23 @@ export function parseControl(text: string): ControlMessage | undefined {
                 ? (message as PiSessionsResult)
                 : undefined;
         }
+
+        case "stats":
+            return bounded(message.id, 256) ? (message as StatsRequest) : undefined;
+
+        case "stats-result":
+            return bounded(message.id, 256) &&
+                nonnegative(message.cores) &&
+                message.cores >= 1 &&
+                message.cores <= 65536 &&
+                nonnegative(message.memoryFree) &&
+                (message.load === undefined ||
+                    (typeof message.load === "number" &&
+                        Number.isFinite(message.load) &&
+                        message.load >= 0)) &&
+                (message.diskFree === undefined || nonnegative(message.diskFree))
+                ? (message as StatsResult)
+                : undefined;
 
         case "runner-settings":
             return typeof message.network === "boolean" &&

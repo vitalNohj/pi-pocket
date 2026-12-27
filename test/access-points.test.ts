@@ -23,13 +23,15 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
-import { AgentDoc, type ConversationId } from "@earendil-works/pi-durable";
+import { after, before, describe, it, mock } from "node:test";
+import { AgentDoc, type ConversationId, InboxDoc } from "@earendil-works/pi-durable";
 import { newIdentity } from "../src/server/runner-link/secure-link.ts";
 import { THIS_SERVER } from "../src/server/access.ts";
 import type { User } from "../src/server/config.ts";
-import { SessionsDoc, SubagentsDoc } from "../src/server/docs.ts";
+import { SessionsDoc, SubagentsDoc, TurnsDoc } from "../src/server/docs.ts";
 import { ExtensionWebs } from "../src/server/extension-web.ts";
+import createPrompt from "../src/server/extensions/prompt.ts";
+import type { PocketHost } from "../src/server/host.ts";
 import { createHandler } from "../src/server/http.ts";
 
 let app: App;
@@ -85,13 +87,24 @@ async function call<T = Record<string, unknown>>(
     return { status: response.status, body: parsed as T };
 }
 
+type PollItem = { seq: number; event: string; data: unknown };
+type Poll = { session: string; events: PollItem[] };
+
+function helloIn(events: PollItem[]): PollItem {
+    const hello = events.find((item) => item.event === "hello");
+
+    assert.ok(hello);
+
+    return hello;
+}
+
 const listed = (user: User) => app.sessions(user).map((each) => String(each.id));
 /** The record of `user` as it is kept now. */
 const now = (user: User) => app.config.userById(user.id)!;
 
 /**
  * Run `during` with the guest no longer chosen for this server, as the settings alone say it: what a restart leaves
- * when it cuts an unchoose short (`app.ts` `#finishLeaving`), with nothing taken back yet. Then the guest is as before.
+ * when it cuts an unchoose short (`access-changes.ts` `#finishLeaving`), with nothing taken back yet. Then the guest is as before.
  * The app's own unchoose would take their shares and sessions here, which the tests after this one use.
  */
 async function withoutGuest(during: () => Promise<unknown>): Promise<void> {
@@ -105,6 +118,47 @@ async function withoutGuest(during: () => Promise<unknown>): Promise<void> {
         // Nothing was taken back, so nothing is left to finish: what is shared with the guest counts again.
         app.config.clearLeaving(THIS_SERVER, [guest.id]);
         app.accessChanged();
+    }
+}
+
+/**
+ * Run `ask`, and make `change` while session `id`'s view opens for it: after the check that let the request in
+ * (`http/api.ts`), and before its route reads or writes anything. Gives what `ask` got in the end.
+ */
+async function whileItsViewOpens<R>(
+    id: ConversationId,
+    ask: () => Promise<R>,
+    change: () => Promise<unknown>,
+): Promise<R> {
+    const open = app.room.bind(app);
+    const opened = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let waits = true;
+    const held = mock.method(app, "room", async (asked: ConversationId) => {
+        const room = await open(asked);
+
+        if (waits && String(asked) === String(id)) {
+            waits = false;
+            opened.resolve();
+            await release.promise;
+        }
+
+        return room;
+    });
+
+    try {
+        const asking = ask();
+
+        // A route that opens no view answers at once: the caller then checks that answer.
+        await Promise.race([opened.promise, asking]);
+        assert.equal(waits, false, "the request waited for the session's view");
+        await change();
+        release.resolve();
+
+        return await asking;
+    } finally {
+        release.resolve();
+        held.mock.restore();
     }
 }
 
@@ -158,7 +212,7 @@ before(async () => {
     }
 
     // The owner lets the guest invite people: off until then (`access.ts` `invites`).
-    app.setRight(owner(app), { person: guest.id, right: "invites", on: true });
+    app.accessChanges.setRight(owner(app), { person: guest.id, right: "invites", on: true });
     stopAnswering = answerRequests(app, () => true);
     app.accessChanged();
     await app.commands.shareSession(shared, owner(app), [guest.id, viewer.id]);
@@ -235,8 +289,8 @@ describe("the session cleanup browser module", () => {
         try {
             assert.equal(offered(), false);
             assert.equal(cleanup(), undefined);
-            await app.choosePerson(THIS_SERVER, manager.id, true);
-            app.setRight(owner(app), {
+            await app.accessChanges.choosePerson(THIS_SERVER, manager.id, true);
+            app.accessChanges.setRight(owner(app), {
                 person: manager.id,
                 right: "manages",
                 on: true,
@@ -248,7 +302,7 @@ describe("the session cleanup browser module", () => {
             assert.ok(cleanup() !== undefined);
             assert.equal(app.webs.file("session-cleanup", ["index.js"], guest), undefined);
 
-            app.setRight(owner(app), {
+            app.accessChanges.setRight(owner(app), {
                 person: manager.id,
                 right: "manages",
                 on: false,
@@ -264,8 +318,8 @@ describe("the session cleanup browser module", () => {
     it("keeps a drop-in named session-cleanup owner-only", async () => {
         const manager = person("Another cleanup manager", "guest");
 
-        await app.choosePerson(THIS_SERVER, manager.id, true);
-        app.setRight(owner(app), {
+        await app.accessChanges.choosePerson(THIS_SERVER, manager.id, true);
+        app.accessChanges.setRight(owner(app), {
             person: manager.id,
             right: "manages",
             on: true,
@@ -304,9 +358,13 @@ describe("notification preferences", () => {
         const runnerManager = person("Runner manager", "guest");
         const linker = person("Notification linker", "guest");
 
-        app.setRight(owner(app), { person: peopleManager.id, right: "managesUsers", on: true });
-        await app.choosePerson(THIS_SERVER, runnerManager.id, true);
-        app.setRight(owner(app), {
+        app.accessChanges.setRight(owner(app), {
+            person: peopleManager.id,
+            right: "managesUsers",
+            on: true,
+        });
+        await app.accessChanges.choosePerson(THIS_SERVER, runnerManager.id, true);
+        app.accessChanges.setRight(owner(app), {
             person: runnerManager.id,
             right: "manages",
             on: true,
@@ -343,30 +401,44 @@ describe("live updates", () => {
     it("never send a session to a tab that may not see it, and send one shared later to who it is shared with", async () => {
         const watching = fakeTab(undefined, guest);
         const refused = fakeTab(undefined, stranger);
+        const ownerTab = fakeTab(undefined, owner(app));
 
         await app.attach(watching.client);
         await app.attach(refused.client);
+        // The session-list broadcast visits the owner's tab after both other tabs in the same pass.
+        await app.attach(ownerTab.client);
 
         try {
             const fresh = await newSession(app);
 
             await say(app, fresh, "news nobody else may see");
             await app.commands.updateSession(fresh, owner(app), { title: "Owner's secret" });
-            await new Promise((resolve) => setTimeout(resolve, 600));
+            const afterPrivateUpdate = await newSession(app);
+
+            await until(
+                () => everListed(ownerTab).has(String(afterPrivateUpdate)),
+                "the owner's list after the private update",
+            );
             assert.equal(everSent(watching, fresh), false);
             assert.equal(everSent(refused, fresh), false);
 
             await app.commands.shareSession(fresh, owner(app), [guest.id]);
+            const afterShare = await newSession(app);
+
             await until(
                 () => everListed(watching).has(String(fresh)),
                 "the shared session's arrival",
             );
-            await new Promise((resolve) => setTimeout(resolve, 600));
+            await until(
+                () => everListed(ownerTab).has(String(afterShare)),
+                "the owner's list after the share",
+            );
             assert.equal(everSent(refused, fresh), false);
             assert.ok(!JSON.stringify(refused.events).includes("Owner's secret"));
         } finally {
             app.detach(watching.client);
             app.detach(refused.client);
+            app.detach(ownerTab.client);
         }
     });
 
@@ -387,27 +459,106 @@ describe("live updates", () => {
             app.detach(tab.client);
         }
     });
+
+    it("send no view to a tab still in a session its person just lost, when another tab opens it", async () => {
+        // Invited to this session alone. Taking it saves the change, then hands over (`revokeSession`), and only then
+        // takes the tab out (`accessChanged`). The hand-over is held here, so the tab is still in the room meanwhile.
+        const fresh = await newSession(app);
+        const taken = person("Taken", "guest", [String(fresh)]);
+        const tab = fakeTab(fresh, taken);
+        const ownerTab = fakeTab(fresh, owner(app));
+        const gate = Promise.withResolvers<void>();
+        const handOver = app.accessChanges.handOver;
+        const held = mock.method(
+            app.accessChanges,
+            "handOver",
+            async function (
+                this: App["accessChanges"],
+                ...args: Parameters<App["accessChanges"]["handOver"]>
+            ) {
+                await gate.promise;
+
+                return handOver.apply(this, args);
+            },
+        );
+        let revoking: Promise<void> | undefined;
+
+        try {
+            await app.attach(tab.client);
+            assert.ok(tab.events.some((each) => each.event === "view"));
+            const room = (await app.openRoom(fresh))!;
+
+            revoking = app.accessChanges.revokeSession(owner(app), fresh, taken.id);
+            assert.equal(app.canSee(now(taken), fresh), false, "the session is taken");
+            assert.ok(room.clients.has(tab.client), "the tab is not out yet");
+            const before = tab.events.length;
+
+            // A tab that opens the session sends each other tab in its room an update (`app.ts` `#enter`).
+            await app.attach(ownerTab.client);
+            assert.ok(ownerTab.events.some((each) => each.event === "view"));
+            assert.deepEqual(
+                tab.events.slice(before).filter((each) => each.event === "view"),
+                [],
+                "no view of a session its person lost",
+            );
+
+            gate.resolve();
+            await revoking;
+            assert.equal(tab.last("missing")?.conversationId, Number(fresh));
+            assert.equal(tab.client.conversationId, undefined);
+        } finally {
+            gate.resolve();
+            await revoking?.catch(() => {});
+            held.mock.restore();
+            app.detach(tab.client);
+            app.detach(ownerTab.client);
+            await app.accessChanges.removeUser(owner(app), taken.id);
+        }
+    });
     it("drops a lost session's queued long-poll events and the old session list, but keeps app-wide events", async () => {
         const fresh = await newSession(app);
 
         await app.commands.shareSession(fresh, owner(app), [guest.id]);
 
-        type Poll = {
-            session: string;
-            events: { seq: number; event: string; data: unknown }[];
-        };
         const first = await call<Poll>(guest, `poll?c=${fresh}`);
         const { session, events } = first.body;
 
         try {
             assert.equal(first.status, 200);
-            const sessions = events.find((item) => item.event === "sessions");
-
-            assert.ok(sessions);
+            assert.ok(events.some((item) => item.event === "sessions"));
             assert.ok(events.some((item) => item.event === "view"));
+            const hello = helloIn(events);
+            const acknowledged = await call<Poll>(
+                guest,
+                `poll?session=${session}&ack=${hello.seq}`,
+            );
 
-            // No new poll takes this chat, and the first answer is still unacknowledged.
+            assert.equal(acknowledged.status, 200);
+            assert.equal(acknowledged.body.session, session);
+            assert.ok(acknowledged.body.events.some((item) => item.event === "view"));
+            assert.ok(!acknowledged.body.events.some((item) => item.event === "hello"));
+
+            // Queue a list after the hello, even if a list was already sent while the hello was built.
+            const title = "Queued list before the revoke";
+
+            await app.commands.updateSession(fresh, owner(app), { title });
+            let sessions: PollItem | undefined;
+
+            await until(async () => {
+                const waiting = await call<Poll>(guest, `poll?session=${session}&ack=${hello.seq}`);
+
+                sessions = waiting.body.events.find(
+                    (item) =>
+                        item.event === "sessions" && JSON.stringify(item.data).includes(title),
+                );
+
+                return sessions !== undefined;
+            }, "the new session list to wait in the queue");
+
+            // The hello was acknowledged, but the room events and session list still wait.
             const room = await app.room(fresh);
+
+            app.notice("info", "A server-wide test notice");
 
             await app.collab.postChat(fresh, owner(app), {
                 text: "unpolled chat",
@@ -419,7 +570,7 @@ describe("live updates", () => {
             );
             await app.commands.shareSession(fresh, owner(app), []);
 
-            const next = await call<Poll>(guest, `poll?session=${session}&ack=0`);
+            const next = await call<Poll>(guest, `poll?session=${session}&ack=${hello.seq}`);
 
             assert.equal(next.status, 200);
             assert.equal(next.body.session, session);
@@ -431,12 +582,18 @@ describe("live updates", () => {
                 (missing.data as { conversationId: number }).conversationId,
                 Number(fresh),
             );
-            // The list made while the session was shared goes too: it names the session. The hello stays.
+            // The old session list goes too. A notice that is not about the session stays queued.
             assert.equal(
-                next.body.events.find((item) => item.seq === sessions.seq),
+                next.body.events.find((item) => item.seq === sessions!.seq),
                 undefined,
             );
-            assert.ok(next.body.events.some((item) => item.event === "hello"));
+            assert.ok(
+                next.body.events.some(
+                    (item) =>
+                        item.event === "notice" &&
+                        (item.data as { message: string }).message === "A server-wide test notice",
+                ),
+            );
             const scoped = new Set(["view", "chat", "notes", "browser", "peek", "presence"]);
 
             assert.deepEqual(
@@ -449,13 +606,336 @@ describe("live updates", () => {
         }
     });
 
+    it("restarts a poller whose unacknowledged hello predates a revoke", async () => {
+        const fresh = await newSession(app);
+        const scoped = person("Hello session invite", "guest", [String(fresh)]);
+
+        await app.commands.shareSession(fresh, owner(app), [guest.id]);
+        const first = await call<Poll>(guest, `poll?c=${fresh}`);
+        const { session } = first.body;
+        const scopeIn = (item: PollItem) =>
+            (item.data as { users: { id: string; sessions?: number[] }[] }).users.find(
+                (each) => each.id === scoped.id,
+            )?.sessions;
+        let replacement: string | undefined;
+
+        try {
+            assert.equal(first.status, 200);
+            const hello = helloIn(first.body.events);
+
+            assert.deepEqual(scopeIn(hello), [Number(fresh)]);
+            assert.ok(first.body.events.some((item) => item.event === "view"));
+            await app.commands.shareSession(fresh, owner(app), []);
+            assert.equal(app.canSee(guest, fresh), false);
+
+            const ended = await call<Poll>(guest, `poll?c=${fresh}&session=${session}&ack=0`);
+
+            assert.equal(ended.status, 200);
+            assert.deepEqual(
+                ended.body.events,
+                [],
+                "do not replay an old hello or deliver events without it",
+            );
+
+            // The next poll names what the tab shows now, as it does after a poller falls behind.
+            const next = await call<Poll>(guest, `poll?c=${shared}&session=${session}&ack=0`);
+
+            replacement = next.body.session;
+            assert.equal(next.status, 200);
+            assert.notEqual(replacement, session);
+            assert.deepEqual(scopeIn(helloIn(next.body.events)), []);
+            assert.ok(next.body.events.some((item) => item.event === "view"));
+            const listing = next.body.events.find((item) => item.event === "sessions");
+
+            assert.ok(listing);
+            assert.ok(
+                !(listing.data as { id: number }[]).some((each) => each.id === Number(fresh)),
+            );
+            assert.ok(
+                !next.body.events.some(
+                    (item) =>
+                        (item.data as { conversationId?: number } | null)?.conversationId ===
+                        Number(fresh),
+                ),
+            );
+        } finally {
+            await call(guest, `poll?session=${session}&close=1`);
+
+            if (replacement !== undefined) {
+                await call(guest, `poll?session=${replacement}&close=1`);
+            }
+
+            await app.accessChanges.removeUser(owner(app), scoped.id);
+        }
+    });
+
+    it("restarts a poller when access changes while it builds its hello", async (t) => {
+        const fresh = await newSession(app);
+        const read = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const list = app.folderFavorites.list.bind(app.folderFavorites);
+        const held = t.mock.method(app.folderFavorites, "list", async (user: User) => {
+            if (user.id !== guest.id) {
+                return list(user);
+            }
+
+            read.resolve();
+            await release.promise;
+
+            return [join(root, "old-folder-in-hello")];
+        });
+
+        await app.commands.shareSession(fresh, owner(app), [guest.id]);
+        const opening = call<Poll>(guest, `poll?c=${fresh}`);
+        let replacement: string | undefined;
+
+        try {
+            await read.promise;
+            await app.commands.shareSession(fresh, owner(app), []);
+            release.resolve();
+            const ended = await opening;
+
+            assert.equal(ended.status, 200);
+            assert.deepEqual(
+                ended.body.events,
+                [],
+                "the epoch comes from before the read, not the send",
+            );
+            held.mock.restore();
+            const next = await call<Poll>(guest, `poll?session=${ended.body.session}`);
+
+            replacement = next.body.session;
+            assert.equal(next.status, 200);
+            assert.notEqual(replacement, ended.body.session);
+            assert.doesNotMatch(
+                JSON.stringify(helloIn(next.body.events).data),
+                /old-folder-in-hello/,
+            );
+        } finally {
+            release.resolve();
+            held.mock.restore();
+            const first = await opening;
+
+            await call(guest, `poll?session=${first.body.session}&close=1`);
+
+            if (replacement !== undefined) {
+                await call(guest, `poll?session=${replacement}&close=1`);
+            }
+        }
+    });
+
+    it("replaces queued request and computer lists when a manager loses access", async () => {
+        const boss = owner(app);
+        const fresh = await newSession(app);
+        const manager = person("Poll request manager", "guest");
+        const manages = (on: boolean) =>
+            app.accessChanges.setRight(boss, {
+                person: manager.id,
+                computer: THIS_SERVER,
+                right: "manages",
+                on,
+            });
+
+        await app.commands.shareSession(fresh, boss, [guest.id]);
+        await app.accessChanges.choosePerson(THIS_SERVER, manager.id, true);
+        manages(true);
+        const first = await call<Poll>(manager, "poll");
+        const { session } = first.body;
+        const ack = first.body.events.at(-1)!.seq;
+        const read = () => call<Poll>(manager, `poll?session=${session}&ack=${ack}`);
+        const cancel = new AbortController();
+        const question = {
+            session: String(fresh),
+            title: "Queued request title",
+            computer: THIS_SERVER,
+            computerName: "This server",
+            folder: work,
+        };
+
+        stopAnswering();
+        const waiting = app.folderRequests
+            .ask(guest, { ...question, kind: "renew" }, cancel.signal)
+            .catch(() => {});
+
+        try {
+            assert.equal(first.status, 200);
+            assert.ok((helloIn(first.body.events).data as { thisServer?: unknown }).thisServer);
+            app.trustRequests.ask(guest, question);
+            app.runners.changed();
+            const before = await read();
+
+            assert.equal(before.status, 200);
+
+            for (const event of ["folder-requests", "trust-requests"]) {
+                assert.ok(
+                    before.body.events.some(
+                        (item) =>
+                            item.event === event &&
+                            JSON.stringify(item.data).includes(question.title),
+                    ),
+                );
+            }
+
+            assert.ok(
+                before.body.events.some(
+                    (item) => item.event === "this-server" && item.data !== null,
+                ),
+            );
+            // The manager had no tasks to hand over. Make one access change so this checks the
+            // replacement lists rather than the restart caused by a second change during hello.
+            assert.equal(
+                app.config.setComputerRight(THIS_SERVER, manager.id, "manages", false),
+                true,
+            );
+            app.config.clearHandOvers(THIS_SERVER, [manager.id]);
+            app.accessChanged();
+            // The requests still wait; only the new reader may not see them.
+            assert.ok(
+                app.folderRequests.list(boss).some((item) => item.session === question.session),
+            );
+            assert.ok(
+                app.trustRequests.list(boss).some((item) => item.session === question.session),
+            );
+            const after = await read();
+
+            assert.equal(after.status, 200);
+            assert.equal(after.body.session, session);
+            assert.ok(!JSON.stringify(after.body.events).includes(question.title));
+
+            for (const event of ["folder-requests", "trust-requests"]) {
+                assert.deepEqual(
+                    after.body.events
+                        .filter((item) => item.event === event)
+                        .map((item) => item.data),
+                    [[]],
+                    event,
+                );
+            }
+
+            assert.ok(!after.body.events.some((item) => item.event === "this-server"));
+            assert.ok(!("thisServer" in (await app.hello(manager))));
+        } finally {
+            cancel.abort();
+            await waiting;
+            app.trustRequests.decided(THIS_SERVER, question.folder);
+            await call(manager, `poll?session=${session}&close=1`);
+            await app.accessChanges.removeUser(boss, manager.id);
+            stopAnswering = answerRequests(app, () => true);
+        }
+    });
+
+    it("replaces queued pins and favorite folders when their owner becomes a viewer", async () => {
+        const boss = owner(app);
+        const member = person("Poll saved lists member", "guest");
+
+        await app.accessChanges.choosePerson(THIS_SERVER, member.id, true);
+        const first = await call<Poll>(member, "poll");
+        const { session } = first.body;
+        const ack = first.body.events.at(-1)!.seq;
+        const read = () => call<Poll>(member, `poll?session=${session}&ack=${ack}`);
+        const folder = join(root, "queued-favorite");
+
+        try {
+            assert.equal(first.status, 200);
+            await app.folderFavorites.set(member, { path: folder, starred: true });
+            await app.pinnedSessions.set(member, { pinned: [Number(shared)] });
+            const before = await read();
+
+            assert.equal(before.status, 200);
+            assert.deepEqual(
+                before.body.events.find((item) => item.event === "folder-favorites")?.data,
+                [folder],
+            );
+            assert.deepEqual(
+                before.body.events.find((item) => item.event === "pinned-sessions")?.data,
+                [Number(shared)],
+            );
+            // Save the new role before notifying the app, to test list replacement rather than a poller restart.
+            app.config.giveRole(member.id, "viewer", {});
+            app.accessChanged();
+
+            let events: PollItem[] = [];
+            const refreshed = ["pinned-sessions", "folder-favorites", "runner-favorites"];
+
+            await until(async () => {
+                events = (await read()).body.events;
+
+                return refreshed.every((event) => events.some((item) => item.event === event));
+            }, "replacement pin and favorite lists");
+            const received = (event: string) =>
+                events.filter((item) => item.event === event).map((item) => item.data);
+
+            assert.deepEqual(received("pinned-sessions"), [null]);
+            assert.deepEqual(received("folder-favorites"), [[]]);
+            assert.deepEqual(received("runner-favorites"), [{}]);
+        } finally {
+            await call(member, `poll?session=${session}&close=1`);
+            await app.accessChanges.removeUser(boss, member.id);
+        }
+    });
+
+    it("scopes prompt resource warnings to session readers and drops a queued warning after a revoke", async () => {
+        const fresh = await newSession(app);
+        const reader = fakeTab(fresh, owner(app));
+        const refused = fakeTab(fresh, viewer);
+        const isWarning = (item: { event: string; data: unknown }) =>
+            item.event === "notice" &&
+            /^Could not load (AGENTS\.md files|skills) for /.test(
+                (item.data as { message: string }).message,
+            );
+        const extension = createPrompt({
+            get agentDir() {
+                throw new Error("test context files unavailable");
+            },
+            skills: () => {
+                throw new Error("test skills unavailable");
+            },
+            notice: app.notice.bind(app),
+        } as unknown as PocketHost);
+
+        await app.commands.shareSession(fresh, owner(app), [guest.id]);
+        await app.attach(reader.client);
+        await app.attach(refused.client);
+        const first = await call<Poll>(guest, `poll?c=${fresh}`);
+        const { session } = first.body;
+
+        try {
+            assert.equal(first.status, 200);
+            const ack = first.body.events.at(-1)!.seq;
+            const section = extension.sections!.find((item) => item.key === "project_context");
+
+            assert.ok(section);
+            await section.render({ conversationId: fresh, agent: { cwd: work } } as never, context);
+            assert.equal(reader.events.filter(isWarning).length, 2);
+            assert.deepEqual(refused.events.filter(isWarning), []);
+            const read = () => call<Poll>(guest, `poll?session=${session}&ack=${ack}`);
+            const before = await read();
+
+            assert.equal(before.status, 200);
+            assert.equal(before.body.events.filter(isWarning).length, 2);
+            const connection = (helloIn(first.body.events).data as { connection: string })
+                .connection;
+
+            // Leave before the revoke so eviction cannot clear the warnings for this tab.
+            assert.ok(app.switchTo(guest, connection, undefined, undefined, 1));
+            await app.commands.shareSession(fresh, owner(app), []);
+            const after = await read();
+
+            assert.equal(after.status, 200);
+            assert.equal(after.body.session, session);
+            assert.deepEqual(after.body.events.filter(isWarning), []);
+        } finally {
+            await call(guest, `poll?session=${session}&close=1`);
+            app.detach(reader.client);
+            app.detach(refused.client);
+        }
+    });
+
     it("sends a long-poll tab that has not polled since a folder's level went down no list with that folder's session", async () => {
         const fresh = await newSession(app);
         const top = realpathSync(root);
 
-        type Item = { seq: number; event: string; data: unknown };
-        type Poll = { session: string; events: Item[] };
-        const listsIt = (events: Item[]) =>
+        const listsIt = (events: PollItem[]) =>
             events.some(
                 (item) =>
                     item.event === "sessions" &&
@@ -473,6 +953,13 @@ describe("live updates", () => {
 
         try {
             assert.ok(listsIt(first.body.events), "at All sessions, the tab was sent it");
+            const ack = helloIn(first.body.events).seq;
+
+            const acknowledged = await call<Poll>(viewer, `poll?session=${session}&ack=${ack}`);
+
+            assert.equal(acknowledged.status, 200);
+            assert.equal(acknowledged.body.session, session);
+            assert.ok(!acknowledged.body.events.some((item) => item.event === "hello"));
             const lowered = await call(owner(app), "runners/this-server/level", {
                 person: viewer.id,
                 folder: top,
@@ -483,9 +970,10 @@ describe("live updates", () => {
             assert.ok(!listed(viewer).includes(String(fresh)), "the level is down");
 
             // The tab has not polled since: the next answer must not carry the session in any list.
-            const next = await call<Poll>(viewer, `poll?session=${session}&ack=0`);
+            const next = await call<Poll>(viewer, `poll?session=${session}&ack=${ack}`);
 
             assert.equal(next.status, 200);
+            assert.equal(next.body.session, session);
             assert.equal(
                 listsIt(next.body.events),
                 false,
@@ -504,22 +992,30 @@ describe("live updates", () => {
         await say(app, fresh, "something for a tile to show");
         await app.commands.shareSession(fresh, owner(app), [guest.id]);
 
-        type Item = { seq: number; event: string; data: { conversationId?: number } };
-        type Poll = { session: string; events: Item[] };
         const first = await call<Poll>(guest, "poll");
         const { session } = first.body;
-        // Nothing is acknowledged, so every answer has all that still waits for the tab.
-        const waiting = async () =>
-            (await call<Poll>(guest, `poll?session=${session}&ack=0`)).body.events;
-        const tiles = (events: Item[]) =>
+        const hello = helloIn(first.body.events);
+
+        // Only the hello is acknowledged, so all the peek tiles still wait for the tab.
+        const waiting = async () => {
+            const answer = await call<Poll>(guest, `poll?session=${session}&ack=${hello.seq}`);
+
+            assert.equal(answer.status, 200);
+            assert.equal(answer.body.session, session);
+
+            return answer.body.events;
+        };
+
+        const tiles = (events: PollItem[]) =>
             events.filter(
-                (item) => item.event === "peek" && item.data.conversationId === Number(fresh),
+                (item) =>
+                    item.event === "peek" &&
+                    (item.data as { conversationId: number }).conversationId === Number(fresh),
             );
 
         try {
             assert.equal(first.status, 200);
-            const hello = first.body.events.find((item) => item.event === "hello");
-            const connection = (hello?.data as { connection?: string } | undefined)?.connection;
+            const connection = (hello.data as { connection: string }).connection;
 
             assert.equal(typeof connection, "string");
             assert.equal(
@@ -527,14 +1023,12 @@ describe("live updates", () => {
                 200,
             );
 
-            let queued: Item[] = [];
+            await until(
+                async () => tiles(await waiting()).length > 0,
+                "the tile waiting for the tab",
+            );
 
-            await until(async () => {
-                queued = tiles(await waiting());
-
-                return queued.length > 0;
-            }, "the tile waiting for the tab");
-
+            app.notice("info", "The list tab keeps this notice");
             await app.commands.shareSession(fresh, owner(app), []);
             assert.equal(app.canSee(guest, fresh), false);
 
@@ -542,8 +1036,12 @@ describe("live updates", () => {
 
             assert.deepEqual(tiles(after), [], "no tile of it still waits");
             assert.ok(
-                after.some((item) => item.event === "hello"),
-                "what is not about that session still waits",
+                after.some(
+                    (item) =>
+                        item.event === "notice" &&
+                        (item.data as { message: string }).message ===
+                            "The list tab keeps this notice",
+                ),
             );
         } finally {
             await call(guest, `poll?session=${session}&close=1`);
@@ -592,20 +1090,124 @@ describe("opening a session by its id or link", () => {
             app.switchTo(guest, tab.client.connection, hidden, undefined, 2);
             await until(() => tab.last("missing") !== undefined, "the refusal");
             assert.equal(everSent(tab, hidden), false);
-            app.setPeeks(guest, tab.client.connection, [hidden, shared]);
-            await new Promise((resolve) => setTimeout(resolve, 300));
-            assert.ok(
-                !tab.events.some(
-                    (each) => each.event === "peek" && each.data.conversationId === Number(hidden),
-                ),
-            );
+            // With both rooms open, the second peek cannot pass the first on a faster room open.
+            const rooms = await Promise.all([app.room(hidden), app.room(shared)]);
+
+            for (const room of rooms) {
+                room.keepOpen();
+            }
+
+            try {
+                app.setPeeks(guest, tab.client.connection, [hidden, shared]);
+                await until(
+                    () =>
+                        tab.events.some(
+                            (each) =>
+                                each.event === "peek" &&
+                                each.data.conversationId === Number(shared),
+                        ),
+                    "the allowed peek after the hidden one",
+                );
+                assert.ok(
+                    !tab.events.some(
+                        (each) =>
+                            each.event === "peek" && each.data.conversationId === Number(hidden),
+                    ),
+                );
+            } finally {
+                for (const room of rooms) {
+                    app.releaseRoom(room);
+                }
+            }
         } finally {
             app.detach(tab.client);
+        }
+    });
+
+    it("reads earlier entries, the people's messages, and a waiting message only for who may still see the session once its view is open", async () => {
+        const fresh = await newSession(app);
+        const first = "the first thing said here";
+        const waiting = "a message that waits for its turn";
+
+        await say(app, fresh, first);
+        await say(app, fresh, "the second thing");
+        await app.commands.shareSession(fresh, owner(app), [guest.id]);
+        const { messages } = (
+            await call<{ messages: { id: number }[] }>(owner(app), `c/${fresh}/messages`)
+        ).body;
+
+        assert.equal(messages.length, 2);
+
+        // One who may see the session reads it; one nobody chose does not; and one who loses it while its view opens
+        // gets the refusal, with nothing of the session.
+        const reads = async (path: string, has: string) => {
+            const allowed = await call(guest, path);
+
+            assert.equal(allowed.status, 200, path);
+            assert.ok(JSON.stringify(allowed.body).includes(has), `${path} reads the session`);
+            assert.equal((await call(stranger, path)).status, 404, `${path}, for a stranger`);
+            const late = await whileItsViewOpens(
+                fresh,
+                () => call<{ error?: string }>(guest, path),
+                () => app.commands.shareSession(fresh, owner(app), []),
+            );
+
+            assert.equal(late.status, 404, `${path}, lost while its view opened`);
+            assert.match(String(late.body.error), /not shared with you/, path);
+            assert.ok(!JSON.stringify(late.body).includes(has), `${path} gives nothing of it`);
+            await app.commands.shareSession(fresh, owner(app), [guest.id]);
+        };
+
+        await reads(`c/${fresh}/context?before=${messages[1]!.id}`, first);
+        await reads(`c/${fresh}/messages?limit=5`, first);
+
+        // A message waits while Pi answers another: about 25 s of streaming, stopped below.
+        await app.commands.submit(fresh, owner(app), {
+            text: "word ".repeat(40_000),
+            requestId: crypto.randomUUID(),
+        });
+
+        try {
+            await until(() => app.isBusy(fresh), "the run to start");
+            await app.commands.submit(fresh, owner(app), {
+                text: waiting,
+                mode: "followUp",
+                requestId: crypto.randomUUID(),
+            });
+            const [queued] = (await app.harness.snapshot(InboxDoc, fresh, context))!.items;
+
+            assert.ok(queued, "the message waits");
+            await reads(`c/${fresh}/queued/${Number(queued.id)}`, waiting);
+        } finally {
+            await app.commands.abort(fresh, owner(app)).catch(() => {});
+            await until(() => !app.isBusy(fresh), "the session to rest", 30_000);
         }
     });
 });
 
 describe("steering and viewing", () => {
+    it("gives the wheel to nobody who lost the session while its view opened", async () => {
+        const fresh = await newSession(app);
+        const turns = async () => (await app.harness.snapshot(TurnsDoc, fresh, context)) ?? null;
+
+        await app.commands.shareSession(fresh, owner(app), [guest.id]);
+        assert.equal((await call(guest, `c/${fresh}/turns`, { action: "on" })).status, 200);
+        assert.equal((await turns())?.driver, guest.id, "who may steer takes the wheel");
+        assert.equal((await call(guest, `c/${fresh}/turns`, { action: "off" })).status, 200);
+        assert.equal((await turns())?.on, false);
+
+        const late = await whileItsViewOpens(
+            fresh,
+            () => call<{ error?: string }>(guest, `c/${fresh}/turns`, { action: "on" }),
+            () => app.commands.shareSession(fresh, owner(app), []),
+        );
+
+        assert.equal(late.status, 404);
+        assert.match(String(late.body.error), /not shared with you/);
+        assert.equal((await turns())?.on, false, "take turns stays off");
+        assert.equal((await turns())?.driver, undefined, "and nobody has the wheel");
+    });
+
     it("lets a chosen guest steer a shared session", async () => {
         const answer = await call(guest, `c/${shared}/submit`, { text: "hello", requestId: "g1" });
 
@@ -666,6 +1268,36 @@ describe("copies and forks", () => {
         assert.equal(fork.status, 200);
         assert.equal(app.sessionMeta(String(fork.body.id) as never)?.createdBy, guest.id);
         assert.equal((await call(guest, `c/${shared}/copy-place`)).status, 200);
+    });
+
+    it("say whether a picked folder is a git repository only of a folder the person may work in", async () => {
+        const place = (user: User, cwd: string) =>
+            call<{ cwd?: string; inRepository?: boolean; error?: string }>(
+                user,
+                `c/${shared}/copy-place?runner=&cwd=${encodeURIComponent(cwd)}`,
+            );
+
+        // Allowed: a folder given to the guest, and any folder for the owner, who is in charge here.
+        const given = await place(guest, work);
+
+        assert.equal(given.status, 200);
+        assert.equal(given.body.cwd, work);
+        assert.equal(typeof given.body.inRepository, "boolean");
+
+        const anywhere = await place(owner(app), elsewhere);
+
+        assert.equal(anywhere.status, 200);
+        assert.equal(typeof anywhere.body.inRepository, "boolean");
+
+        // Refused: a folder outside what was given to them (the tests' folder), there or not, with nothing said of it:
+        // this checkout, which is a git repository, a folder that is none, and one that does not exist.
+        for (const cwd of [process.cwd(), "/etc", "/no-such-folder-for-copy-place"]) {
+            const refused = await place(guest, cwd);
+
+            assert.equal(refused.status, 403, cwd);
+            assert.equal(refused.body.inRepository, undefined, cwd);
+            assert.match(refused.body.error ?? "", /not given this folder/, cwd);
+        }
     });
 
     it("are refused where the session is not shared, to a viewer, and to a person invited to one session", async () => {
@@ -765,6 +1397,23 @@ describe("the Files panel", () => {
             rmSync(join(work, "secret-link.txt"), { force: true });
             rmSync(notGiven, { recursive: true, force: true });
         }
+    });
+
+    it("show in the file manager keeps to what the person reads through the session", async () => {
+        // A path that is not there, so that no window opens whatever the answer: the two refusals differ.
+        const missing = "/no-such-folder-for-reveal/file.txt";
+
+        // Allowed: the owner reads what Pi can, so the path reaches the file manager, which finds nothing there.
+        await assert.rejects(app.workspace.reveal(owner(app), shared, missing), {
+            status: 404,
+            message: `${missing} is not there`,
+        });
+        // Refused before that: outside the session's folder and the folders given to the guest. The route lets only
+        // the owner come here; this is the bound under it.
+        await assert.rejects(app.workspace.reveal(now(guest), shared, missing), {
+            status: 404,
+            message: "Image not found",
+        });
     });
 
     it("is refused on a session not shared, and outside the folder to a person invited to one session", async () => {
@@ -974,7 +1623,7 @@ describe("sharing and invites", () => {
             403,
         );
         // Someone not chosen does not see the session, so learns nothing of its folder, also when they may invite.
-        app.setRight(owner(app), { person: stranger.id, right: "invites", on: true });
+        app.accessChanges.setRight(owner(app), { person: stranger.id, right: "invites", on: true });
 
         try {
             assert.equal(
@@ -982,7 +1631,11 @@ describe("sharing and invites", () => {
                 400,
             );
         } finally {
-            app.setRight(owner(app), { person: stranger.id, right: "invites", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: stranger.id,
+                right: "invites",
+                on: false,
+            });
         }
     });
 
@@ -1121,8 +1774,8 @@ describe("sharing and invites", () => {
             meta.createdBy = linker.id;
             meta.runner = laptop;
         }, context);
-        app.setRight(owner(app), { person: linker.id, right: "invites", on: true });
-        app.setRight(owner(app), { person: nowhere.id, right: "invites", on: true });
+        app.accessChanges.setRight(owner(app), { person: linker.id, right: "invites", on: true });
+        app.accessChanges.setRight(owner(app), { person: nowhere.id, right: "invites", on: true });
         app.accessChanged();
 
         try {
@@ -1174,8 +1827,16 @@ describe("sharing and invites", () => {
             assert.equal(app.canSee(lou, shared), false);
             assert.deepEqual(listed(lou), [String(hers)]);
         } finally {
-            app.setRight(owner(app), { person: linker.id, right: "invites", on: false });
-            app.setRight(owner(app), { person: nowhere.id, right: "invites", on: false });
+            app.accessChanges.setRight(owner(app), {
+                person: linker.id,
+                right: "invites",
+                on: false,
+            });
+            app.accessChanges.setRight(owner(app), {
+                person: nowhere.id,
+                right: "invites",
+                on: false,
+            });
         }
     });
 
@@ -1325,6 +1986,70 @@ describe("starting sessions, as the app is told", () => {
     });
 });
 
+/** The default folder the newest hello a tab got named, if any. */
+const defaultFolderIn = (tab: ReturnType<typeof fakeTab>) =>
+    (tab.last("hello")?.server as { defaultCwd?: string } | undefined)?.defaultCwd;
+
+describe("this server's default folder, as the app is told", () => {
+    it("is named to the owner and to a guest who was given it", async () => {
+        for (const user of [owner(app), guest]) {
+            const tab = fakeTab(undefined, user);
+
+            await app.attach(tab.client);
+
+            try {
+                assert.equal(defaultFolderIn(tab), work, user.name);
+            } finally {
+                app.detach(tab.client);
+            }
+        }
+    });
+
+    it("is not named to someone nobody chose, a viewer, or a person invited to one session", async () => {
+        for (const user of [stranger, viewer, invited]) {
+            const tab = fakeTab(undefined, user);
+
+            await app.attach(tab.client);
+
+            try {
+                assert.equal(tab.last("hello") !== undefined, true, `${user.name} got a hello`);
+                assert.equal(defaultFolderIn(tab), undefined, user.name);
+                assert.equal(
+                    JSON.stringify(tab.last("hello")?.server).includes(work),
+                    false,
+                    `${user.name}: nothing else in it names the folder`,
+                );
+            } finally {
+                app.detach(tab.client);
+            }
+        }
+    });
+
+    it("leaves a guest's open tab when the folder is taken back, and comes back with it", async () => {
+        const tab = fakeTab(undefined, guest);
+        const given = [realpathSync(root)];
+
+        await app.attach(tab.client);
+
+        try {
+            assert.equal(defaultFolderIn(tab), work);
+            // Still chosen and still a user, with another folder: only the default one is no longer theirs.
+            app.config.setGivenFolders(THIS_SERVER, guest.id, [realpathSync(elsewhere)]);
+            app.accessChanged();
+            await until(
+                () => defaultFolderIn(tab) === undefined,
+                "a hello without the default folder",
+            );
+            assert.equal(startsIn(tab), true, "they still start sessions here");
+        } finally {
+            app.config.setGivenFolders(THIS_SERVER, guest.id, given);
+            app.accessChanged();
+            await until(() => defaultFolderIn(tab) === work, "a hello with the default folder");
+            app.detach(tab.client);
+        }
+    });
+});
+
 describe("linked sessions", () => {
     it("start with the rights of the person Pi works for, private to them", async () => {
         const { body } = await call<{ id: number }>(guest, "sessions", { cwd: work });
@@ -1349,7 +2074,8 @@ describe("linked sessions", () => {
         await withoutGuest(() =>
             assert.rejects(
                 app.linkedSessions.start(source, { message: "another" }, crypto.randomUUID()),
-                { status: 404 },
+                // Told to Pi, not to a person: there is nobody Pi works for here any more (0.31, `steeringUser`).
+                { status: 403 },
             ),
         );
     });
@@ -1553,7 +2279,7 @@ describe("seeing every session in a folder", () => {
     });
 
     after(async () => {
-        await app.removeUser(owner(app), fellow.id);
+        await app.accessChanges.removeUser(owner(app), fellow.id);
     });
 
     it("shows a person given the folder its sessions, the ones started later too, and lets them open and prompt them", async () => {
@@ -1595,11 +2321,10 @@ describe("seeing every session in a folder", () => {
             assert.equal((await call(fellow, `c/${beside}/history`)).status, 404);
 
             // One the owner starts there later arrives by itself; one started beside it never does.
-            const later = await newSession(app, seen);
             const other = await newSession(app, apart);
+            const later = await newSession(app, seen);
 
             await until(() => everListed(watching).has(String(later)), "the new session's arrival");
-            await new Promise((resolve) => setTimeout(resolve, 600));
             assert.equal(everSent(watching, other), false);
             assert.equal(everSent(watching, beside), false);
         } finally {
@@ -1784,8 +2509,8 @@ describe("a folder's level, for a viewer and a user", () => {
     });
 
     after(async () => {
-        await app.removeUser(owner(app), vera.id);
-        await app.removeUser(owner(app), ulla.id);
+        await app.accessChanges.removeUser(owner(app), vera.id);
+        await app.accessChanges.removeUser(owner(app), ulla.id);
         app.config.setUsers(THIS_SERVER, [guest.id, viewer.id]);
         app.accessChanged();
     });
@@ -1820,11 +2545,10 @@ describe("a folder's level, for a viewer and a user", () => {
             await assert.rejects(app.commands.createSession(vera, { cwd: levelled }));
 
             // One someone else starts there later arrives; one beside it never does.
-            const later = await newSession(app, levelled);
             const apart = await newSession(app, nextTo);
+            const later = await newSession(app, levelled);
 
             await until(() => everListed(watching).has(String(later)), "the later session");
-            await new Promise((resolve) => setTimeout(resolve, 600));
             assert.equal(everSent(watching, apart), false);
             assert.equal(everSent(watching, besideIt), false);
         } finally {
@@ -1875,8 +2599,18 @@ describe("a folder's level, for a viewer and a user", () => {
             await pause();
 
             const after1 = await newSession(app, levelled);
+            const title = "Current session after the cutoff";
 
-            await new Promise((resolve) => setTimeout(resolve, 600));
+            await app.commands.updateSession(before1, owner(app), { title });
+            await until(() => {
+                const list = watching.last("sessions") as unknown as
+                    { id: number; title?: string }[] | undefined;
+
+                return (
+                    list?.some((each) => each.id === Number(before1) && each.title === title) ===
+                    true
+                );
+            }, "the renamed current session in the viewer's list");
             assert.ok(!listed(vera).includes(String(after1)));
             assert.equal(everSent(watching, after1), false);
             assert.equal((await call(vera, `c/${after1}/history`)).status, 404);

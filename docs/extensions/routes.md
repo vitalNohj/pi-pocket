@@ -75,6 +75,8 @@ web.conversationRoute(
 
 `request.linkedSessions.start(request, key)` and `list()` act as the signed-in clicking person and bound source, not whoever last wrote to Pi there. There is no actor override. Starts check current plan, turn, spend, team and model policy; they reject a source folder/model/thinking change while they wait. Explicit thinking is never silently lowered. Give each logical role start a stable, module-namespaced key; another person cannot replay its receipt. The route waits for starts, not model answers. See [Starting and messaging sessions](linked-sessions.md#starts-from-a-human-page) and the [request reference](reference/web.md#conversationwebrequest).
 
+Since next (experimental), `request.streamModel({ messages, system?, model?, thinking?, maxTokens? })` makes one model call for the clicking person and streams its text: no tools, nothing in the transcript. It uses the source's model or one on the owner's list for subagents and linked sessions, checks steering, the turn, and spend as a message does, and counts the cost as the source's spend, paid by that person. A person has one call at a time, and so has a session with the sessions it started: another one while it runs gets a 429. Return it in a streamed `Response`. See [the reference](reference/web.md#conversationwebrequeststreammodel).
+
 Use an ordinary owner-only `web.route` for an app-wide catalog save. Its document commit has no source plan, turn, or spend checks.
 
 ## Errors

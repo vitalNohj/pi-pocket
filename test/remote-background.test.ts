@@ -150,8 +150,8 @@ test("keeps the command environment on the computer", async () => {
 
     try {
         const item = await app.background.start(id, {
-            command: "printf '%s\\n' \"$BACKGROUND_TEST\"; sleep 30",
             requestedBy: owner(app).id,
+            command: "printf '%s\\n' \"$BACKGROUND_TEST\"; sleep 30",
             notify: false,
         });
 
@@ -205,8 +205,8 @@ test("the tool starts there, Running now lists it, and log reads use the compute
 test("a completed task sends its output and nonzero exit code to Pi", async () => {
     const id = await session();
     const item = await app.background.start(id, {
-        command: "printf 'done on computer\\n'; exit 7",
         requestedBy: owner(app).id,
+        command: "printf 'done on computer\\n'; exit 7",
     });
 
     await until(async () => (await one(id)).toldAt !== undefined, "completion message", 15_000);
@@ -226,8 +226,8 @@ test("a completed task sends its output and nonzero exit code to Pi", async () =
 test("Running now's Stop forces a long task that ignores the polite signal", async () => {
     const id = await session();
     const item = await app.background.start(id, {
-        command: "trap '' TERM; printf ready; sleep 300",
         requestedBy: owner(app).id,
+        command: "trap '' TERM; printf ready; sleep 300",
         notify: false,
     });
     const stopped = await fetch(
@@ -251,9 +251,9 @@ test("Running now's Stop forces a long task that ignores the polite signal", asy
 test("a server reopen resumes the watch without stopping or starting the task again", async () => {
     const id = await session();
     const item = await app.background.start(id, {
+        requestedBy: owner(app).id,
         command:
             "printf 'before server reopen\\n'; sleep 4; printf 'after server reopen\\n'; exit 4",
-        requestedBy: owner(app).id,
     });
 
     await app.close();
@@ -289,8 +289,8 @@ test("a start cut off before recording is adopted by marker without another laun
     try {
         await assert.rejects(
             app.background.start(id, {
-                command: "printf 'just once\\n'; sleep 30",
                 requestedBy: owner(app).id,
+                command: "printf 'just once\\n'; sleep 30",
                 key: "same",
                 notify: false,
             }),
@@ -355,8 +355,8 @@ test("log segments are trimmed on the computer and reads have the same bounds", 
     try {
         // A single bounded write, far below the runaway limits.
         const item = await app.background.start(id, {
-            command: "printf '%050000d' 1",
             requestedBy: owner(app).id,
+            command: "printf '%050000d' 1",
             notify: false,
         });
 

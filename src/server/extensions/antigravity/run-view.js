@@ -74,6 +74,23 @@ function took(ms) {
 
 const thousands = (value) => (Number(value) || 0).toLocaleString("en-US");
 
+function usageTotal(usage) {
+    if (!usage) {
+        return 0;
+    }
+
+    if (typeof usage.total === "number" && usage.total > 0) {
+        return usage.total;
+    }
+
+    return (
+        (Number(usage.input) || 0) +
+        (Number(usage.output) || 0) +
+        (Number(usage.thinking) || 0) +
+        (Number(usage.cacheRead) || 0)
+    );
+}
+
 /** A model of a run from the route's first answer, or the one before with the steps that changed merged in. */
 export function mergeRun(before, data) {
     const steps = data.fresh || before === null ? new Map() : new Map(before.steps);
@@ -252,18 +269,20 @@ export function createRunView(pocket) {
             ${
                 words[diff.data.state]
                     ? html`<p class="agt-ln agt-dim">${words[diff.data.state]}</p>`
-                    : shown.map((line) => {
-                          const tone =
-                              line.startsWith("+") && !line.startsWith("+++")
-                                  ? "a"
-                                  : line.startsWith("-") && !line.startsWith("---")
-                                    ? "d"
-                                    : line.startsWith("@@")
-                                      ? "h"
-                                      : "";
+                    : html`<div class="agt-diff-lines">
+                          ${shown.map((line) => {
+                              const tone =
+                                  line.startsWith("+") && !line.startsWith("+++")
+                                      ? "a"
+                                      : line.startsWith("-") && !line.startsWith("---")
+                                        ? "d"
+                                        : line.startsWith("@@")
+                                          ? "h"
+                                          : "";
 
-                          return html`<div class=${`agt-dl ${tone}`}>${line || " "}</div>`;
-                      })
+                              return html`<div class=${`agt-dl ${tone}`}>${line || " "}</div>`;
+                          })}
+                      </div>`
             }
             ${
                 (lines.length > shown.length || diff.data.clipped) &&
@@ -475,7 +494,7 @@ export function createRunView(pocket) {
         const minutes = report?.cost?.wall_minutes ?? (result.seconds ? result.seconds / 60 : null);
 
         return html`<div class=${`agt-box ${bad ? "err" : ""}`} data-part="agy-report">
-            <span class="agt-legend">agy-report · ${status}</span>
+            <div class="agt-legend">agy-report · ${status}</div>
             ${report?.summary && html`<p class="agt-ln agt-br">${say(report.summary)}</p>`}
             ${
                 files.length > 0 &&
@@ -569,7 +588,7 @@ export function createRunView(pocket) {
                 !meta.reportError &&
                 html`<p class="agt-ln agt-dim">${"No agy-report from this agent."}</p>`
             }
-            <h4>usage</h4>
+            <h4>run usage (tokens)</h4>
             <p class="agt-ln" data-part="agy-usage">
                 ${[
                     html`<span class="agt-br">${thousands(usage.input)}</span>`,
@@ -585,8 +604,10 @@ export function createRunView(pocket) {
             </p>
             ${
                 turns > 1 &&
+                usageTotal(meta.usage) > 0 &&
+                usageTotal(meta.usage) !== usageTotal(usage) &&
                 html`<p class="agt-ln agt-dim">
-                    ${`Counted over the conversation's ${turns} turns. This run: ${tokens(meta.usage.total)} tok.`}
+                    ${`Counted over the conversation's ${turns} turns. This run: ${tokens(usageTotal(meta.usage))} tok.`}
                 </p>`
             }
         </div>`;
@@ -609,7 +630,7 @@ export function createRunView(pocket) {
             role="alert"
             data-part="agy-ended"
         >
-            <span class="agt-legend">${legend}</span>
+            <div class="agt-legend">${legend}</div>
             ${result?.error && html`<p class="agt-ln agt-pre agt-br">${result.error}</p>`}
             ${
                 stopped &&
@@ -621,7 +642,7 @@ export function createRunView(pocket) {
                 ${"Turn did not finish; work may be incomplete. Ask Pi to resume."}
             </p>
             <div class="agt-keys agt-inbox">
-                <button class="agt-key" type="button" onClick=${onRaw}>≡ raw log</button>
+                <button class="agt-key" type="button" onClick=${onRaw}>Raw log</button>
             </div>
         </div>`;
     }
@@ -656,7 +677,7 @@ export function createRunView(pocket) {
         return step.key === newest.plan;
     }
 
-    function RunView({ session, id, focus }) {
+    function RunView({ session, id, focus, sessionRunCount = 0, onShowAll }) {
         const [model, setModel] = useState(null);
         const [error, setError] = useState("");
         const [opened, setOpened] = useState({});
@@ -673,12 +694,23 @@ export function createRunView(pocket) {
         // Steering messages sent from here that the next look has not brought back yet.
         const [pending, setPending] = useState([]);
         const [arming, setArming] = useState(false);
+        const armTimer = useRef(null);
         const screen = useRef(null);
         const input = useRef(null);
         const firstSeen = useRef(new Map());
         const placed = useRef(false);
         const focused = useRef(false);
         const base = `runs/${encodeURIComponent(String(session))}/${encodeURIComponent(id)}`;
+
+        useEffect(
+            () => () => {
+                if (armTimer.current !== null) {
+                    clearTimeout(armTimer.current);
+                    armTimer.current = null;
+                }
+            },
+            [],
+        );
 
         // The run's steps: what changed since the last look, once a second while it works, and once more as it ends.
         useEffect(() => {
@@ -839,22 +871,17 @@ export function createRunView(pocket) {
             }
         }, [model, follow, raw, rawText]);
 
-        // Keys work at once: the screen takes the focus from the sheet when the run first shows.
+        // Keyboard shortcuts (`e`, `g`/`Home`, `G`/`End`) work immediately while the viewer is mounted without
+        // forcing a visible focus ring onto `.agt-screen` on pointer/touch open.
+        const onKeyRef = useRef(null);
+
         useEffect(() => {
-            const node = screen.current;
+            const handleKey = (event) => onKeyRef.current?.(event);
 
-            if (node === null || model === null || focused.current) {
-                return;
-            }
+            addEventListener("keydown", handleKey);
 
-            focused.current = true;
-
-            const active = document.activeElement;
-
-            if (active === null || active === document.body || active.matches?.(".sheet")) {
-                node.focus({ preventScroll: true });
-            }
-        }, [model]);
+            return () => removeEventListener("keydown", handleKey);
+        }, []);
 
         const newest = useMemo(() => {
             const steps = model?.order ?? [];
@@ -876,7 +903,11 @@ export function createRunView(pocket) {
         const state = runState(model);
         const isOpen = (step) => opened[step.key] ?? (expandAll || defaultOpen(step, newest));
         const toggle = (key, open) => setOpened((was) => ({ ...was, [key]: open }));
-        const folder = (meta.cwd ?? run.cwd ?? "").split("/").filter(Boolean).pop() ?? "";
+        const rawCwd =
+            meta.cwd && meta.cwd !== "." && meta.cwd !== "./"
+                ? meta.cwd
+                : (run.cwd ?? meta.cwd ?? "");
+        const folder = rawCwd.split("/").filter(Boolean).pop() ?? "";
         const elapsed = took((run.endedAt ?? now) - run.startedAt);
         const waiting =
             live && !model.order.some((step) => step.state === "ACTIVE" && step.kind !== "user");
@@ -933,9 +964,22 @@ export function createRunView(pocket) {
         const stop = async () => {
             if (!arming) {
                 setArming(true);
-                setTimeout(() => setArming(false), 4000);
+
+                if (armTimer.current !== null) {
+                    clearTimeout(armTimer.current);
+                }
+
+                armTimer.current = setTimeout(() => {
+                    armTimer.current = null;
+                    setArming(false);
+                }, 4000);
 
                 return;
+            }
+
+            if (armTimer.current !== null) {
+                clearTimeout(armTimer.current);
+                armTimer.current = null;
             }
 
             setArming(false);
@@ -1000,6 +1044,8 @@ export function createRunView(pocket) {
                 toggleAll();
             }
         };
+
+        onKeyRef.current = onKey;
 
         const drawStep = (step) => {
             const open = isOpen(step);
@@ -1066,18 +1112,30 @@ export function createRunView(pocket) {
             ),
         ];
 
-        return html`<div
-            class="agt"
-            data-part="agy-tui"
-            data-state=${state.word}
-            onKeyDown=${onKey}
-        >
-            <div class="agt-banner" data-part="agy-banner">
+        const modelLine =
+            [meta.model, meta.agent, meta.mode].filter(Boolean).join(" · ") || "Antigravity CLI";
+
+        return html`<div class="agt" data-part="agy-tui" data-state=${state.word}>
+            <div
+                class=${`agt-banner ${sessionRunCount > 1 && onShowAll ? "has-all" : ""}`}
+                data-part="agy-banner"
+            >
                 <span class="agt-logo" aria-hidden="true">◆</span>
                 <span class="agt-br agt-meta">agy · ${id}${folder ? ` · ${folder}/` : ""}</span>
-                <span class="agt-dim agt-meta">
-                    ${[meta.model, meta.agent, meta.mode].filter(Boolean).join(" · ") || "Antigravity CLI"}
-                </span>
+                ${
+                    sessionRunCount > 1 &&
+                    typeof onShowAll === "function" &&
+                    html`<button
+                        type="button"
+                        class="agt-banner-all"
+                        data-part="agy-all-runs"
+                        aria-label=${`Show all ${sessionRunCount} Antigravity runs in this chat`}
+                        onClick=${onShowAll}
+                    >
+                        All runs (${sessionRunCount})
+                    </button>`
+                }
+                <span class="agt-dim agt-meta agt-model" title=${modelLine}>${modelLine}</span>
             </div>
             <div
                 class="agt-screen"
@@ -1160,14 +1218,14 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                           `
                 }
             </div>
-            ${
-                !follow &&
-                unseen > 0 &&
-                html`<button class="agt-jump" type="button" onClick=${toEnd}>
-                    ↧ ${unseen} new · end
-                </button>`
-            }
             <div class="agt-foot">
+                ${
+                    !follow &&
+                    unseen > 0 &&
+                    html`<button class="agt-jump" type="button" onClick=${toEnd}>
+                        ↧ ${unseen} new · end
+                    </button>`
+                }
                 ${
                     live && steer?.can
                         ? html`<label class="agt-prompt">
@@ -1176,7 +1234,7 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                                   ref=${input}
                                   type="text"
                                   aria-label="Steer this run"
-                                  placeholder="steer: send an update"
+                                  placeholder="Send a steering update"
                                   value=${steerText}
                                   disabled=${sending}
                                   maxlength="4000"
@@ -1192,7 +1250,7 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                         : html`<div class="agt-prompt off" data-part="agy-steer-off">
                               <span class="agt-pr">></span>
                               <span class="agt-dim">
-                                  ${live ? (steer?.reason ?? "Steer is not open for this run.") : "run ended · ask Pi to resume it to continue"}
+                                  ${live ? (steer?.reason ?? "Steer is not open for this run.") : "Ask Pi to resume this run."}
                               </span>
                           </div>`
                 }
@@ -1203,9 +1261,10 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                         </span>
                         <span>${elapsed}</span>
                         <span>step ${meta.steps}</span>
-                        <span>${tokens(meta.usage?.total)} tok</span>
+                        <span>
+                            ${`${tokens(usageTotal(meta.usage) || usageTotal(meta.result?.usage))} tok`}
+                        </span>
                     </span>
-                    <span class="agt-sr">${meta.model ?? "model unknown"}</span>
                 </div>
                 <div class="agt-keys" role="toolbar" aria-label="Run keys">
                     ${
@@ -1215,19 +1274,19 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                             type="button"
                             onClick=${stop}
                         >
-                            ■ ${arming ? "tap again to stop" : "stop"}
+                            ${arming ? "Confirm stop" : "Stop"}
                         </button>`
                     }
                     ${
                         live &&
                         html`<button
-                            class="agt-key"
+                            class="agt-key agt-key-steer"
                             type="button"
                             disabled=${!steer?.can || sending}
                             title=${steer?.can ? "Send the update" : (steer?.reason ?? "")}
                             onClick=${sendSteer}
                         >
-                            ↲ steer
+                            ${sending ? "Sending…" : "Steer"}
                         </button>`
                     }
                     <button
@@ -1236,15 +1295,15 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                         aria-pressed=${expandAll ? "true" : "false"}
                         onClick=${toggleAll}
                     >
-                        ${expandAll ? "▴ collapse" : "▾ expand"}<kbd>e</kbd>
+                        ${expandAll ? "Collapse" : "Expand"}<kbd>e</kbd>
                     </button>
                     ${
                         live || !hasResult
                             ? html`<button class="agt-key" type="button" onClick=${toEnd}>
-                                  ↧ end<kbd>G</kbd>
+                                  End<kbd>G</kbd>
                               </button>`
                             : html`<button class="agt-key" type="button" onClick=${toTop}>
-                                  ↥ top<kbd>g</kbd>
+                                  Top<kbd>g</kbd>
                               </button>`
                     }
                     <button
@@ -1256,7 +1315,7 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                             setFollow(true);
                         }}
                     >
-                        ${raw ? "✦ steps" : "≡ raw"}
+                        ${raw ? "Steps" : "Raw"}
                     </button>
                 </div>
                 ${error && html`<p class="agt-ln agt-r" role="alert">${error}</p>`}

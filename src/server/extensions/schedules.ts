@@ -103,16 +103,22 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
                             "add: before each sending, summarize everything before its last message, so each run starts on the last run and what was said since. For a regular job whose state is kept in files",
                     }),
                 ),
+                agentic: opt(
+                    bool({
+                        description:
+                            "add: a model writes each message from this session's state when it goes out; message then says what it must check and aim for",
+                    }),
+                ),
             },
             { open: true },
         ),
         // Safe to run again: an add finds the schedule this very call made, list only reads, and a cancel of a schedule
         // that is gone changes nothing.
         replay: "safe",
-        execute: async (args, api) => {
+        execute: async (args, api, context) => {
             const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
             const line = (item: Schedule) =>
-                `${item.id}: ${item.paused !== undefined ? `paused by a person (only they or another person can resume it) · ${item.every === undefined ? "once" : describeRepeat(item.every)}` : item.every === undefined ? describeMoment(item.next, item.zone) : `${describeRepeat(item.every)}, next ${describeMoment(item.next, item.zone)}`}${item.compactBefore === true ? ", compacts first" : ""}${(item.skipped ?? 0) > 0 ? `, skipped ${String(item.skipped)}× (last ${describeMoment(item.skippedAt ?? item.next, item.zone)}): its last message still waits in the queue` : ""} · ${item.text}`;
+                `${item.id}: ${item.paused !== undefined ? `paused by a person (only they or another person can resume it) · ${item.every === undefined ? "once" : describeRepeat(item.every)}` : item.every === undefined ? describeMoment(item.next, item.zone) : `${describeRepeat(item.every)}, next ${describeMoment(item.next, item.zone)}`}${item.compactBefore === true ? ", compacts first" : ""}${item.agentic === true ? " · agentic" : ""}${(item.skipped ?? 0) > 0 ? `, skipped ${String(item.skipped)}× (last ${describeMoment(item.skippedAt ?? item.next, item.zone)}): its last message still waits in the queue` : ""} · ${item.text}`;
 
             if (args.action === "list") {
                 const items = await host.schedules.list(api.conversationId);
@@ -146,8 +152,12 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
                 key,
                 ...(requestedBy === undefined ? {} : { requestedBy }),
                 ...(args.compact_before === true ? { compactBefore: true } : {}),
+                ...(args.agentic === true ? { agentic: true } : {}),
             };
-            const make = () => host.schedules.add(api.conversationId, request);
+
+            // A stopped call saves no schedule: checked now, and again by the commit, which takes the call's context.
+            context.abortSignal?.throwIfAborted();
+            const make = () => host.schedules.add(api.conversationId, request, context);
             // PiP's own schedules count toward its hourly actions. A server started before PiP counted them has no
             // countSchedule: it schedules as before until its restart.
             const pip = host.pip as Partial<Pick<Pip, "countSchedule">>;
@@ -164,6 +174,31 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
         name: SCHEDULES_EXTENSION,
         tasks: [host.schedules.task],
         tools: [schedule],
-        sections: [section("schedules", () => GUIDE)],
+        sections: [
+            section("schedules", async ({ agent, conversationId, shown }) => {
+                if (
+                    shown.schedules !== undefined ||
+                    agent.tools.some((tool) => tool.name === "schedule") ||
+                    agent.callable.some(
+                        (tool) =>
+                            tool.name === "schedule" && tool.callers?.includes("model") === false,
+                    )
+                ) {
+                    return GUIDE;
+                }
+
+                const relevant = (
+                    host.schedules as { relevant?: (id: typeof conversationId) => Promise<boolean> }
+                ).relevant;
+
+                if (typeof relevant === "function") {
+                    return (await relevant.call(host.schedules, conversationId))
+                        ? GUIDE
+                        : undefined;
+                }
+
+                return (await host.schedules.list(conversationId)).length > 0 ? GUIDE : undefined;
+            }),
+        ],
     });
 }

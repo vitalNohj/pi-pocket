@@ -91,6 +91,7 @@ function settle(
  * subagent's queue with no run to take it. Pi Durable leaves a failed run's queue alone, so a message sent while a run
  * went on, which then failed, waits for the next one someone sends, if anyone does: its follow ends then, and the
  * message stays where it is. Its known request id gives back the message sent, as it is now: nothing is sent again.
+ * A Continue (`continueTurn`) is followed the same way: it is never queued, so it is sent or gone.
  */
 async function followed(
     runtime: TaskRuntime<Followed, { phase: "wait" }, null, object>,
@@ -98,6 +99,9 @@ async function followed(
     requestId: string,
     context: Context,
 ): Promise<SettledSubmissionRecord | undefined> {
+    // What it is, a message or a Continue: its request id gives it back only as the same type.
+    let continued = false;
+
     // Where it is: gone, left (queued with no run), or sent. One commit reads both, and writes nothing.
     const where = async () => {
         let found = "gone" as "gone" | "left" | "sent";
@@ -106,6 +110,7 @@ async function followed(
             const record = await tx.submissionByRequest(id, requestId);
 
             if (record !== undefined) {
+                continued = record.type === "continue";
                 found =
                     record.status === "queued" && (await tx.doc(LiveDoc, id)).run === undefined
                         ? "left"
@@ -122,7 +127,10 @@ async function followed(
 
     const submission = await (
         await runtime.conversation(id, context)
-    )?.submit({ type: "input", content: "", requestId }, context);
+    )?.submit(
+        continued ? { type: "continue", requestId } : { type: "input", content: "", requestId },
+        context,
+    );
     const watch = await runtime.watchDoc(LiveDoc, id, context);
     let leave!: () => void;
     const left = new Promise<undefined>((resolve) => {

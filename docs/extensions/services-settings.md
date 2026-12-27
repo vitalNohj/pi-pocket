@@ -12,15 +12,17 @@ if (typeof host.on !== "function" || typeof web.provide !== "function") {
 
 `host.on(event, listener)` calls `listener` each time something happens in the app ([reference](reference/host.md#on)):
 
-| Event              | When                                                                                 |
-| ------------------ | ------------------------------------------------------------------------------------ |
-| `session.created`  | A session is made: by a person, a fork, a linked start, or a resend.                 |
-| `session.renamed`  | A session gets a new title.                                                          |
-| `session.archived` | A session is archived, or brought back.                                              |
-| `session.removed`  | The owner removed an archived session from the app (since 0.30.0).                   |
-| `message.sent`     | A person sends Pi a message, a steer or a queued one too.                            |
-| `run.started`      | Pi starts to work in a session or a subagent.                                        |
-| `run.ended`        | Pi stops: the run finished (`done`), gave up (`failed`), or was stopped (`aborted`). |
+| Event                | When                                                                                 |
+| -------------------- | ------------------------------------------------------------------------------------ |
+| `session.created`    | A session is made: by a person, a fork, a linked start, or a resend.                 |
+| `session.renamed`    | A session gets a new title.                                                          |
+| `session.archived`   | A session is archived, or brought back.                                              |
+| `session.replaced`   | Undo made a fork and archived the original (since next).                             |
+| `session.reparented` | Undo or adoption moved a worker to a new lead (since next).                          |
+| `session.removed`    | The owner removed an archived session from the app (since 0.30.0).                   |
+| `message.sent`       | A person sends Pi a message, a steer or a queued one too.                            |
+| `run.started`        | Pi starts to work in a session or a subagent.                                        |
+| `run.ended`          | Pi stops: the run finished (`done`), gave up (`failed`), or was stopped (`aborted`). |
 
 ```typescript
 web.onDispose(
@@ -32,6 +34,8 @@ web.onDispose(
 
 - An event comes after the change is stored, and a listener runs after the work that caused it: it cannot stop or change that work. To stop a tool call, use a [hook](hooks.md).
 - A listener that throws or rejects is logged; the others still run.
+- On Undo, `session.replaced` comes before `session.archived` for the original session. Both see the stored changes.
+- Check for `host.linkedSessions.adopt` before you subscribe to `session.replaced` or `session.reparented` on an older server. An unknown event name throws.
 - PiP's conversation is its person's alone: it sends no events.
 - `message.sent` has the words as stored: values that extensions hide are hidden there too ([People's values](people-values.md#hide-a-value)).
 

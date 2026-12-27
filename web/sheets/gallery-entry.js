@@ -17,7 +17,7 @@ import {
     uid,
 } from "../store.js";
 import { BASE_LOOK, chooseLook, prefs, setPrefs } from "../theme.js";
-import { formatBytes, html, Icon, Loader, Sheet, timeAgo } from "../ui.js";
+import { formatBytes, html, Icon, Loader, Sheet, timeAgo, usePresence } from "../ui.js";
 import {
     ACCESS_WORDS,
     declared,
@@ -151,7 +151,13 @@ const Changed = ({ installed }) =>
 /** Removing it, kept apart at the end and quiet, with what it does. */
 const Remove = ({ label, text, busy, onClick }) =>
     html`<div class="ext-remove">
-        <button class="button small ghost" disabled=${busy} onClick=${onClick}>${label}</button>
+        <button
+            class="button small ghost"
+            aria-disabled=${busy ? "true" : undefined}
+            onClick=${() => !busy && onClick()}
+        >
+            ${label}
+        </button>
         ${text && html`<span class="muted small">${text}</span>`}
     </div>`;
 
@@ -310,19 +316,34 @@ function AddsSection({ declares: d }) {
     </section>`;
 }
 
-function TurnOnDialog({ title, declares, found, installed, busy, onCancel, onOff, onOn }) {
+function TurnOnDialog({ title, declares, found, installed, busy, leaving, onCancel, onOff, onOn }) {
     const box = useRef(null);
     const rows = reachRows(declares, found);
     // While it installs or turns on, the question stays: closing it would hide code about to run.
-    const cancel = () => !busy && onCancel();
+    const cancel = () => !busy && !leaving && onCancel();
 
     useEffect(() => {
+        if (leaving) {
+            return undefined;
+        }
+
         const opener = document.activeElement;
 
-        box.current?.querySelector("[data-cancel]")?.focus();
+        // On a short screen Cancel sits below the question: keep the question in sight.
+        box.current?.querySelector("[data-cancel]")?.focus({ preventScroll: true });
+        box.current?.scrollTo(0, 0);
 
-        return () => opener?.isConnected && opener.focus({ preventScroll: true });
-    }, []);
+        return () => {
+            const active = document.activeElement;
+
+            if (
+                opener?.isConnected &&
+                (active === document.body || active === null || box.current?.contains(active))
+            ) {
+                opener.focus({ preventScroll: true });
+            }
+        };
+    }, [leaving]);
 
     const onKeyDown = (event) => {
         if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
@@ -351,11 +372,13 @@ function TurnOnDialog({ title, declares, found, installed, busy, onCancel, onOff
     };
 
     return html`<div
-        class="ext-dialog-scrim"
+        class=${`ext-dialog-scrim ${leaving ? "leaving" : ""}`}
+        inert=${leaving}
         onMouseDown=${(event) => event.target === event.currentTarget && cancel()}
     >
         <div
             class="ext-dialog"
+            data-state=${leaving ? "closing" : undefined}
             role="dialog"
             aria-modal="true"
             aria-labelledby="ext-dialog-title"
@@ -381,7 +404,11 @@ function TurnOnDialog({ title, declares, found, installed, busy, onCancel, onOff
                           )}
                       </ul>
                       <p class="ext-quiet">
-                          The scan reads text, so the code can still reach more.
+                          ${
+                              found
+                                  ? "The scan reads text, so the code can still reach more."
+                                  : "Its code is not scanned yet: this is only what it declares. Read it with View source first."
+                          }
                       </p>`
                     : found
                       ? html`<p class="ext-quiet">
@@ -397,8 +424,12 @@ function TurnOnDialog({ title, declares, found, installed, busy, onCancel, onOff
                         Install turned off
                     </button>`
                 }
-                <button class="button small primary" disabled=${busy} onClick=${onOn}>
-                    ${installed ? "Turn on" : "Install and turn on"}
+                <button
+                    class="button small primary"
+                    aria-disabled=${busy ? "true" : undefined}
+                    onClick=${() => !busy && onOn()}
+                >
+                    ${busy ? (installed ? "Turning on…" : "Installing…") : installed ? "Turn on" : "Install and turn on"}
                 </button>
             </div>
         </div>
@@ -437,6 +468,7 @@ export function GalleryEntrySheet({
     // Set at once, not at the next render: a second tap in the same moment must not run it twice.
     const going = useRef(false);
     const [asking, setAsking] = useState(false);
+    const [askingShown, askingLeaving] = usePresence(asking ? true : null, 150);
     const entry = data?.entries.find((each) => each.name === name) ?? null;
     const installed =
         entry?.installed ?? data?.installed.find((each) => each.name === name) ?? null;
@@ -445,6 +477,8 @@ export function GalleryEntrySheet({
         if (going.current) {
             return;
         }
+
+        const from = document.activeElement;
 
         going.current = true;
         setBusy(true);
@@ -455,6 +489,12 @@ export function GalleryEntrySheet({
             if (reload) {
                 load();
             }
+
+            requestAnimationFrame(() => {
+                if (from?.isConnected && document.activeElement === document.body) {
+                    from.focus({ preventScroll: true });
+                }
+            });
         });
     };
 
@@ -491,7 +531,8 @@ export function GalleryEntrySheet({
     const offeredRevoked = !installed && entry ? revocation(entry, entry.source.commit) : undefined;
     const on = installed?.enabled && installed.revoked === null;
     const status = installed ? liveStatus(installed, module, "installed") : null;
-    const why = installed ? statusWhy(installed, module) : null;
+    // The revocation banner above says why already.
+    const why = installed ? statusWhy({ ...installed, revoked: null }, module) : null;
 
     // Bound to the manifest the owner saw (`pin`): when the index changed since, the server refuses with 409, and the
     // entry is read again (run's reload) for the owner to look at once more.
@@ -637,13 +678,14 @@ export function GalleryEntrySheet({
         </details>
         ${installed && html`<${Remove} label="Uninstall" busy=${busy} onClick=${uninstall} />`}
         ${
-            asking &&
+            askingShown &&
             html`<${TurnOnDialog}
                 title=${title}
                 declares=${declares}
                 found=${found}
                 installed=${installed}
                 busy=${busy}
+                leaving=${askingLeaving}
                 onCancel=${() => setAsking(false)}
                 onOff=${() => install(false)}
                 onOn=${() => (installed ? toggle(true) : install(true))}

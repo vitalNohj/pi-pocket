@@ -3,6 +3,7 @@
 // through the runner, which opens the connections on its computer; here that computer is this machine, so the runner's
 // count of opened connections proves the path, and the test sites count what reaches them.
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { linkInProcess } from "../src/server/runner-link/secure-link.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -475,7 +476,7 @@ describe("the browser of a session on another computer", () => {
     it(
         "a download whose computer goes offline before the copy waits, and is copied there when it is back",
         real,
-        async () => {
+        async (t) => {
             const downloads = app.browsers.downloads;
             const progress = downloads.progress.bind(downloads);
             const folder = join(
@@ -483,21 +484,26 @@ describe("the browser of a session on another computer", () => {
                 "pi-pocket-downloads",
                 app.runnerScope(id as never).id,
             );
+            const link = app.runners.link(runnerId);
+            const copying = new AsyncLocalStorage<boolean>();
+            const whenOnline = link.whenOnline.bind(link);
+            let waitingForRunner = false;
+            let completed: Parameters<typeof progress>[0] | undefined;
 
-            // The moment Chromium finishes the file, the computer goes away, and comes back a little later.
+            t.mock.method(link, "whenOnline", (signal?: AbortSignal) => {
+                const ready = whenOnline(signal);
+
+                if (copying.getStore() === true && !link.online) {
+                    waitingForRunner = true;
+                }
+
+                return ready;
+            });
+
+            // Hold Chromium's completion event until the computer is offline.
             downloads.progress = (params) => {
                 if (params.state === "completed") {
-                    void runner.stop().then(() => {
-                        progress(params);
-                        setTimeout(() => {
-                            const tmp = process.env.TMPDIR;
-
-                            process.env.TMPDIR = computerTmp;
-                            runner = new Runner(runnerOptions);
-                            runner.start();
-                            process.env.TMPDIR = tmp;
-                        }, 1_000);
-                    });
+                    completed = params;
 
                     return;
                 }
@@ -505,11 +511,30 @@ describe("the browser of a session on another computer", () => {
                 progress(params);
             };
 
+            const reconnect = async () => {
+                await until(() => completed !== undefined, "Chromium to finish the download");
+                await runner.stop();
+
+                try {
+                    await until(() => !link.online, "the download runner to go offline");
+                    // Observe the copy's wait, not another operation that happens to need the runner.
+                    copying.run(true, () => progress(completed!));
+                    await until(() => waitingForRunner, "the copy to wait for the offline runner");
+                } finally {
+                    const tmp = process.env.TMPDIR;
+
+                    process.env.TMPDIR = computerTmp;
+                    runner = new Runner(runnerOptions);
+                    runner.start();
+                    process.env.TMPDIR = tmp;
+                }
+            };
+
             try {
-                const result = await download(id, {
-                    action: "navigate",
-                    url: `${page()}/report.bin`,
-                });
+                const [result] = await Promise.all([
+                    download(id, { action: "navigate", url: `${page()}/report.bin` }),
+                    reconnect(),
+                ]);
 
                 assert.match(result, /Downloaded .*report.*\.bin/);
                 assert.ok(files(folder).some((file) => file.includes("report")));

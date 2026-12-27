@@ -93,7 +93,7 @@ async function asking<T>(run: (guest: User) => Promise<T>): Promise<T> {
             app.config.setUsers(computer.id, []);
         }
 
-        await app.removeUser(owner(app), guest.id);
+        await app.accessChanges.removeUser(owner(app), guest.id);
     }
 }
 
@@ -258,14 +258,12 @@ describe("a repository's name", () => {
         const app1 = join(root, "repos", "app");
 
         repository(app1, withToken("token", "x-oauth", "GitHub.com/me/app.git"));
+        const plain = await newSession(app, work);
         const id = await newSession(app, app1);
 
-        await until(() => app.sessionMeta(id)?.repo !== undefined, "the repository to be noted");
+        // The later lookup can finish first; wait for both lookups to save their answers.
+        await app.commands.reposNoted();
         assert.equal(app.sessionMeta(id)?.repo, "github.com/me/app");
-
-        const plain = await newSession(app, work);
-
-        await new Promise((resolve) => setTimeout(resolve, 200));
         assert.equal(app.sessionMeta(plain)?.repo, undefined);
 
         await app.commands.configure(plain, owner(app), { cwd: app1 });
@@ -555,6 +553,8 @@ describe("a copy with a place", () => {
 
         try {
             await asking(async (guest) => {
+                // addPerson shares the existing source. Taking that share back must end access.
+                app.config.setSeenFolder(THIS_SERVER, guest.id, root, false);
                 const copying = app.commands.fork(id, guest, {
                     entryId: reply,
                     place: { runner: laptop.id, cwd: laptop.folder },

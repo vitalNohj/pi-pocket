@@ -65,9 +65,24 @@ try {
 
         await page.goto(owner);
         await page.goto(`${origin}/`);
-        await page.waitForSelector(".layout > .sidebar[data-controls-step]", { timeout: 20_000 });
-        // The windows pop in; the page measures them again once they stand still.
-        await page.waitForTimeout(1_000);
+        // The step can be set before WebKit draws the first frame of the sidebar's entrance.
+        await page.waitForFunction(
+            () => {
+                const sidebar = document.querySelector(".layout > .sidebar[data-controls-step]");
+
+                return (
+                    sidebar !== null &&
+                    sidebar
+                        .getAnimations()
+                        .every(
+                            (each) =>
+                                each.animationName !== "popin" || each.playState === "finished",
+                        )
+                );
+            },
+            undefined,
+            { timeout: 20_000 },
+        );
 
         const shown = await page.evaluate(() => {
             const root = document.documentElement;

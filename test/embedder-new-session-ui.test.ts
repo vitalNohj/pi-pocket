@@ -178,10 +178,26 @@ for (const role of ["viewer", "guest"] as const) {
 }
 
 test("without the newSession capability, the event opens nothing", real, async () => {
+    const id = await newSession(app);
     const page = await openPage(["open"]);
 
     try {
+        assert.equal(await page.sheet(), null);
+        await page.evaluate(`import("/store.js").then(({ store }) => {
+            window.sawSheet = false;
+            store.subscribe((state) => { if (state.sheet !== null) window.sawSheet = true; });
+        })`);
         await page.evaluate(`window.hostListener({ type: "newSession" })`);
+        // An allowed host event follows through the same listener and opens a real session.
+        await page.evaluate(`window.hostListener({ type: "open", url: "/s/${id}" })`);
+        await until(
+            () =>
+                page.evaluate<boolean>(
+                    `import("/store.js").then(({ store }) => store.state.view.conversation?.id === ${id})`,
+                ),
+            "the host's later open event",
+        );
+        assert.equal(await page.evaluate<boolean>("window.sawSheet"), false);
         assert.equal(await page.sheet(), null);
     } finally {
         await page.close();

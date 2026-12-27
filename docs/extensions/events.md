@@ -4,10 +4,11 @@ An event is a message from a module on the server to its browser module in the t
 
 ## Send an event
 
-On the server, `web.send(event, data, { to })` sends `data` as JSON. The name of the event has letters, digits, `.`, `_`, `:`, and `-`. Both have [limits](reference/limits.md#events). The event goes:
+On the server, `web.send(event, data, { to, session })` sends `data` as JSON. The name of the event has letters, digits, `.`, `_`, `:`, and `-`. Both have [limits](reference/limits.md#events). The event goes:
 
 - without `to`, to the tabs of each person that the browser module's `access` lets in;
-- with `to`, only to the tabs of the person whose id is `to`.
+- with `to`, only to the tabs of the person whose id is `to`, if the module's `access` lets them in;
+- with `session`, only to people who can see that numeric session id. Use it for an event about one session.
 
 In the browser, `pocket.on(event, run)` gets it. It returns a function that stops it.
 
@@ -29,6 +30,7 @@ const stop = pocket.on("load", ({ load }) => setLoad(load));
 - Send only after the module loaded: from a route, a timer, or a watcher. Events sent while the module loads go nowhere.
 - Send only from a module that has a browser module. The events of a module without one go nowhere.
 - A version that was replaced, or turned off, sends nothing.
+- Long polling drops unread events for a session the tab leaves. Each answer also drops queued session events the person can no longer see. That includes answers sent again because an acknowledgement did not arrive.
 - The app does not keep events for a page that was closed. A page that opens gets the current state first, and then listens. [examples/server-status.js](../examples/server-status.js) does this.
 
 ## Limits
@@ -40,7 +42,7 @@ Pi Pocket cuts off a tab that is far behind, and the tab connects again with a n
 - a tab that is behind and takes nothing for some time: it does not read its stream, or it polls and acknowledges nothing;
 - any tab that is very far behind.
 
-Below the second limit, Pi Pocket does not cut off a tab that continues to take events. So a slow phone gets all of them.
+Below the second limit, Pi Pocket does not cut off a tab that continues to take events.
 
 ## Errors
 

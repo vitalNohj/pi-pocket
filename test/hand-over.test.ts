@@ -1,7 +1,7 @@
 // A person who leaves a computer (removed, no longer chosen, or no longer given a folder) hands their sessions and tasks
-// there to who is in charge (`app.ts` `handOver`): their own sessions, and the tasks they set up on sessions shared with
+// there to who is in charge (`access-changes.ts` `handOver`): their own sessions, and the tasks they set up on sessions shared with
 // them; in one commit, so a restart finishes a removal it cut short; and Pi then works for who has the session. The
-// same for a session that is no longer shared with them (`commands.ts` `shareSession`): one rule (`app.ts`
+// same for a session that is no longer shared with them (`commands.ts` `shareSession`): one rule (`access-changes.ts`
 // `handTasks`), and the tasks always go to who is in charge of the session's computer, never to its starter.
 import {
     type App,
@@ -135,7 +135,7 @@ test("a person no longer chosen hands over the tasks they set up on a session sh
     await hookOf("bea-own", bea.id, beas);
 
     // Alex is taken off this server: the tasks go to who is in charge of it, the owner; not to the session's starter.
-    await app.choosePeople(THIS_SERVER, [bea.id]);
+    await app.accessChanges.choosePeople(THIS_SERVER, [bea.id]);
     assert.equal(await hookBy("alex-on-beas"), owner(app).id, "the hook goes to who is in charge");
     assert.equal(
         await scheduleBy(beas, "alex-schedule"),
@@ -150,7 +150,7 @@ test("a person no longer chosen hands over the tasks they set up on a session sh
     app.config.setUsers(THIS_SERVER, [alex.id, bea.id]);
     await sessionOf(kept, bea.id, [alex.id]);
     await hookOf("alex-kept", alex.id, kept);
-    await app.handOver(alex.id, THIS_SERVER);
+    await app.accessChanges.handOver(alex.id, THIS_SERVER);
     assert.equal(await hookBy("alex-kept"), alex.id, "they may still steer there");
 });
 
@@ -192,7 +192,7 @@ test("Pi works for who has the session now, and a linked session still starts", 
 
     assert.equal(app.attribution.requesterOf(hers), dana.id);
 
-    await app.removeUser(owner(app), dana.id);
+    await app.accessChanges.removeUser(owner(app), dana.id);
     assert.equal(app.sessionMeta(hers)?.createdBy, owner(app).id);
     assert.equal(
         app.attribution.requesterOf(hers),
@@ -225,7 +225,7 @@ test("taking one session from a person leaves the tasks on their other sessions 
     // A task of hers on a session she does not have: for a hand-over of everything, not for this.
     await hookOf("pat-never", pat.id, never);
 
-    await app.revokeSession(owner(app), taken, pat.id);
+    await app.accessChanges.revokeSession(owner(app), taken, pat.id);
     assert.equal(app.canSee(pat, taken), false);
     assert.equal(await hookBy("pat-taken"), owner(app).id, "its tasks go to who is in charge");
     assert.equal(await scheduleBy(taken, "pat-taken-schedule"), owner(app).id);
@@ -235,7 +235,7 @@ test("taking one session from a person leaves the tasks on their other sessions 
     assert.equal(await hookBy("pat-never"), pat.id, "nothing else of hers is touched");
 
     // A hand-over of everything of hers here follows the same rule as what she may steer.
-    await app.handOver(pat.id, THIS_SERVER);
+    await app.accessChanges.handOver(pat.id, THIS_SERVER);
     assert.equal(
         await hookBy("pat-kept"),
         pat.id,
@@ -251,7 +251,7 @@ test("taking one session from a person leaves the tasks on their other sessions 
 
     await hookOf("ivy-first", ivy.id, first);
     await hookOf("ivy-second", ivy.id, second);
-    await app.revokeSession(owner(app), first, ivy.id);
+    await app.accessChanges.revokeSession(owner(app), first, ivy.id);
     assert.deepEqual(app.config.userById(ivy.id)?.sessions, [String(second)]);
     assert.equal(await hookBy("ivy-first"), owner(app).id);
     assert.equal(
@@ -259,7 +259,7 @@ test("taking one session from a person leaves the tasks on their other sessions 
         ivy.id,
         "the task on the session she is still invited to",
     );
-    await app.handOver(ivy.id, THIS_SERVER);
+    await app.accessChanges.handOver(ivy.id, THIS_SERVER);
     assert.equal(await hookBy("ivy-second"), ivy.id);
 });
 
@@ -307,22 +307,22 @@ test("a session no longer shared with a person: the tasks they set up on it go t
     assert.equal(app.attribution.requesterOf(here), owner(app).id, "Pi works for them now");
 
     // Who still has the session another way keeps their tasks: Cy accesses all sessions in its folder.
-    await app.giveFolders(owner(app), THIS_SERVER, cy.id, [work]);
-    await app.seeFolder(owner(app), THIS_SERVER, cy.id, work, true);
+    await app.accessChanges.giveFolders(owner(app), THIS_SERVER, cy.id, [work]);
+    await app.accessChanges.seeFolder(owner(app), THIS_SERVER, cy.id, work, true);
     assert.deepEqual(await app.commands.shareSession(other, bo, [ana.id, cy.id]), [ana.id, cy.id]);
     await hookOf("cy-other", cy.id, other);
     assert.deepEqual(await app.commands.shareSession(other, bo, [ana.id]), [ana.id]);
     assert.equal(app.canSee(cy, other), true, "by its folder");
     assert.equal(await hookBy("cy-other"), cy.id);
     assert.equal(await hookBy("ana-other"), ana.id, "nobody else's is touched");
-    await app.seeFolder(owner(app), THIS_SERVER, cy.id, work, false);
+    await app.accessChanges.seeFolder(owner(app), THIS_SERVER, cy.id, work, false);
 
     // On a linked computer, who linked it is in charge: not the owner, and not the session's starter.
     const lin = app.config.addUser("Lin", "guest").user;
     const laptop = app.config.addRunner("Laptop", lin.id, newIdentity().publicKey).id;
 
-    await app.choosePerson(laptop, ana.id, true);
-    await app.choosePerson(laptop, bo.id, true);
+    await app.accessChanges.choosePerson(laptop, ana.id, true);
+    await app.accessChanges.choosePerson(laptop, bo.id, true);
 
     const there = await newSession(app);
 
@@ -340,4 +340,65 @@ test("a session no longer shared with a person: the tasks they set up on it go t
     assert.deepEqual(await app.commands.shareSession(there, bo, []), []);
     assert.equal(await hookBy("ana-there"), lin.id, "to who linked it");
     assert.equal(await scheduleBy(there, "ana-there-schedule"), lin.id);
+});
+
+test("a person limited to sessions hands over the other sessions they started, and their tasks on what they no longer see", async () => {
+    const boss = owner(app);
+    const rae = app.config.addUser("Rae", "guest").user;
+    const now = () => app.config.userById(rae.id)!;
+    const startedBy = (id: ConversationId) => app.sessionMeta(id)?.createdBy;
+
+    await app.accessChanges.choosePerson(THIS_SERVER, rae.id, true);
+
+    // Two sessions she started, and one of the owner's that is shared with her; a task of hers on each.
+    const hers = await newSession(app);
+    const kept = await newSession(app);
+    const shared = await newSession(app);
+    const added = await newSession(app);
+
+    await sessionOf(hers, rae.id);
+    await sessionOf(kept, rae.id);
+    await sessionOf(shared, boss.id, [rae.id]);
+    await hookOf("rae-hers", rae.id, hers);
+    await hookOf("rae-kept", rae.id, kept);
+    await hookOf("rae-shared", rae.id, shared);
+    await scheduleOf("rae-hers-schedule", rae.id, hers);
+
+    // Limited to one of them: she uses no computer now, and sees that session alone.
+    app.accessChanges.setAccess(boss, rae.id, { sessions: [String(kept)] });
+    assert.deepEqual(app.config.handOvers(THIS_SERVER), [rae.id], "owed in the save of the limit");
+    await app.accessChanges.settle();
+    assert.deepEqual(app.config.handOvers(THIS_SERVER), []);
+    assert.equal(app.policy.maySee(now(), String(kept)), true);
+    assert.equal(startedBy(kept), rae.id, "the one she is limited to stays hers");
+    assert.equal(await hookBy("rae-kept"), rae.id, "with her task on it");
+    assert.equal(app.policy.maySee(now(), String(hers)), false);
+    assert.equal(startedBy(hers), boss.id, "the other goes to who is in charge");
+    assert.equal(await hookBy("rae-hers"), boss.id);
+    assert.equal(await scheduleBy(hers, "rae-hers-schedule"), boss.id);
+    assert.equal(
+        await hookBy("rae-shared"),
+        boss.id,
+        "and her task on a session she no longer sees",
+    );
+
+    // One more session in her limit takes nothing from her: nothing is owed.
+    app.accessChanges.setAccess(boss, rae.id, { sessions: [String(kept), String(added)] });
+    assert.deepEqual(app.config.handOvers(THIS_SERVER), []);
+    await hookOf("rae-added", rae.id, added);
+
+    // One fewer: her task on the one she lost is owed, and handed over.
+    app.accessChanges.setAccess(boss, rae.id, { sessions: [String(kept)] });
+    assert.deepEqual(app.config.handOvers(THIS_SERVER), [rae.id]);
+    await app.accessChanges.settle();
+    assert.equal(await hookBy("rae-added"), boss.id);
+    assert.equal(await hookBy("rae-kept"), rae.id);
+
+    // The limit lifted: what was handed over stays where it went.
+    app.accessChanges.setAccess(boss, rae.id, { sessions: null });
+    await app.accessChanges.settle();
+    assert.equal(startedBy(hers), boss.id);
+    assert.equal(app.policy.maySee(now(), String(hers)), false);
+    assert.equal(startedBy(kept), rae.id);
+    assert.equal(app.policy.maySee(now(), String(kept)), true);
 });

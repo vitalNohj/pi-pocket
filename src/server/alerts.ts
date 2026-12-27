@@ -14,7 +14,14 @@ import { entryText, projectEntry, snippet } from "./projection.ts";
 import { span, type WaitView } from "./limit-gate.ts";
 import { controlsFor } from "./surfaces/bindings.ts";
 import type { Surface } from "./surfaces/types.ts";
-import { DEFAULT_PREFS, type EmbedderMessage, type PushMessage, type PushPrefs } from "./push.ts";
+import {
+    clip,
+    DEFAULT_PREFS,
+    MAX_TITLE,
+    type EmbedderMessage,
+    type PushMessage,
+    type PushPrefs,
+} from "./push.ts";
 import type { Lockout } from "./approval-methods.ts";
 import type { FolderRequestView } from "./folder-requests.ts";
 import type { TrustRequestView } from "./trust-requests.ts";
@@ -43,6 +50,24 @@ export class Alerts {
 
     constructor(app: PocketApp) {
         this.#app = app;
+    }
+
+    /**
+     * `message` as it leaves this server: once the server has a name (`ConfigStore.serverName`), its title ends with
+     * " · NAME", so a phone that gets notifications from several servers shows which one sent it. Unchanged while the
+     * server is not named. A long title is cut to make room (`MAX_TITLE`); the name is not, since a cut name says
+     * nothing. Every notification goes through here, for push services and embedders alike.
+     */
+    named<T extends Omit<PushMessage, "approval">>(message: T): T {
+        const name = this.#app.config.serverName;
+
+        if (name === undefined) {
+            return message;
+        }
+
+        const suffix = ` · ${name}`;
+
+        return { ...message, title: clip(message.title, MAX_TITLE - suffix.length) + suffix };
     }
 
     #wantsPush(userId: string, id: ConversationId, kind: keyof PushPrefs): boolean {
@@ -77,7 +102,8 @@ export class Alerts {
             return;
         }
 
-        const { approval, ...rest } = message;
+        const named = this.named(message);
+        const { approval, ...rest } = named;
         const embedded: EmbedderMessage = { ...rest, urgency };
 
         if (approval !== undefined) {
@@ -88,7 +114,7 @@ export class Alerts {
             };
         }
 
-        app.notifyEmbedders(userId, embedded);
+        app.notifyEmbedders(userId, embedded, id);
 
         if (store === undefined || store.subscriptions(userId).length === 0) {
             return;
@@ -97,7 +123,7 @@ export class Alerts {
         // Push services want a real contact; Apple rejects placeholders. A tunnel's https address will do.
         const subject = app.access?.url?.startsWith("https://") ? app.access.url : undefined;
 
-        await store.notify(userId, message, {
+        await store.notify(userId, named, {
             urgency,
             ...(subject === undefined ? {} : { subject }),
         });
@@ -147,12 +173,12 @@ export class Alerts {
                 continue;
             }
 
-            const message = {
+            const message = this.named({
                 title: "Authenticator codes locked out",
                 body,
                 url: "/",
                 tag: `lockout-${lockout.person}`,
-            } satisfies PushMessage;
+            });
 
             app.notifyEmbedders(recipient.id, { ...message, urgency: "high" });
             void store
@@ -173,7 +199,7 @@ export class Alerts {
         const store = app.pushStore;
 
         if (
-            app.config.userById(to.id) === undefined ||
+            !app.policy.mayMessage(to, from) ||
             !(store?.prefs(to.id) ?? DEFAULT_PREFS).chat ||
             app.looking(to.id)
         ) {
@@ -207,13 +233,15 @@ export class Alerts {
     #peoplePush(userId: string, push: Omit<PushMessage, "approval">): void {
         const app = this.#app;
 
-        app.notifyEmbedders(userId, { ...push, urgency: "normal" });
+        const named = this.named(push);
+
+        app.notifyEmbedders(userId, { ...named, urgency: "normal" });
 
         // Push services want a real contact; Apple rejects placeholders. A tunnel's https address will do.
         const subject = app.access?.url?.startsWith("https://") ? app.access.url : undefined;
 
         void app.pushStore
-            ?.notify(userId, push, {
+            ?.notify(userId, named, {
                 urgency: "normal",
                 ...(subject === undefined ? {} : { subject }),
             })
@@ -221,52 +249,68 @@ export class Alerts {
     }
 
     /**
-     * Someone asks for a session's approval (`folder-requests.ts`): to start one, or to renew a locked one. Who is in
-     * charge of its computer (`inCharge`: the owner here, a runner's linker there) hears at once, in their open tabs
-     * (where they allow or deny it) and as a push. Not for their own requests. `where` names a runner.
+     * Someone asks for a session's approval (`folder-requests.ts`): to start one, or to renew a locked one. Everyone in
+     * charge of its computer (`inCharge`, from `access.ts` `inChargePeople`: the owner here, a runner's linker there,
+     * and whoever manages it) hears at once, in their open tabs (where they allow or deny it) and as a push. Not for
+     * their own requests. `where` names a runner.
      */
     folderRequest(
         request: Pick<FolderRequestView, "id" | "person" | "name" | "folder"> &
-            Partial<Pick<FolderRequestView, "kind" | "title">>,
-        inCharge: string,
+            Partial<Pick<FolderRequestView, "kind" | "title" | "session">>,
+        inCharge: readonly string[],
         where?: string,
     ): void {
-        if (inCharge === request.person) {
-            return;
-        }
-
         const place = `${request.folder}${where === undefined ? "" : ` on ${where}`}`;
 
-        this.#pushFolders(inCharge, {
-            title: request.kind === "renew" ? "Renew a session" : "New session",
-            body:
-                request.kind === "renew"
-                    ? `${request.name} asks to go on in “${request.title ?? "a session"}” (${place}).`
-                    : `${request.name} asks to start a session in ${place}.`,
-            url: "/",
-            tag: `folder-${request.id}`,
-        });
+        for (const person of new Set(inCharge)) {
+            if (person === request.person) {
+                continue;
+            }
+
+            this.#pushFolders(
+                person,
+                {
+                    title: request.kind === "renew" ? "Renew a session" : "New session",
+                    body:
+                        request.kind === "renew"
+                            ? `${request.name} asks to go on in “${request.title ?? "a session"}” (${place}).`
+                            : `${request.name} asks to start a session in ${place}.`,
+                    url: "/",
+                    tag: `folder-${request.id}`,
+                },
+                request.session === undefined
+                    ? undefined
+                    : (Number(request.session) as ConversationId),
+            );
+        }
     }
 
     /**
-     * A project waits for a trust decision in someone's session (`trust-requests.ts`): who is in charge of its computer
-     * hears once, in their open tabs (a card that opens the session) and as a push. `where` names a runner.
+     * A project waits for a trust decision in someone's session (`trust-requests.ts`): everyone in charge of its
+     * computer (`inCharge`, from `access.ts` `inChargePeople`) hears once, in their open tabs (a card that opens the
+     * session) and as a push. Not who asked. `where` names a runner.
      */
     trustRequest(
         request: Pick<TrustRequestView, "id" | "person" | "name" | "folder" | "session" | "title">,
-        inCharge: string,
+        inCharge: readonly string[],
         where?: string,
     ): void {
-        if (inCharge === request.person) {
-            return;
-        }
+        for (const person of new Set(inCharge)) {
+            if (person === request.person) {
+                continue;
+            }
 
-        this.#pushFolders(inCharge, {
-            title: "Trust a project",
-            body: `${request.name}'s session “${request.title}” waits for you to trust ${request.folder}${where === undefined ? "" : ` on ${where}`}.`,
-            url: `/s/${request.session}`,
-            tag: `trust-${request.id}`,
-        });
+            this.#pushFolders(
+                person,
+                {
+                    title: "Trust a project",
+                    body: `${request.name}'s session “${request.title}” waits for you to trust ${request.folder}${where === undefined ? "" : ` on ${where}`}.`,
+                    url: `/s/${request.session}`,
+                    tag: `trust-${request.id}`,
+                },
+                Number(request.session) as ConversationId,
+            );
+        }
     }
 
     /**
@@ -275,20 +319,28 @@ export class Alerts {
      */
     tasksEnding(people: readonly string[], session: string, title: string, days: number): void {
         for (const person of new Set(people)) {
-            this.#pushFolders(person, {
-                title: "Renew a session",
-                body:
-                    days > 0
-                        ? `“${title}” needs renewing: its tasks pause in ${days} day${days === 1 ? "" : "s"}.`
-                        : `“${title}” was not renewed: its tasks paused until it is.`,
-                url: `/s/${session}`,
-                tag: `tasks-${session}`,
-            });
+            this.#pushFolders(
+                person,
+                {
+                    title: "Renew a session",
+                    body:
+                        days > 0
+                            ? `“${title}” needs renewing: its tasks pause in ${days} day${days === 1 ? "" : "s"}.`
+                            : `“${title}” was not renewed: its tasks paused until it is.`,
+                    url: `/s/${session}`,
+                    tag: `tasks-${session}`,
+                },
+                Number(session) as ConversationId,
+            );
         }
     }
 
     /** A push to `person` for approvals, while they allow them (`folders` pref), and to their embedding apps. */
-    #pushFolders(person: string, message: Omit<PushMessage, "approval">): void {
+    #pushFolders(
+        person: string,
+        message: Omit<PushMessage, "approval">,
+        conversationId?: ConversationId,
+    ): void {
         const app = this.#app;
         const store = app.pushStore;
 
@@ -296,13 +348,15 @@ export class Alerts {
             return;
         }
 
-        app.notifyEmbedders(person, { ...message, urgency: "high" });
+        const named = this.named(message);
+
+        app.notifyEmbedders(person, { ...named, urgency: "high" }, conversationId);
 
         // Push services want a real contact; Apple rejects placeholders. A tunnel's https address will do.
         const subject = app.access?.url?.startsWith("https://") ? app.access.url : undefined;
 
         void store
-            ?.notify(person, message, {
+            ?.notify(person, named, {
                 urgency: "high",
                 ...(subject === undefined ? {} : { subject }),
             })
@@ -468,18 +522,21 @@ export class Alerts {
     }
 
     /**
-     * Work passed a hard limit: a notice in the tabs of who is in charge of the session's computer, and one push to
-     * them; they decide what follows. That is the owner on this server and a runner's linker on a runner (`access.ts`
-     * `inChargeOf`): the owner does not see a session on a runner someone else linked, so they are not told of it.
+     * Work passed a hard limit: a notice in the tabs of everyone in charge of the session's computer, and one push to
+     * each; they decide what follows. That is the owner on this server and a runner's linker on a runner, and whoever
+     * manages it (`access.ts` `inChargePeopleOf`): the owner does not see a session on a runner someone else linked, so
+     * they are not told of it.
      */
     ownerAlert(conversationId: ConversationId, title: string, body: string): void {
         const app = this.#app;
         const root = app.rootOf(conversationId);
-        const ownerId = app.policy.inChargeOf(String(root));
+        const people = app.policy.inChargePeopleOf(String(root));
 
-        app.noticeTo(ownerId, "warning", `${title}: ${body}`);
+        for (const person of people) {
+            app.noticeTo(person, "warning", `${title}: ${body}`, root);
+        }
 
-        if (this.#quiet() || app.sessionMeta(root) === undefined) {
+        if (this.#quiet() || app.sessionMeta(root) === undefined || people.length === 0) {
             return;
         }
 
@@ -491,7 +548,7 @@ export class Alerts {
                 tag: `stalled-${String(root)}`,
             };
 
-            await this.push(ownerId, root, "stalled", message);
+            await Promise.all(people.map((person) => this.push(person, root, "stalled", message)));
         })().catch((error: unknown) => app.log(`push failed: ${describe(error)}`));
     }
 
@@ -520,14 +577,15 @@ export class Alerts {
                     people = new Set(app.config.users.map((each) => each.id));
                 }
 
-                // A command someone typed: who is in charge of the computer allows it, here or not; its person knows.
+                // A command someone typed: everyone in charge of the computer allows it, here or not (`access.ts`
+                // `inChargePeopleOf`); its person knows.
                 const typist =
                     approval.typedBy === undefined
                         ? undefined
                         : (app.config.userById(approval.typedBy)?.name ?? "Someone");
 
                 if (approval.typedBy !== undefined) {
-                    people = new Set(people).add(app.policy.inChargeOf(String(root)));
+                    people = new Set([...people, ...app.policy.inChargePeopleOf(String(root))]);
                     people.delete(approval.typedBy);
                 }
 
@@ -658,10 +716,10 @@ export class Alerts {
         const app = this.#app;
         const root = app.rootOf(id);
         const people = new Set<string>();
-        const createdBy = app.sessionMeta(root)?.createdBy;
+        const meta = app.sessionMeta(root);
 
-        if (createdBy !== undefined) {
-            people.add(createdBy);
+        if (meta !== undefined) {
+            people.add(app.policy.starter(meta));
         }
 
         for (const userId of Object.values(

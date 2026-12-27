@@ -99,19 +99,26 @@ function presetHint(name: ViewportPreset): string {
     return `${name} (${width}×${height})`;
 }
 
-const GUIDE = `The browser tool is a real Chromium on this machine. The people in this conversation see its page live in the Browser panel and can use it too: show and test web work there (local dev servers, HTML files on this machine, any site).
-- Start a dev server in the background with bash first (\`nohup npm run dev > /tmp/dev.log 2>&1 &\`), then navigate to it.
-- snapshot gives refs like [e12] for click, type, select, and hover, valid until the next snapshot. screenshot shows the layout; viewport changes the size, for example ${presetHint("desktop")}. After a change, check console for errors.
-- screenshot with path saves a full-resolution .png, .jpg/.jpeg, or .webp in the session's working folder (16384px and 50 MB limits), while you still see the smaller JPEG. Use ref or selector for one element instead of fullPage.
-- A download's result gives its path. wait with download: true waits for it.`;
+function guide(hasBackground: boolean, backgroundWaiting: boolean, computer?: string): string {
+    const devServer = hasBackground
+        ? `Start a dev server with the background tool${backgroundWaiting ? " (load it with tool_search if waiting)" : ""} (pass quietMinutes: 0 so a quiet server stays up), then navigate to it, and stop it when done.`
+        : "Start a dev server in the background before navigating to it, and stop it when done.";
 
-/** The guide for a session on another computer: the browser runs on the server, its pages load from the computer. */
-function remoteGuide(computer: string): string {
-    return `The browser tool is a real Chromium that runs on the Pi Pocket server, but every page it opens loads through "${computer}": addresses such as localhost:5173 are that computer's. The people in this conversation see its page live in the Browser panel and can use it too.
-- Start a dev server there with bash first (\`nohup npm run dev > /tmp/dev.log 2>&1 &\`), then navigate to it. File paths and file:// URLs do not open: serve the files instead.
-- snapshot gives refs like [e12] for click, type, select, and hover, valid until the next snapshot. screenshot shows the layout; viewport changes the size. After a change, check console for errors.
-- screenshot with path saves a full-resolution .png, .jpg/.jpeg, or .webp on that computer, relative to the session's working folder (16384px and 50 MB limits), while you still see the smaller JPEG. Use ref or selector for one element instead of fullPage.
-- A download goes to that computer; its result gives its path. wait with download: true waits for it.`;
+    const location =
+        computer === undefined
+            ? "The browser tool is a real Chromium on this machine. The people in this conversation see its page live in the Browser panel and can use it too: show and test web work there (local dev servers, HTML files on this machine, any site)."
+            : `The browser tool is a real Chromium that runs on the Pi Pocket server, but every page it opens loads through "${computer}": addresses such as localhost:5173 are that computer's. The people in this conversation see its page live in the Browser panel and can use it too.`;
+    const files = computer === undefined ? "on this machine" : "on that computer";
+    const remoteFiles =
+        computer === undefined
+            ? ""
+            : " File paths and file:// URLs do not open: serve the files instead.";
+
+    return `${location}
+- ${devServer}${remoteFiles}
+- snapshot gives refs like [e12] for click, type, select, and hover, valid until the next snapshot. screenshot shows the layout; viewport changes the size, for example ${presetHint("desktop")}. After a change, check console for errors.
+- screenshot with path saves a full-resolution .png, .jpg/.jpeg, or .webp ${files}, relative to the session's working folder (16384px and 50 MB limits), while you still see the smaller JPEG. Use ref or selector for one element instead of fullPage.
+- A download's result gives its path ${files}. wait with download: true waits for it.`;
 }
 
 function clip(text: string, max = MAX_TEXT): string {
@@ -397,27 +404,20 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
                 case "screenshot": {
                     const format =
                         args.path === undefined ? undefined : screenshotFormat(args.path);
-                    const element = args.ref !== undefined || args.selector !== undefined;
-                    const screenshot = () =>
+                    const element = target.ref !== undefined || target.selector !== undefined;
+                    const screenshotTarget = {
+                        ...(target.ref === undefined ? {} : { ref: target.ref }),
+                        ...(target.selector === undefined ? {} : { selector: target.selector }),
+                    };
+                    const capture = () =>
                         run(
                             page.screenshot({
                                 fullPage: args.fullPage === true,
-                                ...(element
-                                    ? {
-                                          target: {
-                                              ...(target.ref === undefined
-                                                  ? {}
-                                                  : { ref: target.ref }),
-                                              ...(target.selector === undefined
-                                                  ? {}
-                                                  : { selector: target.selector }),
-                                          },
-                                      }
-                                    : {}),
+                                ...(element ? { target: screenshotTarget } : {}),
                                 ...(format === undefined ? {} : { format }),
                             }),
                         );
-                    let shot = await screenshot();
+                    let shot = await capture();
                     let triage: TriageLabel | undefined;
 
                     /** One classifier read of a shot: its label, or undefined to attach no line. */
@@ -465,7 +465,7 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
 
                         if (triage === "loading") {
                             await new Promise((resolve) => setTimeout(resolve, LOADING_RETRY_MS));
-                            shot = await screenshot();
+                            shot = await capture();
                             triage = await read(shot.data, shot.mimeType);
                         }
                     }
@@ -752,25 +752,29 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
         tools: [browser],
         sections: [
             // Offered, or for scripts alone (codemode's Only mode).
-            section("browser", (input) => {
-                const { agent } = input;
-
-                if (
-                    !agent.tools.some((tool) => tool.name === "browser") &&
-                    !agent.callable.some(
+            section("browser", ({ agent, env }) => {
+                const offered =
+                    agent.tools.some((tool) => tool.name === "browser") ||
+                    agent.callable.some(
                         (tool) =>
                             tool.name === "browser" && tool.callers?.includes("model") === false,
-                    )
-                ) {
+                    );
+
+                if (!offered) {
                     return undefined;
                 }
 
-                // A session on another computer (its environment is a `RunnerEnv`, `runners.ts`).
-                const env = input.env as { computer?: () => { name: string } } | undefined;
+                const hasBackground =
+                    agent.tools.some((tool) => tool.name === "background") ||
+                    agent.deferred.some((tool) => tool.name === "background") ||
+                    agent.callable.some((tool) => tool.name === "background");
+                const backgroundWaiting = agent.deferred.some((tool) => tool.name === "background");
 
-                return typeof env?.computer === "function"
-                    ? remoteGuide(env.computer().name)
-                    : GUIDE;
+                const computer = (
+                    env as { computer?: () => { name: string } } | undefined
+                )?.computer?.();
+
+                return guide(hasBackground, backgroundWaiting, computer?.name);
             }),
         ],
     });

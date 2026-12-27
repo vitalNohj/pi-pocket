@@ -8,11 +8,20 @@
 import { statSync } from "node:fs";
 import { basename, dirname, join, type posix, resolve, sep } from "node:path";
 import { getDocsPath, loadProjectContextFiles, type Skill } from "@earendil-works/pi-coding-agent";
-import { defineExtension, type PromptInput, section } from "@earendil-works/pi-durable";
+import {
+    type ConversationId,
+    defineExtension,
+    GenerationTask,
+    hook,
+    type PromptInput,
+    section,
+    type ToolExecutionApi,
+} from "@earendil-works/pi-durable";
 import { APP_ROOT } from "../config.ts";
 import type { PocketHost } from "../host.ts";
 import { workspaceScheme } from "../paths.ts";
 import { contextText, latestScan, projectThere, type RemoteEnv } from "../remote-context.ts";
+import { compactSystemReplays } from "../prompt-replay.ts";
 
 const PREAMBLE = `You are Pi, a coding agent in Pi Pocket, a durable, multiplayer web app. People talk to you from a browser, often a phone, and several can share one conversation. When more than one person uses this server, each message starts with [from: Name].
 
@@ -107,7 +116,7 @@ export default function createPrompt(host: PocketHost) {
         }
     };
 
-    const load = (cwd: string): Resources => {
+    const load = (cwd: string, id: ConversationId): Resources => {
         const cached = resources.get(cwd);
         const trust = trustChanged();
 
@@ -127,7 +136,11 @@ export default function createPrompt(host: PocketHost) {
                     .join("\n\n");
             }
         } catch (error) {
-            host.notice("warning", `Could not load AGENTS.md files for ${cwd}: ${String(error)}`);
+            host.notice(
+                "warning",
+                `Could not load AGENTS.md files for ${cwd}: ${String(error)}`,
+                id,
+            );
         }
 
         try {
@@ -135,7 +148,7 @@ export default function createPrompt(host: PocketHost) {
 
             skills = text === "" ? undefined : text;
         } catch (error) {
-            host.notice("warning", `Could not load skills for ${cwd}: ${String(error)}`);
+            host.notice("warning", `Could not load skills for ${cwd}: ${String(error)}`, id);
         }
 
         const fresh = { at: Date.now(), trust, context, skills };
@@ -203,7 +216,7 @@ export default function createPrompt(host: PocketHost) {
                 remoteOf(input) !== undefined
                     ? (await there(input))?.context
                     : local(input)
-                      ? load(cwdOf(input)).context
+                      ? load(cwdOf(input), input.conversationId).context
                       : undefined,
             ),
             section(
@@ -212,7 +225,7 @@ export default function createPrompt(host: PocketHost) {
                     remoteOf(input) !== undefined
                         ? (await there(input))?.skills
                         : local(input)
-                          ? load(cwdOf(input)).skills
+                          ? load(cwdOf(input), input.conversationId).skills
                           : undefined,
                 { tag: false },
             ),
@@ -221,10 +234,17 @@ export default function createPrompt(host: PocketHost) {
                 // prompt so they never rewrite the leading prefix across turns or restarts; Pi can fetch them on
                 // demand with the background tool's `runtime` action.
                 const computer = computerOf(input);
-                const base =
+                const place =
                     computer === undefined
                         ? `Working directory: ${cwdOf(input)}\nPlatform: ${process.platform}`
                         : `Working directory: ${cwdOf(input)}, on the computer "${computer.name}"\nPlatform: ${computer.os ?? "unknown"}${computer.arch === undefined ? "" : ` (${computer.arch})`}\nYour tools (read, write, edit, bash) run on that computer, not on the Pi Pocket server. Files people attach are copied to that computer: the message lists their paths there.`;
+                // A session may get a stable line: names and systems with the switch on, or a short note while off.
+                // Load and whether a computer is connected come from a tool.
+                const computers =
+                    typeof host.computersLine === "function"
+                        ? host.computersLine(input.conversationId)
+                        : undefined;
+                const base = computers === undefined ? place : `${place}\n${computers}`;
 
                 // Off by default: a date in the system prompt changes once a day and rewrites the whole prompt cache.
                 // PI_POCKET_PROMPT_DATE=1 adds the local date back.
@@ -236,6 +256,28 @@ export default function createPrompt(host: PocketHost) {
                 const pad = (n: number) => String(n).padStart(2, "0");
 
                 return `${base}\nToday: ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+            }),
+        ],
+        hooks: [
+            hook(GenerationTask, {
+                beforeRequest: async (request, api, context) => {
+                    const runtime = api as typeof api & Partial<Pick<ToolExecutionApi, "agent">>;
+                    const ref = (await runtime.agent?.(context))?.model;
+                    const model =
+                        ref === undefined
+                            ? undefined
+                            : api.models.getModel(ref.provider, ref.modelId);
+                    const compat = model?.compat as
+                        { supportsMidConvoSystemMessages?: boolean } | undefined;
+
+                    if (compat?.supportsMidConvoSystemMessages !== true) {
+                        return undefined;
+                    }
+
+                    const messages = compactSystemReplays(request.messages);
+
+                    return messages === undefined ? undefined : { messages };
+                },
             }),
         ],
     });

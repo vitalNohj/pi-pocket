@@ -11,6 +11,9 @@ const windowsPath = (folder) => !folder.startsWith("/");
 /** `folder` without the separators at its end, by its own kind of path. */
 const baseOf = (folder) => folder.replace(windowsPath(folder) ? /[\\/]+$/ : /\/+$/, "");
 
+/** A folder as its row names it (`foldersOf`): without a separator at its end, but the top folder, which is only that. */
+export const rowFolder = (folder) => baseOf(folder) || folder;
+
 /**
  * Whether `folder` is `given` or in it, by the kind of path `given` is: `/a/b` holds `/a/b/c`, and not the folder
  * beside it named `b\c`; `C:\a\b` holds `C:\a\b\c`. The top folder (`/`) holds every path there and nothing else:

@@ -28,6 +28,8 @@ import {
     transport,
     uid,
     workspaceOrder,
+    workspaceShortcuts,
+    worktreeReleasedOf,
 } from "./store-state.js";
 import { api, changingAccount, stopRequests } from "./api-client.js";
 import { attempt, chatNotices, dismiss, holdNotice, notify } from "./notices.js";
@@ -87,8 +89,10 @@ import {
     keptViews,
     knownFromPage,
     onDevice,
+    onSessionForgotten,
     readDevice,
     saveShown,
+    sessionForgotten,
     stopDeviceCache,
     tidyDevice,
     usable,
@@ -126,10 +130,14 @@ import {
     managesServer,
     managesThisServer,
     markProjectChatRead,
+    openComputer,
+    otherComputersOffered,
     overridesTurns,
     projectLoad,
     reachesMachine,
     runnersOffered,
+    serverInSentence,
+    serverTitle,
 } from "./people-state.js";
 import {
     accessRevision,
@@ -206,6 +214,8 @@ export {
     viewerSheet,
     viewSynced,
     workspaceOrder,
+    workspaceShortcuts,
+    worktreeReleasedOf,
 };
 
 // The modules above reach the connection through `transport`: they cannot import this module.
@@ -467,6 +477,12 @@ window.addEventListener("online", () => {
  * that. Undefined for a hello the server sends of itself, or after a stream reconnects by itself.
  */
 let helloAsked;
+/** Monotonic count of accepted server `hello` snapshots, incremented even when `keptServer` retains identity. */
+let helloSeq = 0;
+
+export function helloRevision() {
+    return helloSeq;
+}
 
 /** Who hears extensions' events: `extension-ui.js`, which imports this module and so cannot be imported here. */
 const extensionListeners = new Set();
@@ -496,6 +512,7 @@ const handlers = {
             return;
         }
 
+        helloSeq++;
         const state = store.state;
         // Only a new connection's first hello answers this tab's asking; any later one, the server sent of itself.
         const asked = helloAsked;
@@ -552,10 +569,13 @@ const handlers = {
         // included, and the view shown is not kept when the tab leaves it, though the list may come before the server
         // says it is missing (a reconnect). Rare: only a person's access takes a session out of their list.
         if (sessions !== state.sessions) {
-            const listed = new Set(sessions.map((session) => session.id));
+            const listed = new Set(sessions.map((session) => String(session.id)));
 
-            if (state.sessions.some((each) => !listed.has(each.id))) {
-                forgetKept();
+            if (state.sessions.some((each) => !listed.has(String(each.id)))) {
+                // The views go for every session: a subagent's is not in the list. What a module keeps beside them
+                // (`onSessionForgotten`) goes only for the sessions that are not listed, so a session deleted
+                // elsewhere does not empty the Files and Changes of the one on screen.
+                forgetKept((id) => !listed.has(id));
             }
         }
 
@@ -649,6 +669,16 @@ const handlers = {
     runners: (runners) => store.set({ runners }),
     // This server's people, saved folders, or rules changed (`sheets/computers.js`): the owner's alone.
     "this-server": (thisServer) => store.set({ thisServer }),
+    // This server was named, or its name was taken away (`PocketApp.nameServer`): everyone signed in hears.
+    "server-name": ({ name }) => {
+        const { server } = store.state;
+
+        if (server) {
+            const { name: _had, ...rest } = server;
+
+            store.set({ server: name === null ? rest : { ...rest, name } });
+        }
+    },
     // New folders waiting for an approval came or went (`folder-requests.js`).
     "folder-requests": (folderRequests) => store.set({ folderRequests }),
     // A project began to wait for who is in charge to trust it, or was decided or put away (`trust.js`): everyone
@@ -667,17 +697,23 @@ const handlers = {
             return;
         }
 
+        const gone = String(id);
+
         keptViews.delete(id);
         dropFromDevice(id);
+        sessionForgotten((each) => each === gone);
 
         if (selected) {
             projectLoad?.controller.abort();
+            // A sheet opened over the session (an image, a file) and its older entries are the session's too.
             store.set({
                 missing: message,
                 holding: null,
                 view: emptyView(),
-                projectChat: null,
-                projectChatRead: 0,
+                ...peopleFor(id),
+                browser: null,
+                history: null,
+                sheet: null,
             });
         }
 
@@ -828,17 +864,36 @@ function coverAccount() {
         return;
     }
 
-    accountCover = document.createElement("dialog");
-    accountCover.className = "account-cover";
-    accountCover.setAttribute("aria-labelledby", "account-check-status");
-    accountCover.innerHTML = `<div class="plain">
+    const cover = document.createElement("dialog");
+
+    accountCover = cover;
+    cover.className = "account-cover";
+    cover.setAttribute("aria-labelledby", "account-check-status");
+    cover.innerHTML = `<div class="plain">
         <p id="account-check-status" role="status">Checking who is signed in…</p>
         <button type="button">Retry</button>
     </div>`;
-    accountCover.addEventListener("cancel", (event) => event.preventDefault());
-    accountCover.querySelector("button").addEventListener("click", () => void restoreAccount());
-    document.body.append(accountCover);
-    accountCover.showModal();
+    cover.addEventListener("cancel", (event) => event.preventDefault());
+    // Escape or Back closes a modal dialog in spite of `cancel` when the page had no user activation since the last
+    // time: it opens again while the check goes on.
+    cover.addEventListener("close", () => {
+        if (accountCover === cover && cover.isConnected) {
+            cover.showModal();
+        }
+    });
+    cover.querySelector("button").addEventListener("click", () => void restoreAccount());
+    document.documentElement.toggleAttribute("data-account-check", true);
+    document.body.append(cover);
+    cover.showModal();
+}
+
+function uncoverAccount() {
+    const cover = accountCover;
+
+    accountCover = null;
+    cover?.close();
+    cover?.remove();
+    document.documentElement.removeAttribute("data-account-check");
 }
 
 async function restoreAccount() {
@@ -873,9 +928,7 @@ async function restoreAccount() {
         }
 
         accountFailures = 0;
-        accountCover.close();
-        accountCover.remove();
-        accountCover = null;
+        uncoverAccount();
         store.set({ me: hello.user });
         connect();
     } catch (error) {
@@ -1289,6 +1342,8 @@ function pollEvents() {
                     // Only the first poll named what it kept. A replacement for an expired session did not.
                     beginVisits(named, session === null ? view : emptyView(), turn);
                     session = data.session;
+                    // A replacement poll session can arrive without a change from closed to open.
+                    lastVisible = null;
                     ack = 0;
                     helloAsked = asked;
                     switchSeq++;
@@ -1417,6 +1472,7 @@ export function navigate(
         ...layoutPatch(layoutFor(conversationId)),
         browser: null,
         history: null,
+        historyMeta: null,
         missing: null,
         drawer: false,
         ...sheetChange(sheet, state),
@@ -1566,6 +1622,7 @@ onRoute(() => {
             ...layoutPatch(layoutFor(id)),
             browser: null,
             history: null,
+            historyMeta: null,
             missing: null,
             sheet: null,
             drawer: false,
@@ -1612,6 +1669,7 @@ export async function start() {
             return;
         }
 
+        helloSeq++;
         store.set({
             me: hello.user,
             users: hello.users,
@@ -1688,7 +1746,8 @@ let lastVisible = null;
 function reportVisibility() {
     const visible = pageVisible();
 
-    if (visible === lastVisible || !collab()) {
+    // While connecting, a report can reach only the old stream. Read the page again on open.
+    if (store.state.connection !== "open" || visible === lastVisible || !collab()) {
         return;
     }
 
@@ -1698,10 +1757,9 @@ function reportVisibility() {
 
 onPageVisibility(reportVisibility);
 store.subscribe((state) => {
-    // Report again after each (re)connect: the server starts every new connection as visible.
     if (state.connection !== "open") {
         lastVisible = null;
-    } else if (lastVisible === null && !pageVisible()) {
+    } else if (lastVisible === null) {
         reportVisibility();
     }
 });
@@ -2271,6 +2329,8 @@ function nextAhead(state, pass, remaining, build) {
         }
     }
 
+    // Not `workspaceOrder` alone, which holds only the sidebar's shortcuts, pins, and roots: a quiet linked session
+    // would never be a guess.
     for (const session of sessionOrder(state)) {
         if (!eligibleAhead(session)) {
             continue;
@@ -2481,7 +2541,10 @@ function viewReadsReady() {
     );
 }
 
-/** Keep the two pin slots in workspace order. Only use the idle time left over from them for guesses. */
+/**
+ * Read active pins in pin order, including linked sessions outside the shortcuts, once per person and build: two at
+ * a time. Only the idle time left over from them goes to guesses.
+ */
 function queuePinReads() {
     if (!viewReadsReady()) {
         pausePinReads();
@@ -2633,6 +2696,9 @@ export {
     managesThisServer,
     markProjectChatRead,
     noteTabPlace,
+    onSessionForgotten,
+    openComputer,
+    otherComputersOffered,
     overridesTurns,
     queuePinReads,
     queuedBusy,
@@ -2642,6 +2708,8 @@ export {
     renderAccess,
     requestedViews,
     runnersOffered,
+    serverInSentence,
+    serverTitle,
     show,
     shownVisit,
     signingOut,

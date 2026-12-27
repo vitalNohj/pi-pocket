@@ -50,6 +50,7 @@ const ORDER = [
     "subagents.ts",
     "agent-teams.ts",
     "schedules.ts",
+    "agentic-schedules.ts",
     "background.ts",
     "antigravity.ts",
     "goals.ts",
@@ -58,6 +59,7 @@ const ORDER = [
     "guard.ts",
     "codemode.ts",
     "memory.ts",
+    "transcript-recall.ts",
     "pip.ts",
     "dictation.ts",
     "triggers.ts",
@@ -109,6 +111,7 @@ const TITLES: Record<string, string> = {
     "subagents.ts": "Subagents",
     "agent-teams.ts": "Agent Teams",
     "schedules.ts": "Scheduled messages",
+    "agentic-schedules.ts": "Agentic schedules",
     "background.ts": "Background tasks",
     "antigravity.ts": "Antigravity",
     "goals.ts": "Done when",
@@ -117,6 +120,7 @@ const TITLES: Record<string, string> = {
     "guard.ts": "Lancet Guard",
     "codemode.ts": "Codemode",
     "memory.ts": "Memory",
+    "transcript-recall.ts": "Total Recall",
     "pip.ts": "PiP",
     "dictation.ts": "Offline dictation",
     "triggers.ts": "Triggers",
@@ -163,6 +167,8 @@ export const BUILT_IN_TOOLS: ReadonlySet<string> = new Set([
     "codemode",
     "tool_search",
     "memory",
+    "transcript_search",
+    "transcript_read",
     "sessions",
     "session_read",
     "session_start",
@@ -383,7 +389,11 @@ function keepLink(link: string, target: string, type: "dir" | "file" | "junction
 
 export class ExtensionLoader {
     readonly #registry: Registry;
-    readonly #hostFor: (file: string, mayGiveExtraPaths: () => boolean) => PocketHost;
+    readonly #hostFor: (
+        file: string,
+        mayGiveExtraPaths: () => boolean,
+        source: ModuleSource,
+    ) => PocketHost;
     readonly #builtIn: string;
     readonly #dropIn: string | undefined;
     readonly #choice: (file: string) => boolean | undefined;
@@ -432,7 +442,11 @@ export class ExtensionLoader {
         options: {
             webs?: ExtensionWebs;
             /** Binds core permissions to the module version the loader actually runs. */
-            hostFor?: (file: string, mayGiveExtraPaths: () => boolean) => PocketHost;
+            hostFor?: (
+                file: string,
+                mayGiveExtraPaths: () => boolean,
+                source: ModuleSource,
+            ) => PocketHost;
             notify?: (level: "info" | "warning" | "error", message: string) => void;
             /** How long a load may take; tests make it short. */
             loadLimitMs?: number;
@@ -823,7 +837,7 @@ export class ExtensionLoader {
         let committed = false;
 
         try {
-            const host = this.#hostFor(file, () => this.#mayGiveExtraPaths(module));
+            const host = this.#hostFor(file, () => this.#mayGiveExtraPaths(module), module.source);
             const returned = loaded.default(host, web) as unknown;
             // An async default export: it may register until it settles.
             const built = isThenable(returned)
@@ -1381,8 +1395,10 @@ export function watchTree(
 
     const pending = new Set<string>();
     let timer: NodeJS.Timeout | undefined;
+    let watcher: FSWatcher;
 
     const settle = () => {
+        let replaced = false;
         const changed = [...pending].filter((name) => {
             // An event with no name: something changed, and it does not say what.
             if (name === "") {
@@ -1394,21 +1410,41 @@ export function watchTree(
 
             keep(name, now);
 
+            // On Linux, Node's recursive watcher does not reattach a file watch to its replacement inode.
+            if (
+                process.platform === "linux" &&
+                was !== undefined &&
+                now !== undefined &&
+                was.split(":", 1)[0] !== now.split(":", 1)[0]
+            ) {
+                replaced = true;
+            }
+
             return now !== was;
         });
 
         pending.clear();
+
+        if (replaced) {
+            const previous = watcher;
+
+            watcher = start();
+            previous.close();
+        }
 
         if (changed.length > 0) {
             onChange(changed[0]!);
         }
     };
 
-    const watcher = watch(directory, { recursive: true }, (_event, name) => {
-        pending.add(name === null ? "" : normalize(name.toString()));
-        clearTimeout(timer);
-        timer = setTimeout(settle, 200);
-    });
+    const start = () =>
+        watch(directory, { recursive: true }, (_event, name) => {
+            pending.add(name === null ? "" : normalize(name.toString()));
+            clearTimeout(timer);
+            timer = setTimeout(settle, 200);
+        });
+
+    watcher = start();
 
     watcher.on("error", (error) =>
         warn(`Changes under ${directory} will not reload: ${describe(error)}`),

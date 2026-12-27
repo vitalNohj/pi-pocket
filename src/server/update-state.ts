@@ -17,7 +17,7 @@ import {
     rmSync,
     writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, win32 } from "node:path";
 
 /** The folder in the checkout, which `.gitignore` leaves out. */
 export const UPDATE_DIR = ".pocket-update";
@@ -220,61 +220,175 @@ export function finishPending(
     return outcome;
 }
 
+/** The workspace folders in a lock file, not the root or installed dependencies. */
+export function workspaceFolders(lock: string): string[] {
+    const parsed = JSON.parse(lock) as { packages?: Record<string, unknown> } | null;
+    const folders: string[] = [];
+
+    for (const key of Object.keys(parsed?.packages ?? {})) {
+        if (key === "") {
+            continue;
+        }
+
+        const parts = key.split("/");
+
+        // Check Windows drive roots as well as slash-rooted paths, on every platform.
+        if (win32.isAbsolute(key) || parts.includes("..") || key.includes("\\")) {
+            throw new Error(
+                `The release's package-lock.json names a workspace outside the checkout: ${key}`,
+            );
+        }
+
+        if (!parts.includes("node_modules")) {
+            folders.push(key);
+        }
+    }
+
+    return folders.sort();
+}
+
+/** A packages folder an update moves, and whether the checkout had one when the move began. */
+type MovedFolder = { folder: string; had: boolean };
+
+/** A packages folder of the checkout or of one of its workspaces, by a path that stays inside it. */
+const packagesFolder = (value: unknown): value is string =>
+    typeof value === "string" &&
+    (value === "node_modules" || value.endsWith("/node_modules")) &&
+    !value.startsWith("/") &&
+    !value.includes("\\") &&
+    !value.split("/").some((part) => part === "" || part === "." || part === "..");
+
+function readList(dir: string): unknown[] | undefined {
+    try {
+        const value: unknown = JSON.parse(readFileSync(join(dir, "folders.json"), "utf8"));
+
+        return Array.isArray(value) ? value : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/** The packages folders an install made ready (`staging/folders.json`). Without a list: the root's alone. */
+function stagedFolders(staging: string): string[] {
+    const list = readList(staging);
+
+    return list?.every(packagesFolder) ? list : ["node_modules"];
+}
+
+/** The packages folders a swap set out to move (`previous/folders.json`). Without a list: the root's alone. */
+function movedFolders(previous: string): MovedFolder[] {
+    const list = readList(previous);
+    const valid = (each: unknown): each is MovedFolder =>
+        typeof each === "object" &&
+        each !== null &&
+        packagesFolder((each as MovedFolder).folder) &&
+        typeof (each as MovedFolder).had === "boolean";
+
+    return list?.every(valid) ? list : [{ folder: "node_modules", had: true }];
+}
+
 /**
- * Put the packages an update installed in place of the checkout's (`staging/node_modules`), keeping the ones before in
- * `previous/`. Each step is a rename in the checkout's own file system, so it takes a moment. Throws, with the packages
- * before back in place, when it cannot.
+ * Put the root and workspace packages from staging in place of the checkout's, keeping the ones before in
+ * previous/. Each move is a rename in the checkout's own file system. Throws with the packages before back in place.
  */
 export function swapInModules(appRoot: string): void {
     const paths = updatePaths(appRoot);
-    const fresh = join(paths.staging, "node_modules");
-    const current = join(appRoot, "node_modules");
-    const kept = join(paths.previous, "node_modules");
+    // Noted before anything moves: which folders, and which of them the checkout has. After a stop part way, a restore
+    // tells by this what is new and what was never touched (`restoreModules`).
+    const noted: MovedFolder[] = stagedFolders(paths.staging).map((folder) => ({
+        folder,
+        had: existsSync(join(appRoot, folder)),
+    }));
+    const folders = noted.map((each) => each.folder);
+    const record = join(paths.previous, "folders.json");
+    const moved: [from: string, to: string][] = [];
 
-    // A lock file with no packages in it installs none: an empty folder takes their place.
-    mkdirSync(fresh, { recursive: true });
+    const move = (from: string, to: string) => {
+        renameSync(from, to);
+        moved.push([from, to]);
+    };
+
+    // A lock file with no packages in it installs none: an empty folder takes their place at the root.
+    mkdirSync(join(paths.staging, "node_modules"), { recursive: true });
     rmSync(paths.previous, { recursive: true, force: true });
-    mkdirSync(paths.previous, { recursive: true });
-
-    if (existsSync(current)) {
-        renameSync(current, kept);
-    }
+    writeJson(record, noted);
 
     try {
-        renameSync(fresh, current);
-    } catch (error) {
-        if (existsSync(kept)) {
-            renameSync(kept, current);
+        for (const rel of folders) {
+            const fresh = join(paths.staging, rel);
+            const current = join(appRoot, rel);
+            const kept = join(paths.previous, rel);
+
+            if (existsSync(current)) {
+                mkdirSync(dirname(kept), { recursive: true });
+                move(current, kept);
+            }
+
+            if (rel === "node_modules" || existsSync(fresh)) {
+                mkdirSync(dirname(current), { recursive: true });
+                move(fresh, current);
+            }
         }
+
+        rmSync(paths.staging, { recursive: true, force: true });
+    } catch (error) {
+        for (const [from, to] of moved.reverse()) {
+            mkdirSync(dirname(from), { recursive: true });
+            renameSync(to, from);
+        }
+
+        // The caller can now try to restore without mistaking the old workspace packages for new ones.
+        rmSync(record, { force: true });
 
         throw error;
     }
-
-    rmSync(paths.staging, { recursive: true, force: true });
 }
 
-/** Put back the packages from before an update. False when there are none to put back. */
+/**
+ * Put back the packages from before an update, the root's and each workspace's. False when there are none to put back at
+ * the root. Safe after a swap that stopped part way, and to run again after it stopped itself: a folder whose packages
+ * were not kept is left as it is when the checkout had it (the swap never reached it, so those are the ones before),
+ * and is taken out when the checkout had none (those are the update's).
+ */
 export function restoreModules(appRoot: string): boolean {
+    // A launcher started before this handled workspaces keeps its old code, and puts back only the root packages.
     const paths = updatePaths(appRoot);
-    const kept = join(paths.previous, "node_modules");
-    const current = join(appRoot, "node_modules");
+    const folders = movedFolders(paths.previous);
+    const keptRoot = existsSync(join(paths.previous, "node_modules"));
 
-    if (!existsSync(kept)) {
+    if (!keptRoot && folders.every((each) => each.folder === "node_modules")) {
         return false;
     }
 
     rmSync(paths.failed, { recursive: true, force: true });
 
-    if (existsSync(current)) {
-        mkdirSync(paths.failed, { recursive: true });
-        renameSync(current, join(paths.failed, "node_modules"));
+    for (const { folder, had } of folders) {
+        const kept = join(paths.previous, folder);
+        const current = join(appRoot, folder);
+        const wasKept = existsSync(kept);
+
+        // The root's packages stay without ones to put back, as before workspaces were handled here.
+        if (!wasKept && (had || folder === "node_modules")) {
+            continue;
+        }
+
+        if (existsSync(current)) {
+            const failed = join(paths.failed, folder);
+
+            mkdirSync(dirname(failed), { recursive: true });
+            renameSync(current, failed);
+        }
+
+        if (wasKept) {
+            mkdirSync(dirname(current), { recursive: true });
+            renameSync(kept, current);
+        }
     }
 
-    renameSync(kept, current);
     rmSync(paths.failed, { recursive: true, force: true });
     rmSync(paths.previous, { recursive: true, force: true });
 
-    return true;
+    return keptRoot;
 }
 
 /** The package npm installs with an isolated global prefix. Its dependencies stay inside it. */

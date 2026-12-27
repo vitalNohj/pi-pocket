@@ -8,7 +8,7 @@ import type { User } from "./config.ts";
 import { LinkedSessionCallsDoc } from "./docs.ts";
 import { HttpError } from "./errors.ts";
 import type { SessionsApi } from "./host.ts";
-import { recordOf } from "./linked-sessions.ts";
+import { linkedCallIn } from "./linked-sessions.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { clientKey, ownRequest } from "./requests.ts";
 
@@ -70,18 +70,13 @@ export class ExtensionSessions implements SessionsApi {
         // A repeat acts for the person the first call acted for: the message is theirs, and goes once.
         const requester =
             previous === undefined ? app.attribution.requesterOf(source) : previous.by;
-        const person = requester === undefined ? undefined : app.config.userById(requester);
+        const user = app.steeringUser(source, requester);
 
-        if (meta === undefined || meta.pip !== undefined || person === undefined) {
+        if (meta === undefined || meta.pip !== undefined || user === undefined) {
             throw new HttpError(403, "A session starts only where Pi works for someone.");
         }
 
-        app.requireSee(person, source);
-        const user = app.steeringUser(source, person.id);
-
-        if (user === undefined) {
-            throw new HttpError(403, "The original requester can no longer steer here.");
-        }
+        app.requireSee(user, source);
 
         // A repeat returns the session the first call made, even when a check below would refuse a new call now.
         let session = previous?.conversationId as ConversationId | undefined;
@@ -228,7 +223,7 @@ export class ExtensionSessions implements SessionsApi {
         now: number,
     ): Promise<void> {
         // Kept and pruned as the records of linked sessions are.
-        const receipt = recordOf(await tx.doc(LinkedSessionCallsDoc, source), token, now);
+        const receipt = await linkedCallIn(this.#app, tx, source, token, now);
 
         if (receipt.conversationId !== undefined) {
             throw new AlreadyStarted(receipt.conversationId as unknown as ConversationId);

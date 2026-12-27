@@ -1,6 +1,6 @@
 /**
  * What happens in the app, for extensions (`host.on`, since 0.22.0, experimental): sessions made, renamed, archived,
- * and removed, messages people send to Pi, and runs that start and end. Each comes after its commit, so what it names is
+ * replaced, moved to another lead, and removed, messages people send to Pi, and runs that start and end. Each comes after its commit, so what it names is
  * stored. PiP's conversations are private and send none.
  *
  * A listener runs after the change, never in its way: one that throws or rejects is logged, and the others run.
@@ -18,6 +18,10 @@ export interface AppEvents {
     };
     "session.renamed": { conversationId: number; title: string };
     "session.archived": { conversationId: number; archived: boolean };
+    /** Undo archived `from` and made `to` in its place. `by` is the person who used Undo. */
+    "session.replaced": { from: number; to: number; by: string };
+    /** A linked session moved from one lead to another, by Undo or adoption. */
+    "session.reparented": { conversationId: number; from: number; to: number; by: string };
     /** The owner removed an archived session from the app (since 0.30.0): its id is never shown again. */
     "session.removed": { conversationId: number };
     /**
@@ -60,6 +64,8 @@ export const APP_EVENTS: readonly AppEventName[] = [
     "session.created",
     "session.renamed",
     "session.archived",
+    "session.replaced",
+    "session.reparented",
     "session.removed",
     "message.sent",
     "run.started",

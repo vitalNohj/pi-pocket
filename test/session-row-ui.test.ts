@@ -47,7 +47,7 @@ async function inPage<T>(script: string): Promise<T> {
 
 async function selectTab(name: "Priority" | "Recent" | "Folders" | "Archived"): Promise<void> {
     const tabName = (tab: string) => `
-        const nameOf = (tab) => tab.getAttribute("data-tab") === "archived" ? "Archived" : tab.firstChild.textContent.trim();
+        const nameOf = (tab) => ({ priority: "Priority", recent: "Recent", folders: "Folders", archived: "Archived" })[tab.getAttribute("data-tab")];
     `;
     const index = await inPage<number>(`
         ${tabName(name)}
@@ -246,15 +246,14 @@ test(
 
         // Past the opening tap guard: the lift's mousedown must not close the sheet before its click is caught.
         await finger(active, { ms: 1000 });
-        await settled(
-            {
-                sheet: "session",
-                path: "/",
-            },
-            "the row's actions, open",
+        const lifted = await touched();
+
+        assert.deepEqual(
+            { sheet: lifted.sheet, path: lifted.path },
+            { sheet: "session", path: "/" },
+            "still open after the lift",
         );
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        await settled({ sheet: "session", path: "/", layers: 1 }, "still open after the lift");
+        await settled({ sheet: "session", path: "/", layers: 1 }, "one layer after the lift");
         await choose("Pin to the top");
         await settled({ sheet: null, pinned: [Number(active)] }, "pinned, and the sheet closed");
         await finger(active, { ms: 600 });
@@ -264,8 +263,13 @@ test(
 
         // A finger that moves is scrolling or dragging: no press, no actions.
         await finger(active, { ms: 600, dy: 30 });
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        await settled({ sheet: null, path: "/" }, "no actions after a scroll");
+        const moved = await touched();
+
+        assert.deepEqual(
+            { sheet: moved.sheet, path: moved.path },
+            { sheet: null, path: "/" },
+            "no actions after a scroll",
+        );
 
         // A quick tap opens the session, as it always has.
         await finger(active, { ms: 80 });
@@ -273,13 +277,23 @@ test(
     },
 );
 
+// A selection starting on the sheet's own text, as Android's long press starts one.
+const selectionStart = `
+    const word = document.querySelector(".sheet-host:not(.leaving) .sheet-head h2");
+    const start = () => {
+        const each = new Event("selectstart", { bubbles: true, cancelable: true });
+        word.dispatchEvent(each);
+        return each.defaultPrevented;
+    };
+`;
+
 /**
  * A finger held on a row, and what the page there lets be selected meanwhile: the actions sheet rises under the
  * finger, and its own text is what Android's long press would otherwise take. Back is the sheet text's `user-select`
  * and whether its `selectstart` is stopped, while the finger is held and again after the lift.
  */
-const heldSelection = (id: ConversationId) =>
-    inPage<{ held: string; stopped: boolean; after: string; free: boolean }>(`
+async function heldSelection(id: ConversationId) {
+    const held = await inPage<{ held: string; stopped: boolean }>(`
         const button = document.querySelector(${JSON.stringify(`${row(id)} > .session`)});
         const box = button.getBoundingClientRect();
         const at = {
@@ -292,22 +306,26 @@ const heldSelection = (id: ConversationId) =>
         };
         const fire = (type) =>
             button.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, ...at }));
-        const wait = (time) => new Promise((resolve) => setTimeout(resolve, time));
-        // A selection starting on the sheet's own text, the way Android's long press makes one: true when stopped.
-        const start = (word) => {
-            const each = new Event("selectstart", { bubbles: true, cancelable: true });
-            word.dispatchEvent(each);
-            return each.defaultPrevented;
-        };
-
         fire("pointerdown");
-        await wait(600);
-        const word = document.querySelector(".sheet-host:not(.leaving) .sheet-head h2");
-        const held = { held: getComputedStyle(word).userSelect, stopped: start(word) };
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        ${selectionStart}
+        const held = { held: getComputedStyle(word).userSelect, stopped: start() };
         fire("pointerup");
-        await wait(600);
-        return JSON.stringify({ ...held, after: getComputedStyle(word).userSelect, free: !start(word) });
+        return JSON.stringify(held);
     `);
+    let lifted: { after: string; free: boolean } | undefined;
+
+    await until(async () => {
+        lifted = await inPage<{ after: string; free: boolean }>(`
+            ${selectionStart}
+            return JSON.stringify({ after: getComputedStyle(word).userSelect, free: !start() });
+        `);
+
+        return lifted.after !== "none" && lifted.free;
+    }, "the text is selectable after the lift");
+
+    return { ...held, ...lifted! };
+}
 
 test(
     "a finger held on a row selects nothing, and the lift gives selection back",
@@ -324,14 +342,15 @@ test(
     },
 );
 
-/** What this browser marked unread, and which rows show it. */
+/** What this browser marked unread, and which rows show it (a dot, or the status in words). */
 const marks = () =>
     inPage<{ stored: number[]; dots: number[] }>(`
         const rows = [...document.querySelectorAll(${JSON.stringify(`${list} .session-row`)})];
 
         return JSON.stringify({
             stored: JSON.parse(localStorage.getItem("pocket.unread") ?? "[]"),
-            dots: rows.filter((each) => each.querySelector(".unread-dot")).map((each) => Number(each.dataset.id)),
+            // 0.35 says it in the row's status ("Unread", "New chat") instead of a dot when the status has room.
+            dots: rows.filter((each) => each.querySelector(".unread-dot") || /^(Unread|New chat)$/.test(each.querySelector(".session-status")?.textContent.trim() ?? "")).map((each) => Number(each.dataset.id)),
         });
     `);
 
@@ -502,8 +521,7 @@ test(
             true,
             "Ctrl+right-click",
         );
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        await settled({ sheet: null }, "neither opens the menu");
+        assert.equal((await touched()).sheet, null, "neither opens the menu");
 
         await menuOpens(active, "the menu again");
         await menuChoose("Select");
@@ -849,22 +867,25 @@ test(
     },
 );
 
-test("runner marks keep each state and the computer's folder color", real, async () => {
-    await fresh();
+test(
+    "marks are drawn in their computer's shape, in each state and the folder's color",
+    real,
+    async () => {
+        await fresh();
 
-    const [other] = folderSessions as [ConversationId];
-    const cases = [
-        { shape: "seen", state: "idle" },
-        { shape: "fresh", state: "done", unread: true },
-        { shape: "working", state: "working", busy: true },
-        { shape: "waiting", state: "waiting", waiting: true },
-        { shape: "limited", state: "limited", limited: Date.now() + 60_000 },
-        { shape: "failed", state: "failed", failed: true, unread: true },
-        { shape: "failed seen", state: "failed", failed: true },
-    ];
-
-    for (const each of cases) {
-        await page.evaluate(`
+        const [other] = folderSessions as [ConversationId];
+        const cases = [
+            { shape: "seen", state: "idle" },
+            { shape: "fresh", state: "done", unread: true },
+            { shape: "working", state: "working", busy: true },
+            { shape: "waiting", state: "waiting", waiting: true },
+            { shape: "limited", state: "limited", limited: Date.now() + 60_000 },
+            { shape: "failed", state: "failed", failed: true, unread: true },
+            { shape: "failed seen", state: "failed", failed: true },
+        ];
+        /** The sessions as the list has them: `active` on a linked computer, `other` on this server, in one folder. */
+        const show = (each: Record<string, unknown>, computerShape?: string) =>
+            page.evaluate(`
             const { store } = await import("/store.js");
             const ids = [${Number(active)}, ${Number(other)}];
             const each = ${JSON.stringify(each)};
@@ -874,6 +895,7 @@ test("runner marks keep each state and the computer's folder color", real, async
                     ...session,
                     cwd: "/project/shared",
                     runner: session.id === ${Number(active)} ? "test-computer" : undefined,
+                    computerShape: session.id === ${Number(active)} ? ${JSON.stringify(computerShape)} : undefined,
                     busy: false,
                     waiting: false,
                     limited: undefined,
@@ -884,55 +906,100 @@ test("runner marks keep each state and the computer's folder color", real, async
                 } : session),
             });
         `);
-        await until(
-            async () =>
-                (await inPage<string>(`
-                    return JSON.stringify(document.querySelector(${JSON.stringify(`${row(active)} .state-mark`)})?.className);
-                `)) === `state-mark remote ${each.shape}`,
-            `the runner's ${each.shape} triangle`,
-        );
-        const shown = await inPage<{
+
+        type Drawn = {
             state: string;
-            local: string;
-            remoteColor: string;
-            localColor: string;
+            className: string;
+            shape: string;
+            color: string;
             dimensions: string[];
             box: number[];
-            clip: string;
-            shadow: string;
-        }>(`
-            const { folderColor } = await import("/avatar.js");
-            const row = document.querySelector(${JSON.stringify(row(active))});
+            mask: string;
+            opacity: string;
+            fill: string;
+        };
+        const drawn = (id: ConversationId) =>
+            inPage<Drawn>(`
+            const row = document.querySelector(${JSON.stringify(row(id))});
             const mark = row.querySelector(".state-mark");
             const style = getComputedStyle(mark);
-            const local = document.querySelector(${JSON.stringify(`${row(other)} .state-mark`)});
             return JSON.stringify({
                 state: row.dataset.state,
-                local: local.className,
-                remoteColor: mark.style.getPropertyValue("--folder"),
-                localColor: local.style.getPropertyValue("--folder"),
+                className: mark.className,
+                shape: mark.dataset.computerShape,
+                color: mark.style.getPropertyValue("--folder"),
                 dimensions: [style.width, style.height],
-                // What it takes in the row: the square's 8px, so names line up.
+                // What it takes in the row: 8px whatever its shape, so names line up.
                 box: [
                     parseFloat(style.width) + parseFloat(style.marginLeft) + parseFloat(style.marginRight),
                     parseFloat(style.height) + parseFloat(style.marginTop) + parseFloat(style.marginBottom),
                 ],
-                clip: style.clipPath,
-                shadow: style.boxShadow,
+                mask: style.maskImage || style.webkitMaskImage,
+                opacity: style.opacity,
+                fill: style.backgroundColor,
             });
         `);
+        const forms = new Map<string, string>();
 
-        assert.equal(shown.state, each.state, "data-state does not depend on the computer");
-        assert.equal(shown.local, `state-mark ${each.shape}`, "the server keeps its square");
-        // Larger than the square, which it would look smaller than, in the square's room.
-        assert.deepEqual(shown.dimensions, ["11px", "10px"]);
-        assert.deepEqual(shown.box, [8, 8]);
-        assert.equal(shown.clip, "polygon(50% 0px, 100% 100%, 0px 100%)");
-        assert.equal(shown.shadow, "none", "an inset shadow cannot follow the triangle");
-        assert.notEqual(shown.remoteColor, shown.localColor);
-    }
+        for (const each of cases) {
+            await show(each);
+            await until(
+                async () =>
+                    (await inPage<string>(`
+                    return JSON.stringify(document.querySelector(${JSON.stringify(`${row(active)} .state-mark`)})?.className);
+                `)) === `state-mark remote ${each.shape}`,
+                `the linked computer's ${each.shape} mark`,
+            );
 
-    const colors = await inPage<{ actual: string[]; expected: string[] }>(`
+            const remote = await drawn(active);
+            const local = await drawn(other);
+
+            assert.equal(remote.state, each.state, "data-state does not depend on the computer");
+            assert.equal(local.className, `state-mark ${each.shape}`);
+            // Each kind of computer has its own shape until someone chooses another.
+            assert.equal(remote.shape, "triangle");
+            assert.equal(local.shape, "circle");
+            // Each shape at its own size, on whole pixels, in the same room.
+            assert.deepEqual(remote.dimensions, ["12px", "11px"]);
+            assert.deepEqual(local.dimensions, ["10px", "10px"]);
+            assert.deepEqual(remote.box, [8, 8]);
+            assert.deepEqual(local.box, [8, 8]);
+            // The form is a mask over the folder's color: a hole in it shows the row behind.
+            assert.match(remote.mask, /^url\("data:image\/svg\+xml,/);
+            assert.notEqual(remote.mask, local.mask, "each shape has its own masks");
+            assert.notEqual(remote.fill, "rgba(0, 0, 0, 0)");
+            assert.equal(remote.opacity, each.shape.endsWith("seen") ? "0.55" : "1");
+            assert.notEqual(remote.color, local.color);
+            forms.set(each.shape, remote.mask);
+        }
+
+        // Six forms for seven states: a failed session that was read keeps its cross, and only dims.
+        assert.equal(forms.get("failed seen"), forms.get("failed"));
+        assert.equal(new Set(forms.values()).size, 6);
+
+        // A computer someone chose a shape for: the session says it, and the mark follows. A shape this page does not
+        // know (a newer server's) is drawn as the default of its kind.
+        for (const [said, shape, dimensions] of [
+            ["star", "star", ["12px", "11px"]],
+            ["pill", "pill", ["12px", "7px"]],
+            ["tesseract", "triangle", ["12px", "11px"]],
+        ] as const) {
+            await show({ shape: "fresh", state: "done", unread: true }, said);
+            await until(async () => (await drawn(active)).shape === shape, `the ${said} mark`);
+
+            const chosen = await drawn(active);
+
+            assert.deepEqual(chosen.dimensions, dimensions);
+            assert.deepEqual(chosen.box, [8, 8]);
+            assert.equal(chosen.className, "state-mark remote fresh");
+            assert.equal(
+                (await drawn(other)).shape,
+                "circle",
+                "another computer's sessions keep theirs",
+            );
+        }
+
+        const colors = await inPage<{ actual: string[]; expected: string[] }>(`
         const { folderColor } = await import("/avatar.js");
         const palette = ["blue", "green", "magenta", "cyan", "orange", "fg-bright"];
         const inputs = [
@@ -952,15 +1019,17 @@ test("runner marks keep each state and the computer's folder color", real, async
         return JSON.stringify({ actual: inputs.map(([path, runner]) => folderColor(path, runner)), expected });
     `);
 
-    assert.deepEqual(colors.actual, colors.expected, "the cache keeps computers separate");
+        assert.deepEqual(colors.actual, colors.expected, "the cache keeps computers separate");
 
-    const tile = await inPage<{
-        shape: string;
-        dimensions: string[];
-        animation: string[];
-        corners: string[];
-        reduced: string;
-    }>(`
+        const tile = await inPage<{
+            className: string;
+            shape: string;
+            dimensions: string[];
+            animation: string[];
+            quarters: string[];
+            reduced: string;
+            still: string;
+        }>(`
         const { h, render } = await import("preact");
         const { AgentTile } = await import("/agent-tile.js");
         const host = document.body.appendChild(document.createElement("div"));
@@ -969,28 +1038,33 @@ test("runner marks keep each state and the computer's folder color", real, async
         try {
             render(h(AgentTile, {
                 agent: { conversationId: 99999, name: "Runner agent", state: "working" },
-                runner: "test-computer", folder: "var(--o-blue)", onActivate: () => {},
+                runner: "test-computer", shape: "hexagon", folder: "var(--o-blue)", onActivate: () => {},
             }), host);
             const mark = host.querySelector(".state-mark");
             const style = getComputedStyle(mark);
             const animation = mark.getAnimations({ subtree: true })[0];
             animation.pause();
-            const corners = [0, 500, 900].map((time) => {
+            const quarters = [0, 500, 900, 1300].map((time) => {
                 animation.currentTime = time;
-                return getComputedStyle(mark, "::before").transform;
+                return getComputedStyle(mark, "::before").clipPath;
             });
             const result = {
-                shape: mark.className,
+                className: mark.className,
+                shape: mark.dataset.computerShape,
                 dimensions: [style.width, style.height],
                 animation: [
                     getComputedStyle(mark, "::before").animationName,
                     getComputedStyle(mark, "::before").animationDuration,
                     getComputedStyle(mark, "::before").animationTimingFunction,
                 ],
-                corners,
+                quarters,
             };
             document.documentElement.dataset.motion = "reduced";
-            return JSON.stringify({ ...result, reduced: getComputedStyle(mark, "::before").animationName });
+            return JSON.stringify({
+                ...result,
+                reduced: getComputedStyle(mark, "::before").animationName,
+                still: getComputedStyle(mark, "::before").clipPath,
+            });
         } finally {
             render(null, host);
             host.remove();
@@ -1002,18 +1076,30 @@ test("runner marks keep each state and the computer's folder color", real, async
         }
     `);
 
-    assert.equal(tile.shape, "state-mark remote working");
-    assert.deepEqual(tile.dimensions, ["12px", "11px"]);
-    assert.deepEqual(tile.animation, ["state-corner", "1.2s", "steps(1)"]);
-    // The lit corner moves from the top to the bottom right and bottom left corners of the 12 × 11 triangle.
-    assert.deepEqual(tile.corners, [
-        "matrix(1, 0, 0, 1, 0, 0)",
-        "matrix(1, 0, 0, 1, 3.3, 6.16)",
-        "matrix(1, 0, 0, 1, -3.3, 6.16)",
-    ]);
-    assert.equal(tile.reduced, "none", "reduced motion holds the top corner lit");
-    await fresh();
-});
+        assert.equal(tile.className, "state-mark remote working");
+        assert.equal(tile.shape, "hexagon", "a subagent's tile has its session's computer's shape");
+        // The same size as in the list: a larger one would not sit on whole pixels.
+        assert.deepEqual(tile.dimensions, ["10px", "11px"]);
+        assert.deepEqual(tile.animation, ["state-quarter", "1.6s", "steps(1)"]);
+        // The lit quarter steps round the shape's center: top left, top right, bottom right, bottom left.
+        // A browser writes a zero inset as 0px or as 0%, by how it came to it: the same edge.
+        const insets = (clip: string) => clip.replace(/(?<![\d.])0(px|%)/g, "0");
+
+        assert.deepEqual(tile.quarters.map(insets), [
+            "inset(0 50% 50% 0)",
+            "inset(0 0 50% 50%)",
+            "inset(50% 0 0 50%)",
+            "inset(50% 50% 0 0)",
+        ]);
+        assert.equal(tile.reduced, "none");
+        assert.equal(
+            insets(tile.still),
+            "inset(0 50% 50% 0)",
+            "reduced motion holds the top left quarter lit",
+        );
+        await fresh();
+    },
+);
 
 test(
     "dragging the sidebar's edge changes nothing on the page's root until it ends",
@@ -1069,24 +1155,31 @@ test(
     },
 );
 
-test("another tab opens where the list was scrolled", real, async () => {
-    for (let count = 0; count < 30; count++) {
-        await newSession(app);
-    }
+test(
+    "each tab keeps its own scroll: another tab opens where it was, and coming back finds the first",
+    real,
+    async () => {
+        for (let count = 0; count < 30; count++) {
+            await newSession(app);
+        }
 
-    // A short window: a screenful is a few rows, and the list scrolls past them.
-    await fresh({ ...DESKTOP, height: 420 });
-    const scrolled = (to = "") =>
-        inPage<number>(
-            `const list = document.querySelector(".sidebar .session-items"); ${to} return JSON.stringify(list.scrollTop)`,
+        // A short window: a screenful is a few rows, and the list scrolls past them.
+        await fresh({ ...DESKTOP, height: 420 });
+        const scrolled = (to = "") =>
+            inPage<number>(
+                `const list = document.querySelector(".sidebar .session-items"); ${to} return JSON.stringify(list.scrollTop)`,
+            );
+
+        await until(
+            async () => (await scrolled("list.scrollTop = 600;")) === 600,
+            "the list scrolled",
         );
-
-    await until(async () => (await scrolled("list.scrollTop = 600;")) === 600, "the list scrolled");
-    await selectTab("Folders");
-    assert.equal(await scrolled(), 600, "Folders");
-    await selectTab("Recent");
-    assert.equal(await scrolled(), 600, "Recent");
-});
+        await selectTab("Folders");
+        assert.equal(await scrolled(), 0, "Folders opens at its own top");
+        await selectTab("Recent");
+        assert.equal(await scrolled(), 600, "Recent comes back where it was");
+    },
+);
 
 /** The labels of the open sheet's items, the sheet a long press opens. */
 const sheetItems = () =>
@@ -1114,14 +1207,14 @@ test(
 
         // A mouse over the row, on the desktop.
         await fresh();
-        const over = await inPage<{ x: number; y: number }>(`
-            const box = document.querySelector(${JSON.stringify(row(active))}).getBoundingClientRect();
-
-            return JSON.stringify({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
-        `);
-
-        await page.hover(over);
-        await new Promise((resolve) => setTimeout(resolve, 400));
+        await page.hover({ selector: row(active) });
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return Boolean(document.querySelector(${JSON.stringify(row(active) + ":hover")}))`,
+                ),
+            "the pointer is over the row",
+        );
         assert.deepEqual(
             { ...(await buttons()), rows: 0 },
             { extra: 0, rows: 0 },
@@ -1270,7 +1363,8 @@ test(
                 assert.ok(report.wide >= 44, `${what}: 44px wide`);
 
                 if (mobile) {
-                    assert.ok(report.hit >= 44, `${what}: a 44px hit area for a finger`);
+                    // 0.35's touch floor: the count is as tall as the row's line, at least 40px ("Keep a full tap").
+                    assert.ok(report.hit >= 40, `${what}: a 40px hit area for a finger`);
                 }
 
                 if (density === "tight" && !mobile) {
@@ -1279,23 +1373,22 @@ test(
             }
         }
 
-        // A tap expands the first 12 inline with a "+1,222 more" row that opens the full family index.
+        // A tap expands every child inline (0.35: no "+N more" row; the family's index has its own button).
         await fresh();
         await page.click({ selector: `${row(parent)} .session-fold` });
-        await page.waitFor({ selector: `${list} [data-family-open="more-${parent}"]` });
-        assert.equal(
-            await inPage<string>(
-                `return JSON.stringify(document.querySelector(${JSON.stringify(`${list} [data-family-open="more-${parent}"]`)}).textContent.trim())`,
-            ),
-            "+1,222 more",
+        await until(
+            async () =>
+                (await inPage<number>(
+                    `return JSON.stringify(document.querySelectorAll(${JSON.stringify(`${list} [data-linked-depth="1"]`)}).length)`,
+                )) === kids,
+            "every child shows",
         );
-        await page.click({ selector: `${list} [data-family-open="more-${parent}"]` });
-        await page.waitFor({ selector: ".family-explorer .session-row" });
         assert.equal(
-            await inPage<string>(
-                `return JSON.stringify(document.querySelector(".family-range").textContent)`,
+            await inPage<boolean>(
+                `return JSON.stringify(document.querySelector(${JSON.stringify(`${list} .family-more`)}) === null)`,
             ),
-            "1–12 of 1,234",
+            true,
+            "no more row",
         );
         await page.evaluate(`(await import("/theme.js")).setPrefs({ density: "comfortable" })`);
     },
@@ -1319,11 +1412,12 @@ test(
             localStorage.removeItem("pocket.narrowSidebar");
         `);
         await fresh();
+        // Not a width anyone chose: it is dropped, and today's usual width shows (saved only on a resize).
         assert.equal(
-            await inPage<number>(
-                `return JSON.stringify(JSON.parse(localStorage.getItem("pocket.appearance")).sidebarWidth)`,
+            await inPage<boolean>(
+                `return JSON.stringify("sidebarWidth" in JSON.parse(localStorage.getItem("pocket.appearance")))`,
             ),
-            312,
+            false,
             "0.31's usual width moves to today's",
         );
         await page.evaluate(`(await import("/theme.js")).setPrefs({ density: "comfortable" })`);

@@ -2,10 +2,11 @@
  * `/api`: the routes the web app calls. Each needs a signed-in person, and each but a GET needs the `X-Pocket` header,
  * which a form on another site cannot send. A conversation's routes are in `conversation-routes.ts`.
  */
-import { readdirSync, realpathSync, statSync } from "node:fs";
+import { type Dirent, readdirSync, realpathSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, networkInterfaces } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import QRCode from "qrcode";
 import { MAX_PEEKS } from "../app.ts";
 import { MAX_SEEN_ITEMS } from "../seen.ts";
@@ -22,13 +23,15 @@ import {
     quickTunnelHost,
     SIGN_IN_LINK_MS,
 } from "../auth.ts";
+import { isShapeId } from "../../../web/computer-shapes.js";
 import { inFolder, THIS_SERVER } from "../access.ts";
 import type { ComputerSettings, User } from "../config.ts";
 import { MAX_AVATAR, readAvatar } from "../avatars.ts";
 import { HttpError, optionalText } from "../errors.ts";
+import { isPrivateManagedWorktreePath } from "../file-policy.ts";
 import { isOwner, STARTS_AS } from "../roles.ts";
 import { isLocalRequest, withReveal } from "../local-browser.ts";
-import { machineRoots, parentFolder } from "../paths.ts";
+import { expandFolder, expandHome, machineRoots, parentFolder } from "../paths.ts";
 import { desktopTheme, wallpaperFile } from "../omarchy.ts";
 import { runningBoard, runningNow } from "../running.ts";
 import { serveImage } from "./assets.ts";
@@ -49,6 +52,162 @@ import { pushRoutes } from "./push-routes.ts";
 
 /** The most sessions one invite to chosen sessions gives. */
 const MAX_CHOSEN = 200;
+/** How long a symlink's target may take to answer before the folder picker leaves it out. */
+const SYMLINK_STAT_MS = 1000;
+
+/**
+ * Cap active OS symlink stats below Node's default 4-thread libuv pool so stuck mounts cannot
+ * starve server-wide async I/O. Timing out stops waiting, but cannot cancel an in-flight OS stat.
+ */
+const MAX_ACTIVE_SYMLINK_STATS = 2;
+
+type SymlinkStat = (target: string) => Promise<boolean>;
+
+interface PendingLink {
+    active: boolean;
+    waiters: Set<(isDir: boolean) => void>;
+}
+
+const defaultStatLink: SymlinkStat = (target) =>
+    stat(target).then(
+        (info) => info.isDirectory(),
+        () => false,
+    );
+
+function createLinkQueue(statLink: SymlinkStat) {
+    const pending = new Map<string, PendingLink>();
+    let active = 0;
+
+    const dispatch = (): void => {
+        for (const [target, entry] of pending) {
+            if (active >= MAX_ACTIVE_SYMLINK_STATS) {
+                return;
+            }
+
+            if (entry.active) {
+                continue;
+            }
+
+            entry.active = true;
+            active++;
+
+            void Promise.resolve()
+                .then(() => statLink(target))
+                .catch(() => false)
+                .then((isDir) => {
+                    active--;
+                    pending.delete(target);
+
+                    for (const notify of entry.waiters) {
+                        notify(isDir);
+                    }
+
+                    entry.waiters.clear();
+                    dispatch();
+                });
+        }
+    };
+
+    return (targets: string[], timeoutMs: number): Promise<Set<string>> =>
+        new Promise((resolve) => {
+            const dirs = new Set<string>();
+            const subs: [string, PendingLink, (isDir: boolean) => void][] = [];
+            let remaining = targets.length;
+            let done = false;
+
+            const finish = (): void => {
+                if (done) {
+                    return;
+                }
+
+                done = true;
+                clearTimeout(timer);
+
+                for (const [target, entry, onResult] of subs) {
+                    entry.waiters.delete(onResult);
+
+                    if (!entry.active && entry.waiters.size === 0) {
+                        pending.delete(target);
+                    }
+                }
+
+                resolve(dirs);
+            };
+
+            const timer = setTimeout(finish, timeoutMs);
+
+            timer.unref?.();
+
+            for (const target of targets) {
+                let entry = pending.get(target);
+
+                if (entry === undefined) {
+                    entry = { active: false, waiters: new Set() };
+                    pending.set(target, entry);
+                }
+
+                const onResult = (isDir: boolean): void => {
+                    if (isDir) {
+                        dirs.add(target);
+                    }
+
+                    if (--remaining === 0) {
+                        finish();
+                    }
+                };
+
+                entry.waiters.add(onResult);
+                subs.push([target, entry, onResult]);
+            }
+
+            dispatch();
+        });
+}
+
+const linkQueues = new WeakMap<SymlinkStat, ReturnType<typeof createLinkQueue>>();
+
+/**
+ * The folders inside `path`, with symlinks to folders too. A symlink's target may hang (a stale automount), which
+ * stopped the whole server when this was a synchronous stat; a target that takes too long is left out instead.
+ * `readDir` and `statLink` let a test give a hanging target.
+ */
+export async function listSubfolders(
+    path: string,
+    showHidden: boolean,
+    {
+        statLink = defaultStatLink,
+        readDir = () => readdirSync(path, { withFileTypes: true }),
+        timeoutMs = SYMLINK_STAT_MS,
+    }: {
+        statLink?: SymlinkStat;
+        readDir?: () => Dirent[];
+        timeoutMs?: number;
+    } = {},
+): Promise<{ name: string; path: string }[]> {
+    const visible = readDir().filter((entry) => showHidden || !entry.name.startsWith("."));
+    const linkTargets = visible
+        .filter((entry) => entry.isSymbolicLink())
+        .map((entry) => join(path, entry.name));
+    let linkDirs = new Set<string>();
+
+    if (linkTargets.length > 0) {
+        let queue = linkQueues.get(statLink);
+
+        if (queue === undefined) {
+            queue = createLinkQueue(statLink);
+            linkQueues.set(statLink, queue);
+        }
+
+        linkDirs = await queue(linkTargets, timeoutMs);
+    }
+
+    return visible
+        .filter((entry) =>
+            entry.isSymbolicLink() ? linkDirs.has(join(path, entry.name)) : entry.isDirectory(),
+        )
+        .map((entry) => ({ name: entry.name, path: join(path, entry.name) }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+}
 
 /** This machine's non-internal IPv4 addresses, for invite links other devices on its networks can open. */
 function lanAddresses(): string[] {
@@ -178,19 +337,19 @@ async function authenticatorRoute(
     const body = await readJson<{ code?: unknown } | null>(request);
 
     if (action === "confirm") {
-        app.confirmAuthenticator(user, sixDigits(body?.code));
+        app.accessChanges.confirmAuthenticator(user, sixDigits(body?.code));
 
         return status();
     }
 
     if (action === "remove") {
-        app.removeAuthenticator(
+        app.accessChanges.removeAuthenticator(
             user.id,
             user,
             body?.code === undefined ? undefined : sixDigits(body.code),
         );
         // A viewer now: what they had because they managed a computer is handed over before the answer.
-        await app.settle();
+        await app.accessChanges.settle();
 
         return status();
     }
@@ -223,7 +382,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
      * What an invite may grant (`access.ts` `mayInvite`): its maker's own sessions, or a folder's, for who may start
      * sessions on some computer; one session, for who may share it. An invite is always for someone new: one's own other device takes a device link (`me/device`).
      * Sessions its maker chose (`sessions`), for who may start sessions on some computer, and only sessions they may
-     * share (`access.ts` `mayShare`), judged again when it is used (`app.ts` `welcome`).
+     * share (`access.ts` `mayShare`), judged again when it is used (`access-changes.ts` `welcome`).
      */
     const inviteGrant = (
         user: User,
@@ -544,12 +703,12 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         // Who manages a person gives them one right, or takes it back: to link computers of their own, invite people,
-        // manage people, keep sessions warm, or chat with one person (`rights.ts`; `app.ts` `setRight` says who gives
+        // manage people, keep sessions warm, or chat with one person (`rights.ts`; `access-changes.ts` `setRight` says who gives
         // which).
         if (first === "users" && second !== undefined && third === "rights" && method === "POST") {
             const body = await readJson<{ right?: unknown; on?: unknown } | null>(request);
 
-            app.setRight(user, { person: second, right: body?.right, on: body?.on });
+            app.accessChanges.setRight(user, { person: second, right: body?.right, on: body?.on });
 
             return json(response, 200, { ok: true });
         }
@@ -755,6 +914,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         if (first === "logout" && method === "POST") {
+            // First: when this fails, they stay signed in and can try again.
             auth.endBrowserPush(user, request);
             // Another device of theirs has a token of its own, which ends with it. Their first one stays: it is all
             // that the link they signed in with carries.
@@ -769,7 +929,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         if (first === "users" && second !== undefined && third === "remove" && method === "POST") {
-            await app.removeUser(user, second);
+            await app.accessChanges.removeUser(user, second);
 
             return json(response, 200, { ok: true });
         }
@@ -781,14 +941,14 @@ export function createApi(options: HttpOptions, auth: Auth) {
             third === "authenticator" &&
             method === "DELETE"
         ) {
-            app.requireManages(user, second);
+            app.policy.requireManagePerson(user, app.config.userById(second));
 
             if (app.config.userById(second) === undefined) {
                 throw new HttpError(404, "No such person.");
             }
 
-            app.removeAuthenticator(second, user);
-            await app.settle();
+            app.accessChanges.removeAuthenticator(second, user);
+            await app.accessChanges.settle();
 
             return json(response, 200, app.people(user));
         }
@@ -811,25 +971,6 @@ export function createApi(options: HttpOptions, auth: Auth) {
                     ),
                 );
             }
-        }
-
-        // The sessions I start on one computer from now on, shared with this person or not.
-        if (
-            first === "users" &&
-            second !== undefined &&
-            third === "share-new" &&
-            fourth === undefined &&
-            method === "POST"
-        ) {
-            const body = await readJson<{ computer?: unknown; on?: unknown } | null>(request);
-
-            if (typeof body?.computer !== "string") {
-                throw new HttpError(400, "Send a computer id.");
-            }
-
-            app.setShareNew(user, body.computer, second, body.on);
-
-            return json(response, 200, app.commands.sharingWith(user, second));
         }
 
         // Chat with one person (`direct.ts`): only the two read it, and each asks as themselves, never for another.
@@ -865,9 +1006,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         if (first === "users" && second !== undefined && third === undefined && method === "POST") {
-            app.setAccess(user, second, await readJson(request));
+            // A refusal is thrown; then it waits until the work they may no longer steer has stopped.
+            await app.accessChanges.setAccess(user, second, await readJson(request));
             // Made a viewer, or limited to sessions: their charge of computers ends, and what they had by it moves on.
-            await app.settle();
+            await app.accessChanges.settle();
 
             return json(response, 200, app.people(user));
         }
@@ -1443,7 +1585,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         // Who may link computers: the owner, and the guests the owner lets (`access.ts` `mayLink`). Linking one again is
-        // its linker's.
+        // its linker's alone (`mayRelink`), not a manager's.
         if (first === "runners" && second === "code" && method === "POST") {
             if (!app.policy.mayLink(user)) {
                 throw new HttpError(403, "You do not have the Link runners permission.");
@@ -1453,7 +1595,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
             if (typeof body.runner === "string") {
                 app.runners.require(body.runner);
-                app.policy.requireManage(user, body.runner);
+                app.policy.requireRelink(user, body.runner);
             }
 
             return json(
@@ -1500,12 +1642,12 @@ export function createApi(options: HttpOptions, auth: Auth) {
             } | null>(request);
 
             if (typeof body?.person === "string" && typeof body.on === "boolean") {
-                await app.choosePerson(second, body.person, body.on, user);
+                await app.accessChanges.choosePerson(second, body.person, body.on, user);
             } else if (
                 Array.isArray(body?.users) &&
                 body.users.every((id) => typeof id === "string")
             ) {
-                await app.choosePeople(second, body.users as string[], user);
+                await app.accessChanges.choosePeople(second, body.users as string[], user);
             } else {
                 throw new HttpError(
                     400,
@@ -1523,9 +1665,9 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         /**
-         * A computer's browser settings: whether it uses the runner's network, and where downloads go there. Set by
-         * who is in charge. The runner gets its settings at once (`runner-settings`). This server's network is its
-         * own: only its downloads folder is kept, a folder on this machine.
+         * A computer's settings, set by who is in charge: its shape, Stop asking on new sessions, and browser
+         * settings. The runner gets its browser settings at once (`runner-settings`). This server's network is its
+         * own, and its downloads go to a folder on this machine.
          */
         if (
             first === "runners" &&
@@ -1541,9 +1683,41 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
             const body = await readJson<{
                 network?: unknown;
+                helpers?: unknown;
                 downloads?: unknown;
+                name?: unknown;
+                shape?: unknown;
+                stopAsking?: unknown;
             } | null>(request);
             const change: ComputerSettings = {};
+
+            // The shape its sessions are marked with: one of the shapes, or null for the default of its kind.
+            if (body?.shape !== undefined && body.shape !== null && !isShapeId(body.shape)) {
+                throw new HttpError(400, "shape must be one of the computer shapes, or null.");
+            }
+
+            if (body?.stopAsking !== undefined && typeof body.stopAsking !== "boolean") {
+                throw new HttpError(400, "stopAsking must be true or false.");
+            }
+
+            // This server's name: a string, or null to take it away. A linked computer is named when it is linked.
+            // Checked here and saved below, after everything else in the request was checked.
+            let name: string | null | undefined;
+
+            if (body?.name !== undefined) {
+                if (second !== THIS_SERVER) {
+                    throw new HttpError(400, "A linked computer is named when it is linked.");
+                }
+
+                if (
+                    body.name !== null &&
+                    (typeof body.name !== "string" || body.name.length > 200)
+                ) {
+                    throw new HttpError(400, "name must be a string, or null.");
+                }
+
+                name = body.name;
+            }
 
             if (second !== THIS_SERVER && body?.network !== undefined) {
                 if (typeof body.network !== "boolean") {
@@ -1551,6 +1725,14 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 }
 
                 change.network = body.network;
+            }
+
+            if (second !== THIS_SERVER && body?.helpers !== undefined) {
+                if (typeof body.helpers !== "boolean") {
+                    throw new HttpError(400, "helpers must be true or false.");
+                }
+
+                change.helpers = body.helpers;
             }
 
             if (body?.downloads !== undefined) {
@@ -1570,13 +1752,27 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 change.downloads = body.downloads;
             }
 
+            // First, since it alone can still refuse (a linked computer has the name): nothing is saved then.
+            if (name !== undefined) {
+                app.nameServer(user, name);
+            }
+
             app.config.setComputerSettings(second, change);
+
+            if (body?.shape !== undefined) {
+                app.config.setComputerShape(second, body.shape as string | null);
+            }
+
+            if (body?.stopAsking !== undefined) {
+                app.config.setStopAsking(second, body.stopAsking);
+            }
 
             if (second !== THIS_SERVER) {
                 app.runners.link(second).sendSettings();
                 app.runners.changed();
             }
 
+            // Also sends every session list again: each session says its computer's shape (`computerShape`).
             app.accessChanged();
 
             return json(
@@ -1600,7 +1796,12 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 throw new HttpError(400, "Send person and folders, a list of paths.");
             }
 
-            await app.giveFolders(user, second, body.person, body.folders as string[]);
+            await app.accessChanges.giveFolders(
+                user,
+                second,
+                body.person,
+                body.folders as string[],
+            );
 
             return json(
                 response,
@@ -1611,7 +1812,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
             );
         }
 
-        // One folder on a computer is given to one person, or taken back (`app.ts` `giveFolder`): by who is in charge
+        // One folder on a computer is given to one person, or taken back (`access-changes.ts` `giveFolder`): by who is in charge
         // there, or by someone who gives a folder that was given to them (`access.ts` `mayGiveFolder`).
         if (first === "runners" && second !== undefined && third === "give" && method === "POST") {
             const body = await readJson<{
@@ -1620,7 +1821,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 on?: unknown;
             } | null>(request);
 
-            await app.giveFolder(user, second, body?.person, body?.folder, body?.on);
+            await app.accessChanges.giveFolder(user, second, body?.person, body?.folder, body?.on);
 
             return json(response, 200, { ok: true });
         }
@@ -1672,7 +1873,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, await app.projectsOn(user, second));
         }
 
-        // What one person has of one folder on a computer, as one level (`app.ts` `setFolderLevel`): none, start, past,
+        // What one person has of one folder on a computer, as one level (`access-changes.ts` `setFolderLevel`): none, start, past,
         // new, or all. Who is in charge there sets any; someone who passes on what they were given, what was theirs to give.
         if (first === "runners" && second !== undefined && third === "level" && method === "POST") {
             const body = await readJson<{
@@ -1681,7 +1882,13 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 level?: unknown;
             } | null>(request);
 
-            await app.setFolderLevel(user, second, body?.person, body?.folder, body?.level);
+            await app.accessChanges.setFolderLevel(
+                user,
+                second,
+                body?.person,
+                body?.folder,
+                body?.level,
+            );
 
             // Who set it on a folder they gave, and is not in charge there, has no view of the computer.
             return json(
@@ -1695,7 +1902,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
             );
         }
 
-        // One chosen person sees every session in one of their folders on a computer, or no longer (`app.ts` `seeFolder`).
+        // One chosen person sees every session in one of their folders on a computer, or no longer (`access-changes.ts` `seeFolder`).
         if (first === "runners" && second !== undefined && third === "sees" && method === "POST") {
             const body = await readJson<{
                 person?: unknown;
@@ -1703,7 +1910,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 on?: unknown;
             } | null>(request);
 
-            await app.seeFolder(user, second, body?.person, body?.folder, body?.on);
+            await app.accessChanges.seeFolder(user, second, body?.person, body?.folder, body?.on);
 
             // Who set it on a folder they gave, and is not in charge there, has no view of the computer.
             return json(
@@ -1718,7 +1925,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         // One chosen person may take the wheel from a driver on a computer, allow their own calls there, or share what
-        // they were given there, or no longer (`app.ts` `setRight`).
+        // they were given there, or no longer (`access-changes.ts` `setRight`).
         if (
             first === "runners" &&
             second !== undefined &&
@@ -1731,14 +1938,14 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 on?: unknown;
             } | null>(request);
 
-            app.setRight(user, {
+            app.accessChanges.setRight(user, {
                 computer: second,
                 person: body?.person,
                 right: body?.right,
                 on: body?.on,
             });
             // Manage this computer taken back: what they had there by it alone is handed over before the answer.
-            await app.settle();
+            await app.accessChanges.settle();
 
             return json(
                 response,
@@ -1782,6 +1989,22 @@ export function createApi(options: HttpOptions, auth: Auth) {
             });
         }
 
+        if (first === "worktree-preview" && second === undefined && method === "GET") {
+            const gone = new AbortController();
+
+            response.on("close", () => gone.abort());
+
+            return json(
+                response,
+                200,
+                await app.commands.previewWorktree(
+                    user,
+                    url.searchParams.get("cwd") ?? undefined,
+                    gone.signal,
+                ),
+            );
+        }
+
         if (first === "sessions" && second === undefined && method === "POST") {
             const controller = new AbortController();
 
@@ -1797,6 +2020,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 worktree?: unknown;
                 runner?: unknown;
                 extraFolders?: unknown;
+                otherComputers?: unknown;
             }>(request);
 
             return json(
@@ -1804,6 +2028,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 200,
                 await app.commands.createSession(user, body, {
                     extraFolders: body.extraFolders,
+                    otherComputers: body.otherComputers,
                     signal: controller.signal,
                 }),
             );
@@ -1832,7 +2057,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
             });
         }
 
-        // Who is in charge of a session's computer takes that one session from one person (`app.ts` `revokeSession`).
+        // Who is in charge of a session's computer takes that one session from one person (`access-changes.ts` `revokeSession`).
         if (
             first === "sessions" &&
             second !== undefined &&
@@ -1841,7 +2066,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
         ) {
             const body = await readJson<{ person?: unknown } | null>(request);
 
-            await app.revokeSession(user, conversationId(second), body?.person);
+            await app.accessChanges.revokeSession(user, conversationId(second), body?.person);
 
             return json(response, 200, { ok: true });
         }
@@ -1938,25 +2163,55 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 given?.some((each) => inFolder(realpathOrSelf(homedir()), each)) === true;
             const requested =
                 given !== undefined && asked === "~" && !homeIsTheirs ? (given[0] ?? asked) : asked;
-            // Its real path, links followed: what the folders given are compared with, and what a session is saved by.
-            const path = app.workspace.checkDirectory(requested);
-
             // Someone given folders browses inside them only: anywhere else, the picker lists the folders given.
-            if (given !== undefined && !given.some((each) => inFolder(path, each))) {
-                return json(response, 200, {
-                    ...givenListing(given),
+            const outside = (real: string) =>
+                given !== undefined && !given.some((each) => inFolder(real, each));
+            const theirs = () =>
+                json(response, 200, {
+                    ...givenListing(given!),
                     recent: app
                         .recentFolders(user, undefined)
                         .filter((each) => app.policy.mayUseFolder(user, THIS_SERVER, each)),
                 });
+
+            // Asked before the folder is checked, of its real path as far as it can be read (`~` expanded, as
+            // `checkDirectory` does), so a path outside them that is not there, a file, and a folder all get the same
+            // answer: nothing is learned of what is outside.
+            if (
+                outside(
+                    realpathOrSelf(
+                        resolve(expandFolder(requested.trim() === "" ? "~" : requested.trim())),
+                    ),
+                )
+            ) {
+                return theirs();
+            }
+
+            // Its real path, links followed: what the folders given are compared with, and what a session is saved by.
+            const path = app.workspace.checkDirectory(requested);
+
+            // Inside a given folder by its path, but not once read (a link in it changed meanwhile): the same answer.
+            if (outside(path)) {
+                return theirs();
             }
 
             const showHidden = url.searchParams.get("hidden") === "1";
-            const dirs: { name: string; path: string }[] = [];
-            let entries;
+            const privateCheck = isOwner(user)
+                ? undefined
+                : {
+                      canonicalDataDir: app.canonicalDataDir,
+                      managedStorage: app.managedStorage,
+                      worktreesDir: app.worktreesDir,
+                  };
+
+            if (privateCheck !== undefined && isPrivateManagedWorktreePath(path, privateCheck)) {
+                throw new HttpError(403, "That folder is private to the owner.");
+            }
+
+            let dirs;
 
             try {
-                entries = readdirSync(path, { withFileTypes: true });
+                dirs = await listSubfolders(path, showHidden);
             } catch (error) {
                 const code = (error as NodeJS.ErrnoException).code;
 
@@ -1967,27 +2222,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 throw error;
             }
 
-            for (const entry of entries) {
-                if (!showHidden && entry.name.startsWith(".")) {
-                    continue;
-                }
-
-                let isDir = entry.isDirectory();
-
-                if (entry.isSymbolicLink()) {
-                    try {
-                        isDir = statSync(join(path, entry.name)).isDirectory();
-                    } catch {
-                        isDir = false;
-                    }
-                }
-
-                if (isDir) {
-                    dirs.push({ name: entry.name, path: join(path, entry.name) });
-                }
+            if (privateCheck !== undefined) {
+                dirs = dirs.filter((dir) => !isPrivateManagedWorktreePath(dir.path, privateCheck));
             }
 
-            dirs.sort((a, b) => a.name.localeCompare(b.name));
             // The folders of this person's newest sessions here: another computer's folders are not on this one.
             const recent = app
                 .recentFolders(user, undefined)
@@ -2017,6 +2255,17 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 throw new HttpError(400, "Name the folder to make.");
             }
 
+            if (
+                !isOwner(user) &&
+                isPrivateManagedWorktreePath(expandHome(body.path.trim()), {
+                    canonicalDataDir: app.canonicalDataDir,
+                    managedStorage: app.managedStorage,
+                    worktreesDir: app.worktreesDir,
+                })
+            ) {
+                throw new HttpError(403, "That folder is private to the owner.");
+            }
+
             return json(response, 200, { path: app.workspace.makeFolder(user, body.path) });
         }
 
@@ -2028,6 +2277,9 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 subagentModels?: unknown;
                 limitWaitHours?: unknown;
                 classifierModel?: unknown;
+                worktreesEnabled?: unknown;
+                worktreeCleanupOnComplete?: unknown;
+                worktreeCleanupDelayHours?: unknown;
             }>(request);
 
             // One at a time: a second that fails must not leave the first changed.
@@ -2039,6 +2291,9 @@ export function createApi(options: HttpOptions, auth: Auth) {
                     body.subagentModels,
                     body.limitWaitHours,
                     body.classifierModel,
+                    body.worktreesEnabled,
+                    body.worktreeCleanupOnComplete,
+                    body.worktreeCleanupDelayHours,
                 ].filter((value) => value !== undefined).length > 1
             ) {
                 throw new HttpError(400, "Change one setting at a time.");
@@ -2072,6 +2327,18 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 await app.setDefaultModel(user, body.defaultModel);
             }
 
+            if (body.worktreesEnabled !== undefined) {
+                await app.setWorktreesEnabled(user, body.worktreesEnabled);
+            }
+
+            if (body.worktreeCleanupOnComplete !== undefined) {
+                await app.setWorktreeCleanupOnComplete(user, body.worktreeCleanupOnComplete);
+            }
+
+            if (body.worktreeCleanupDelayHours !== undefined) {
+                await app.setWorktreeCleanupDelayHours(user, body.worktreeCleanupDelayHours);
+            }
+
             return json(response, 200, { ok: true });
         }
 
@@ -2086,12 +2353,13 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, app.keepWarm.overview(user));
         }
 
-        // The classifier models the owner may choose, from providers they signed in to (plus installed Pulse Nano).
+        // The classifier models to choose from, of providers signed in to (plus installed Pulse Nano); for who manages
+        // this server (checked in `app.ts`).
         if (first === "classifier-models" && second === undefined && method === "GET") {
             return json(response, 200, app.classifierModels(user));
         }
 
-        // Optional local Pulse Nano classifier bundle status, on-demand download, and removal (owner-only).
+        // Optional local Pulse Nano classifier bundle status, on-demand download, and removal (checked in `app.ts`).
         if (first === "classifier" && second === "local") {
             if (third === undefined && method === "GET") {
                 return json(response, 200, app.localClassifierStatus(user));
@@ -2112,6 +2380,15 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
             return json(response, 200, {
                 subagentModels: await app.allowSubagentModel(user, body.model, body.allowed),
+            });
+        }
+
+        // Optional per-model auto-compaction context token threshold for ordinary sessions (owner-only).
+        if (first === "model-auto-compact" && second === undefined && method === "POST") {
+            const body = await readJson<{ model?: unknown; tokens?: unknown }>(request);
+
+            return json(response, 200, {
+                modelAutoCompactAt: await app.setModelAutoCompactAt(user, body.model, body.tokens),
             });
         }
 
@@ -2245,6 +2522,30 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
         if (
             first === "providers" &&
+            second === "accounts" &&
+            third === undefined &&
+            method === "GET"
+        ) {
+            app.policy.requireManagesServer(user);
+
+            return json(response, 200, await app.providers.accountRows());
+        }
+
+        if (
+            first === "providers" &&
+            second === "accounts" &&
+            third !== undefined &&
+            fourth === undefined &&
+            method === "DELETE"
+        ) {
+            app.policy.requireManagesServer(user);
+            await app.providers.removeAccount(third);
+
+            return json(response, 200, { ok: true });
+        }
+
+        if (
+            first === "providers" &&
             second !== undefined &&
             third === "login" &&
             method === "POST"
@@ -2256,7 +2557,8 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 flowId: app.providers.startLogin(
                     user,
                     second,
-                    body.type === "oauth" ? "oauth" : "api_key",
+                    body.type === "oauth" || body.type === "add_account" ? "oauth" : "api_key",
+                    body.type === "add_account",
                 ),
             });
         }

@@ -228,10 +228,10 @@ test("on a runner someone else linked, its linker gives the rights, and the owne
     assert.equal(app.policy.allowsOwn(host, THIS_SERVER), false);
 
     // No longer chosen there, the owner holds nothing there; chosen again, still nothing.
-    await app.choosePerson(laptop, owner(app).id, false);
+    await app.accessChanges.choosePerson(laptop, owner(app).id, false);
     assert.equal(app.config.runnerById(laptop)?.rights?.allows, undefined);
     assert.equal(app.policy.allowsOwn(owner(app), laptop), false);
-    await app.choosePerson(laptop, owner(app).id, true);
+    await app.accessChanges.choosePerson(laptop, owner(app).id, true);
     assert.equal(app.policy.allowsOwn(owner(app), laptop), false);
 });
 
@@ -261,7 +261,7 @@ test("take turns: a user takes the wheel from a driver who is here only once who
             message: "Only the driver can hand over the wheel",
         });
 
-        app.setRight(owner(app), {
+        app.accessChanges.setRight(owner(app), {
             computer: THIS_SERVER,
             person: alex.id,
             right: "wheel",
@@ -289,7 +289,7 @@ test("take turns: a user takes the wheel from a driver who is here only once who
         // Taken back: as before.
         await app.collab.turns(id, bea, { action: "on" });
         await until(() => driver()?.driver === bea.id, "Bea to drive a last time");
-        app.setRight(owner(app), {
+        app.accessChanges.setRight(owner(app), {
             computer: THIS_SERVER,
             person: alex.id,
             right: "wheel",
@@ -322,7 +322,7 @@ test("with approvals that need someone else, a user allows their own call only o
         });
 
         // The other right does not count for it.
-        app.setRight(owner(app), {
+        app.accessChanges.setRight(owner(app), {
             computer: THIS_SERVER,
             person: alex.id,
             right: "wheel",
@@ -330,7 +330,7 @@ test("with approvals that need someone else, a user allows their own call only o
         });
         await assert.rejects(app.answerApproval(first.request.id, true, alex), { status: 403 });
 
-        app.setRight(owner(app), {
+        app.accessChanges.setRight(owner(app), {
             computer: THIS_SERVER,
             person: alex.id,
             right: "allows",
@@ -348,14 +348,14 @@ test("with approvals that need someone else, a user allows their own call only o
         assert.equal(await app.answerApproval(second.request.id, true, alex), true);
         await second.answered;
 
-        // Unknown requesters must fail closed, even when the owner or a manager answers.
+        // A call nobody is known to have asked for is nobody's to allow, right or no right, in charge or not.
         const quiet = await newSession(app);
         const third = ask(quiet, "rm -rf cache");
 
         assert.equal(app.approvals.forConversation(quiet)[0]?.requestedBy, undefined);
 
-        for (const approver of [alex, owner(app)]) {
-            await assert.rejects(app.answerApproval(third.request.id, true, approver), {
+        for (const each of [alex, owner(app)]) {
+            await assert.rejects(app.answerApproval(third.request.id, true, each), {
                 status: 403,
                 message: "Nobody is known to have asked for this call. It can only be declined.",
             });
@@ -364,34 +364,37 @@ test("with approvals that need someone else, a user allows their own call only o
         assert.equal(await app.answerApproval(third.request.id, false, owner(app)), true);
         assert.equal((await third.answered).allow, false);
 
+        // A manager of this server is in charge here: they allow their own call, as the owner does.
         const mona = await person("Mona", "guest");
+
+        await sayAs(mona, quiet, "clear the logs");
+
         const unasked = ask(quiet, "rm -rf logs");
 
+        assert.equal(app.approvals.forConversation(quiet)[0]?.requestedBy, mona.id);
         await assert.rejects(app.answerApproval(unasked.request.id, true, mona), { status: 403 });
-        await app.choosePerson(THIS_SERVER, mona.id, true);
-        app.setRight(owner(app), {
+        await app.accessChanges.choosePerson(THIS_SERVER, mona.id, true);
+        app.accessChanges.setRight(owner(app), {
             person: mona.id,
             right: "manages",
             on: true,
             computer: THIS_SERVER,
         });
-        const manager = app.config.userById(mona.id)!;
-
-        await assert.rejects(app.answerApproval(unasked.request.id, true, manager), {
-            status: 403,
-        });
-        assert.equal(await app.answerApproval(unasked.request.id, false, manager), true);
-        assert.deepEqual(await unasked.answered, { allow: false, by: "Mona" });
-        app.setRight(owner(app), {
+        assert.equal(
+            await app.answerApproval(unasked.request.id, true, app.config.userById(mona.id)!),
+            true,
+        );
+        assert.deepEqual(await unasked.answered, { allow: true, by: "Mona" });
+        app.accessChanges.setRight(owner(app), {
             person: mona.id,
             right: "manages",
             on: false,
             computer: THIS_SERVER,
         });
-        await app.settle();
+        await app.accessChanges.settle();
 
         // Taken back: as before.
-        app.setRight(owner(app), {
+        app.accessChanges.setRight(owner(app), {
             computer: THIS_SERVER,
             person: alex.id,
             right: "allows",
@@ -417,15 +420,30 @@ test("with approvals that need someone else, a user allows their own call only o
 });
 
 test("no longer chosen for a computer, a person keeps no right there, also when chosen again; a removed person none anywhere", async () => {
-    app.setRight(owner(app), { computer: THIS_SERVER, person: alex.id, right: "wheel", on: true });
-    app.setRight(owner(app), { computer: THIS_SERVER, person: alex.id, right: "allows", on: true });
-    app.setRight(owner(app), { computer: THIS_SERVER, person: bea.id, right: "wheel", on: true });
+    app.accessChanges.setRight(owner(app), {
+        computer: THIS_SERVER,
+        person: alex.id,
+        right: "wheel",
+        on: true,
+    });
+    app.accessChanges.setRight(owner(app), {
+        computer: THIS_SERVER,
+        person: alex.id,
+        right: "allows",
+        on: true,
+    });
+    app.accessChanges.setRight(owner(app), {
+        computer: THIS_SERVER,
+        person: bea.id,
+        right: "wheel",
+        on: true,
+    });
     assert.deepEqual(app.config.server.rights?.wheel, [alex.id, bea.id]);
 
-    await app.choosePerson(THIS_SERVER, alex.id, false);
+    await app.accessChanges.choosePerson(THIS_SERVER, alex.id, false);
     assert.deepEqual(app.config.server.rights?.wheel, [bea.id], "Bea's stays");
     assert.equal(app.config.server.rights?.allows, undefined);
-    await app.choosePerson(THIS_SERVER, alex.id, true);
+    await app.accessChanges.choosePerson(THIS_SERVER, alex.id, true);
     assert.equal(app.policy.overridesTurns(alex, THIS_SERVER), false);
     assert.equal(app.policy.allowsOwn(alex, THIS_SERVER), false);
 
@@ -435,6 +453,6 @@ test("no longer chosen for a computer, a person keeps no right there, also when 
     app.config.giveRole(bea.id, "guest");
     assert.equal(app.policy.overridesTurns(bea, THIS_SERVER), true);
 
-    await app.removeUser(owner(app), bea.id);
+    await app.accessChanges.removeUser(owner(app), bea.id);
     assert.equal(app.config.server.rights?.wheel, undefined);
 });

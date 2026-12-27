@@ -227,4 +227,60 @@ describe("undoing the last message", () => {
         assert.equal(meta(undone.body.id)?.sharedWith, undefined);
         assert.ok(!listed(viewer).includes(String(undone.body.id)));
     });
+
+    it("keeps when the session was made, so the people who see it by its folder stay the same", async () => {
+        // Two people with the session's folder, and nothing shared with either: one sees the sessions made in it up to
+        // a time (Current sessions), the other the sessions made in it from that time on (New sessions).
+        const current = person("Current sessions", "guest");
+        const later = person("New sessions", "guest");
+        const id = await newSession(app);
+        const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+        await say(app, id, "something to take back");
+        app.config.setUsers(THIS_SERVER, [
+            ...(app.config.server.users ?? []),
+            current.id,
+            later.id,
+        ]);
+        // A session is made in one millisecond and a level set in a later one, so the time between them is the level's.
+        await pause();
+
+        for (const [each, level] of [
+            [current, "past"],
+            [later, "new"],
+        ] as const) {
+            app.config.updateUser(each.id, { approvalDays: 0 });
+            app.config.setFolderLevel(THIS_SERVER, each.id, work, level, Date.now(), owner(app).id);
+        }
+
+        app.accessChanged();
+        approveSession(app, id, current);
+        assert.equal(app.canSee(current, id), true, "made before that time: theirs to see");
+        assert.equal(app.canSee(later, id), false, "made before that time: not theirs");
+        await pause();
+
+        // The one who has it by its folder takes the message back, and is shown the session in its place.
+        const undone = await call<{ id: number }>(current, `sessions/${id}/undo`, {
+            entryId: await lastPrompt(id),
+        });
+
+        assert.equal(undone.status, 200);
+
+        const next = undone.body.id as unknown as ConversationId;
+
+        assert.equal(meta(next)?.createdAt, meta(id)?.createdAt, "made when the session was");
+        assert.equal(app.canSee(current, next), true, "who had it by its folder still has it");
+        assert.ok(listed(current).includes(String(next)));
+        assert.equal(app.canSee(later, next), false, "and nobody new reads its history");
+        assert.ok(!listed(later).includes(String(next)));
+
+        // A copy is a new session, made now: in that folder it is the second person's to see, and not the first's.
+        await pause();
+
+        const copy = await app.commands.fork(next, owner(app), {});
+
+        assert.ok(meta(copy.id)!.createdAt > meta(next)!.createdAt, "a copy is made now");
+        assert.equal(app.canSee(later, copy.id), true);
+        assert.equal(app.canSee(current, copy.id), false);
+    });
 });

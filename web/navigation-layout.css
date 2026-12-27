@@ -26,6 +26,8 @@
 
 .navigation-trigger[aria-expanded="true"] {
     border-color: var(--accent-line);
+    background: var(--accent-soft);
+    color: var(--accent);
 }
 
 @container topbar (max-width: 477px) {
@@ -89,6 +91,15 @@
         border-left: 0;
         border-right: 1px solid var(--line);
     }
+    /* Only floating navigation reaches the cutout. The rail owns the left inset from 960px. */
+    .sheet-host[data-navigation="over"][data-navigation-side="left"] .sheet {
+        width: calc(var(--navigation-width) + var(--inset-l));
+        padding-left: var(--inset-l);
+    }
+    .sheet-host[data-navigation="over"][data-navigation-side="right"] .sheet {
+        width: calc(var(--navigation-width) + env(safe-area-inset-right));
+        padding-right: env(safe-area-inset-right);
+    }
     .sheet-host[data-navigation] .sheet-body {
         flex: 1;
     }
@@ -125,15 +136,14 @@
 /* Keep the desktop rail uncovered when a left-side navigation drawer floats over the workspace. */
 @media (min-width: 960px) {
     .sheet-host[data-navigation="over"][data-navigation-side="left"] .overlay {
-        left: calc(var(--place-rail-width, 56px) + env(safe-area-inset-left));
+        left: calc(var(--place-rail-width) + env(safe-area-inset-left));
     }
 
     :root[data-tiling="on"]
         .sheet-host[data-navigation="over"][data-navigation-side="left"]
         .overlay {
         left: calc(
-            var(--place-rail-width, 56px) + var(--gap-out) + env(safe-area-inset-left) + 2 *
-                var(--border)
+            var(--place-rail-width) + var(--gap-out) + env(safe-area-inset-left) + 2 * var(--border)
         );
     }
 }
@@ -171,4 +181,34 @@
 
 .sidebar-clip > .sheet-host[data-navigation="sidebar"] .sheet-body {
     flex: 1;
+}
+
+.sheet-host[data-navigation="sidebar"] .grouped-menu:not(:has(.sheet-back)) .sheet-head {
+    min-height: calc(46px + 12px * var(--space-y));
+    padding-block: calc(10px * var(--space-y));
+}
+
+.sheet-host[data-navigation="sidebar"] .grouped-menu:not(:has(.sheet-back)) .sheet-eyebrow {
+    display: none;
+}
+
+.sheet-host[data-navigation="sidebar"] .grouped-menu:not(:has(.sheet-back)) .sheet-head h2 {
+    grid-row: 1 / 3;
+    font-size: 18px;
+    letter-spacing: -0.02em;
+}
+
+.sheet-host[data-navigation="sidebar"] .navigation-keys {
+    padding: calc(12px * var(--space-y)) var(--menu-pad);
+    border-top: 1px solid var(--hair);
+}
+
+/* Move the destination, not the viewport or its scroll position. The rail stays under the pointer. */
+.sidebar-clip > .sessions,
+.sheet-host[data-navigation="sidebar"]:not(.leaving) :is(.sheet-body, .sheet-head h2) {
+    animation: switch-view 240ms var(--ease-out);
+}
+
+.sidebar-clip > .sessions {
+    --switch-from: -12px;
 }

@@ -6,7 +6,7 @@
  *
  * The functions here are for code with no policy at hand: the record keeper, a default used when no policy is given
  * (`auth.ts`, `runners.ts`, `approval-methods.ts`, `extension-web.ts`), the sign-in pages, and the code that checks a
- * role a page asked for (`app.ts` `setAccess`). They read the record they are given, which may be stale: where it
+ * role a page asked for (`access-changes.ts` `setAccess`). They read the record they are given, which may be stale: where it
  * matters, ask the policy, which reads the current one.
  *
  * A role is written in one place: `config.ts` `giveRole`, `pauseUser`, and `resumeUser`, and `addUser` for a new person.
@@ -26,6 +26,12 @@ export type GivenRole = Exclude<Role, "owner">;
  * authenticator, from who manages them (`config.ts` `giveRole`).
  */
 export const STARTS_AS: GivenRole = "viewer";
+
+/**
+ * The role of an actor who is no person of this server (someone who answers a card through a chat connector,
+ * `surfaces/relay.ts` `relayActor`): the least there is. It is never written to a record.
+ */
+export const LEAST_ROLE: GivenRole = "viewer";
 
 /** Is `value` a role a person can be given. */
 export function isGivenRole(value: unknown): value is GivenRole {

@@ -4,6 +4,7 @@
  */
 import { getAgentDir, type ProviderConfig } from "@earendil-works/pi-coding-agent";
 import type { ConversationId, Registry } from "@earendil-works/pi-durable";
+import { computerLines, placeFor } from "../agent-computers.ts";
 import type { PocketApp } from "../app.ts";
 import { classifyThrough } from "../classify.ts";
 import { ask, browserFor } from "../extension-points.ts";
@@ -75,6 +76,11 @@ export function createPocketHost(
         registerWorkspaceProvider: (scheme, provider) =>
             app.registerWorkspaceProvider(scheme, provider),
         registerPiSessionCompanion: (companion) => app.piSessions.registerCompanion(companion),
+        placeSubagent: (source, requester, request, signal) =>
+            placeFor(app, source, requester, request, signal),
+        computerLines: (source) => computerLines(app, source),
+        otherComputers: (conversationId) => app.otherComputers(conversationId),
+        computersLine: (conversationId) => app.computersLine(conversationId),
         shapeModelRequests: (shape) => {
             internal.shapers.push(shape);
 
@@ -114,6 +120,7 @@ export function createPocketHost(
         alertOwner: (conversationId, title, body) =>
             app.alerts.ownerAlert(conversationId, title, body),
         heldBack: (conversationId) => app.spend.heldBack(conversationId),
+        stopGate: (tx, conversationId) => app.commands.gate(tx, conversationId),
         inbox: Object.freeze({
             deliver: (target: ConversationId, delivery: InboxDelivery) =>
                 app.inbox.deliver(target, delivery),
@@ -139,6 +146,7 @@ export function createPocketHost(
         watches: app.watches,
         repoWatches: app.repoWatches,
         memory: app.memory,
+        transcriptRecall: app.transcriptRecall,
         surfaces: Object.freeze({
             prepare: (id: ConversationId, surface: string, where: SurfaceWhere) =>
                 prepareRelay(app, id, surface, where),

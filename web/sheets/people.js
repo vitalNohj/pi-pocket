@@ -15,6 +15,7 @@ import {
     notify,
     openSheet,
     serverClockOffset,
+    serverTitle,
     signOut,
     store,
 } from "../store.js";
@@ -97,7 +98,7 @@ const cancelInvite = (invite) => {
 /** A computer's name, for the heads of the custom invite's chooser: This server, or a linked one's. */
 const computerName = (runner) =>
     runner === null
-        ? "This server"
+        ? serverTitle()
         : (store.state.runners.find((each) => each.id === runner)?.name ??
           store.state.sessions.find((each) => each.runner === runner && each.runnerName)
               ?.runnerName ??
@@ -607,7 +608,7 @@ export function InviteSheet({ session = null }) {
         }
         ${
             invite
-                ? html`<${InviteShown} invite=${invite} />`
+                ? html`<${InviteShown} key=${invite.code} invite=${invite} />`
                 : failed
                   ? html`<p class="muted small">
                         ${`No invite yet. Tap ${custom ? "Make invite" : "New invite"} to try again.`}
@@ -616,13 +617,19 @@ export function InviteSheet({ session = null }) {
                     ? html`<${Loader} label="Making an invite" />`
                     : null
         }
-        ${!custom && html`<button class="button wide" onClick=${create}>New invite</button>`}
+        ${
+            !custom &&
+            html`<button class="button wide" disabled=${!invite && !failed} onClick=${() => create()}>
+                New invite
+            </button>`
+        }
         ${
             collab() &&
             html`<p class="muted small">
                 Your own device? Use Sign in another device on your page in People.
             </p>`
         }
+
     <//>`;
 }
 
@@ -631,7 +638,19 @@ export function InviteSheet({ session = null }) {
  * link. `code`: what the code is called; `again`: what to make once other devices can get in.
  */
 function InviteShown({ invite, code = "Invite code", again = "invite" }) {
-    return html`<div class="invite">
+    const codeBlock = useRef(null);
+
+    // A new code scrolls into view, so a short screen shows it without a hunt.
+    useEffect(() => {
+        if (invite.code) {
+            codeBlock.current?.scrollIntoView({
+                block: "nearest",
+                behavior: document.documentElement.dataset.motion === "reduced" ? "auto" : "smooth",
+            });
+        }
+    }, [invite.code]);
+
+    return html`<div class="invite invite-appear">
         ${
             invite.local &&
             html`<div class="error-box">
@@ -640,11 +659,15 @@ function InviteShown({ invite, code = "Invite code", again = "invite" }) {
         }
         <div class="invite-details">
             <div class="qr" dangerouslySetInnerHTML=${{ __html: invite.svg }}></div>
-            <div class="invite-code">
+            <p class="invite-ready" role="status">
+                ${`${again === "invite" ? "Invite" : "Sign-in link"} ready, code ${invite.code.split("").join(" ")}. Copy is below.`}
+            </p>
+            <div class="invite-code" ref=${codeBlock}>
                 <div class="invite-code-head">
                     <span>${code}</span>
                     <button
-                        class="link small"
+                        class="link small invite-code-copy"
+                        aria-label=${`Copy the ${code.toLowerCase()}`}
                         onClick=${() =>
                             copyText(invite.code).then(
                                 () => notify("info", "Code copied."),
@@ -668,6 +691,7 @@ function InviteShown({ invite, code = "Invite code", again = "invite" }) {
             <input
                 class="mono"
                 readonly
+                aria-label=${again === "invite" ? "Invite link" : "Sign-in link"}
                 value=${invite.url}
                 onFocus=${(event) => event.currentTarget.select()}
             />
@@ -684,11 +708,25 @@ function InviteShown({ invite, code = "Invite code", again = "invite" }) {
         </div>
         ${
             invite.alternatives?.length > 0 &&
-            html`<p class="muted small">
-                Also reachable at: ${invite.alternatives.map(
-                    (url) => html`<span class="mono">${url} </span>`,
+            html`<div class="muted small">
+                Also reachable at:
+                ${invite.alternatives.map(
+                    (url) => html`<span class="invite-alternative">
+                        <span class="mono">${url}</span>
+                        <button
+                            class="link small"
+                            aria-label=${`Copy ${url}`}
+                            onClick=${() =>
+                                copyText(url).then(
+                                    () => notify("info", "Link copied."),
+                                    () => notify("error", "Could not copy."),
+                                )}
+                        >
+                            Copy
+                        </button>
+                    </span>`,
                 )}
-            </p>`
+            </div>`
         }
     </div>`;
 }
@@ -786,7 +824,7 @@ function DeviceLink({ person }) {
                       </button>`
             }
         <//>
-        ${made && html`<${InviteShown} invite=${made} code="Sign-in code" again="link" />`}
+        ${made && html`<${InviteShown} key=${made.code} invite=${made} code="Sign-in code" again="link" />`}
     </div>`;
 }
 
@@ -985,7 +1023,9 @@ export function ordered(users) {
     return [...users].sort(
         (a, b) =>
             Number(Boolean(b.online)) - Number(Boolean(a.online)) ||
-            (b.lastSeen ?? 0) - (a.lastSeen ?? 0),
+            (b.lastSeen ?? 0) - (a.lastSeen ?? 0) ||
+            a.name.localeCompare(b.name) ||
+            a.id.localeCompare(b.id),
     );
 }
 
@@ -1263,8 +1303,7 @@ function ComputerPermissions({ computer, person }) {
 
 /**
  * What the server says of one person and me (`GET /api/users/:id/sharing`): my sessions with how they have each, the
- * folders I can give them, the computers they are in charge of, and where I can share my new sessions with them. Asked
- * while `on`, and again when what the answer stands on changes: my sessions and whom each is shared with, who they are, and
+ * folders I can give them, and the computers they are in charge of. Asked while `on`, and again when what the answer stands on changes: my sessions and whom each is shared with, who they are, and
  * where they are chosen. `ready`: the server has answered, refused, or is not asked.
  */
 function useSharing(person, on) {
@@ -1317,54 +1356,6 @@ function useSharing(person, on) {
     }, [path, stamp, on]);
 
     return { told, setTold, ready: !on || ready };
-}
-
-/** Share the sessions I start from now on with this person, on each computer where I can. */
-function NewSessions({ person, sharing }) {
-    const [saving, setSaving] = useState(false);
-    const rows = sharing.told?.shareNew ?? [];
-
-    if (rows.length === 0) {
-        return null;
-    }
-
-    const change = async (computer, on) => {
-        setSaving(true);
-        await attempt(async () => {
-            const answer = await api(`users/${encodeURIComponent(person.id)}/share-new`, {
-                computer,
-                on,
-            });
-
-            sharing.setTold(answer);
-        });
-        setSaving(false);
-    };
-
-    return html`<div class="group">
-        <div class="group-title">New sessions</div>
-        ${rows.map(({ id, name, on }) => {
-            const label = `Share my new sessions on ${name}`;
-            const hint = on
-                ? `Each session you start there from now on is shared with ${person.name}.`
-                : "Your new sessions there start private.";
-
-            return html`<${Setting}
-                key=${id}
-                label=${label}
-                hint=${hint}
-                data-part="share-new"
-                data-computer=${id}
-            >
-                <${Switch}
-                    on=${on}
-                    disabled=${saving}
-                    label=${`${label} with ${person.name}: ${on ? "on" : "off"}`}
-                    onChange=${() => change(id, !on)}
-                />
-            <//>`;
-        })}
-    </div>`;
 }
 
 /** A count with its word: "1 session", "2 sessions". */
@@ -1469,7 +1460,7 @@ function PersonComputer({ person, computer, line, jump }) {
             type="button"
             data-part="person-computer"
             data-computer=${computer.id}
-            aria-label=${`${person.name} on ${computer.name}: open in Computer`}
+            aria-label=${`${person.name} on ${computer.name}: open in Computers`}
             onClick=${() =>
                 openSheet({
                     type: "access",
@@ -1560,7 +1551,7 @@ export function PersonPage({ person, part, onPart }) {
           })
         : [];
     const known = rows.some((row) => inCharge(row.computer)) || sharing.ready;
-    const access = rows.length > 0 || (sharing.told?.shareNew.length ?? 0) > 0;
+    const access = rows.length > 0;
     // A sign-in link: one's own (`access.ts` `mayAddDevice`: no viewer's, but a paused user's, who links an
     // authenticator again on that device), the owner's for anyone, and for a viewer whoever manages them
     // (`maySignInAs`).
@@ -1670,7 +1661,6 @@ export function PersonPage({ person, part, onPart }) {
                     )}
                 </div>`
                 }
-                <${NewSessions} person=${person} sharing=${sharing} />
             </div>`
         }
         ${

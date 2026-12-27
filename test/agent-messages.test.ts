@@ -28,6 +28,8 @@ type Card = {
     address?: string;
     subagent?: string;
     command?: string;
+    agyRun?: string;
+    agyHasReport?: boolean;
     lead?: { text: string; tone: string };
     body?: { type: string; text: string };
     outcome?: { key: string; label: string };
@@ -100,6 +102,17 @@ test("a final answer without a label has no outcome", () => {
     assert.equal(card.body?.text, "Done.");
 });
 
+test("a held report sent late is the same card, with when it was held", () => {
+    const late = " Held report, delivered late (held at 2026-12-11 14:02 UTC).";
+    const card = only(`${VIA}${FINAL}${late}${fence("Done.")}${LABEL("Completed")}`);
+
+    assert.equal(card.state, "Final answer");
+    assert.equal(card.body?.text, "Done.");
+    assert.deepEqual(card.outcome, { key: "completed", label: "Completed" });
+    assert.deepEqual(card.meta, ["Delivered late (held at 2026-12-11 14:02 UTC)"]);
+    assert.deepEqual(only(`${VIA}${FINAL}${fence("Done.")}`).meta, []);
+});
+
 test("a plain message from a linked session is a Message", () => {
     const card = only(`${VIA}${MESSAGE}${fence("Can you look at web/transcript.js?")}`);
 
@@ -156,6 +169,14 @@ test("a subagent's report is a card; the outcome line is its footer", () => {
     assert.equal(card.subagent, "scout");
     assert.equal(card.body?.text, "Found it in web/ui.js.");
     assert.deepEqual(card.outcome, { key: "completed", label: "Completed" });
+
+    const fenced = only(
+        `[subagent scout answered, no reply needed] <subagent-report>\nFound it in web/ui.js.\n</subagent-report>${LABEL("Completed")}`,
+    );
+
+    assert.equal(fenced.kind, "subagent");
+    assert.equal(fenced.body?.text, "Found it in web/ui.js.");
+    assert.deepEqual(fenced.outcome, { key: "completed", label: "Completed" });
 });
 
 test("a report without a label has none", () => {
@@ -199,7 +220,7 @@ test("a background task's end is a Task ended card with its exit code and time",
     assert.equal(card.state, "Task ended");
     assert.equal(card.name, "Task a1b2c3");
     assert.equal(card.tone, "ok");
-    assert.equal(card.command, "`seq 1 3`");
+    assert.equal(card.command, "seq 1 3");
     assert.deepEqual(card.body, { type: "code", text: "1\n2\n3" });
     assert.deepEqual(card.meta, ["Exit code 0", "Took 2m 04s"]);
     assert.equal(only(task("a1b2c3 exited with code 2 after 4s", "x")).tone, "err");
@@ -236,6 +257,26 @@ test("tasks that ended together are a card each", () => {
         cards?.map((card) => card.name),
         ["Task aaaaaa", "Task bbbbbb"],
     );
+});
+
+test("an Antigravity task end card links its report or run viewer even without a result", () => {
+    const reported = only(
+        task(
+            "a1b2c3 exited with code 0 after 12s",
+            "status SUCCESS\nRead the whole report with the antigravity tool: action output, id a1b2c3.",
+        ),
+    );
+    const stopped = only(
+        task(
+            "d4e5f6 was stopped after 4s",
+            "It ended without a result: its turn did not finish.\nRead the rest with the antigravity tool: action output, id d4e5f6.",
+        ),
+    );
+
+    assert.equal(reported.agyRun, "a1b2c3");
+    assert.equal(reported.agyHasReport, true);
+    assert.equal(stopped.agyRun, "d4e5f6");
+    assert.equal(stopped.agyHasReport, false);
 });
 
 // ─── A goal's check (`extensions/goals.ts`) ──────────────────────────────────────────────────────────
@@ -406,6 +447,7 @@ test("the server's source still holds the words these envelopes rely on", () => 
         ),
     );
     assert.ok(inboxSource.includes("is one the owner marked as trusted."));
+    assert.ok(read("commands/queue.ts").includes('" Held report, delivered late (held at "'));
     assert.ok(
         read("background.ts").includes(
             "${BACKGROUND_PREFIX}Task ${item.id} ${outcome(item)} after ${took}.",

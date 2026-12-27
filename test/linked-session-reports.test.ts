@@ -25,8 +25,9 @@ type RunEnd = AppEvents["run.ended"];
 function reporter(app: App, t: TestContext) {
     let report!: (run: RunEnd) => unknown;
     const on = t.mock.method(app.events, "on", (event: keyof AppEvents, listener: unknown) => {
-        assert.equal(event, "run.ended");
-        report = listener as (run: RunEnd) => unknown;
+        if (event === "run.ended") {
+            report = listener as (run: RunEnd) => unknown;
+        }
 
         return () => {};
     });

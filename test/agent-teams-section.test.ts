@@ -1,6 +1,6 @@
 // Agent Teams' prompt section lists the owner's models for linked sessions as the subagent section does
 // (`extensions/agent-teams.ts`): with each model's facts, and why Pi may not use one now (`host.modelProblem`).
-import { cleanUp } from "./helpers.ts";
+import { cleanUp, context } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import createAgentTeams from "../src/server/extensions/agent-teams.ts";
@@ -23,14 +23,17 @@ async function sectionFor(
         thinkingLevels: ["off", "low", "high"],
         ...host,
     } as unknown as PocketHost);
-    const [section] = (Array.isArray(extension) ? extension[0] : extension).sections ?? [];
+    const [section] = (Array.isArray(extension) ? extension[0]! : extension).sections ?? [];
 
     assert.ok(section !== undefined, "the module has its section");
 
-    const text = await section.render({
-        agent: { model: own, tools: [], callable: [] },
-        conversationId: 7,
-    } as never);
+    const text = await section.render(
+        {
+            agent: { model: own, tools: [], callable: [] },
+            conversationId: 7,
+        } as never,
+        context,
+    );
 
     return text === undefined ? undefined : String(text);
 }
@@ -93,6 +96,15 @@ test("linked sessions are the default for handed-off work, subagents only for re
     );
     assert.match(text!, /If unsure, start a linked session\./);
     assert.match(text!, /brief it fully \(goal, paths, what is known, limits, the checks to run\)/);
+    assert.match(
+        text!,
+        /use team accept \(keeps it visible; releases its clean worktree after inactivity\)/,
+    );
+    assert.match(text!, /team read history=true/);
+    assert.doesNotMatch(
+        text!,
+        /After accepting a worktree worker's result with no follow-up, use team archive\./,
+    );
 });
 
 test("a worker gets the worker's part: no lead part, no hand-off guide, no models", async () => {
@@ -139,12 +151,15 @@ test("with Lead turned off, the section has no lead part", async () => {
         } as unknown as PocketHost,
         web as never,
     );
-    const [section] = (Array.isArray(extension) ? extension[0] : extension).sections ?? [];
+    const [section] = (Array.isArray(extension) ? extension[0]! : extension).sections ?? [];
     const text = String(
-        await section!.render({
-            agent: { model: { provider: "a", modelId: "mine" }, tools: [], callable: [] },
-            conversationId: 7,
-        } as never),
+        await section!.render(
+            {
+                agent: { model: { provider: "a", modelId: "mine" }, tools: [], callable: [] },
+                conversationId: 7,
+            } as never,
+            context,
+        ),
     );
 
     assert.doesNotMatch(text, /You lead/);

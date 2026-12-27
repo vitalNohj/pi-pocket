@@ -43,15 +43,8 @@ before(async () => {
         restart: () => {},
     });
 
+    // Delay the server's view at reload, so a save of the new view cannot repair a wrong cached place.
     server = createServer(async (request, response) => {
-        if (request.url === "/scroll-fixture") {
-            response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-            response.end("<!doctype html><title>Scroll fixture</title>");
-
-            return;
-        }
-
-        // Delay the server's view at reload, so a save of the new view cannot repair a wrong cached place.
         if (/^\/api\/(events|poll)\?/.test(request.url ?? "")) {
             await opening;
         }
@@ -120,15 +113,9 @@ async function withTabs(
 
     try {
         const page = await another();
-        const login = new URL("/login", base);
 
-        login.searchParams.set("token", app.config.ownerToken);
-        login.searchParams.set("next", `/s/${id}`);
-        await activate(page);
-        // Initialize the real database on this origin, before booting the app in this fresh context.
-        await page.navigate(`${base}/scroll-fixture`);
-        await cacheReady(page);
-        await page.navigate(login.href);
+        await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+        await page.navigate(`${base}/s/${id}`);
         await ready(page);
         await run(page, another);
     } finally {
@@ -233,8 +220,8 @@ async function expectPlace(page: BrowserPage, row: number): Promise<void> {
     );
 }
 
-/** A slow IndexedDB open can outlast one cache call, but it still opens for later calls. */
-async function cacheReady(page: BrowserPage): Promise<void> {
+/** Wait until this page has IndexedDB open. Its short open deadline can expire on a busy test runner. */
+async function cacheOpen(page: BrowserPage): Promise<void> {
     await until(
         () =>
             inPage<boolean>(
@@ -261,7 +248,8 @@ async function cacheReady(page: BrowserPage): Promise<void> {
 
 /** Wait for the exit save so a new tab has a real fallback on the device. */
 async function leaveAt(page: BrowserPage, row: number): Promise<void> {
-    await cacheReady(page);
+    // Open IndexedDB before the exit save.
+    await cacheOpen(page);
     const keep = await scroll(page, row, true);
 
     await until(
@@ -428,3 +416,56 @@ test("two tabs in one browser reload at their own places", real, async () => {
         });
     });
 });
+
+test(
+    "a page kept for Back before its first open was answered does not hold up the next",
+    real,
+    async () => {
+        const { browserContextId } = await browser.connection.send("Target.createBrowserContext");
+        const page = await tab(browserContextId);
+
+        try {
+            // Documents that do not run the app: this browser has no database yet, and only this test opens it.
+            await page.navigate(`${base}/session-cache.js`);
+            // The page gets the lock now, and asks for the database only as it leaves: too late for an answer.
+            await page.evaluate(`
+            const { list } = await import('/session-cache.js');
+            const locks = navigator.locks;
+            const request = locks.request.bind(locks);
+            const open = indexedDB.open.bind(indexedDB);
+            const left = { opens: 0, answers: 0 };
+
+            indexedDB.open = (...args) => {
+                const opening = open(...args);
+
+                left.opens++;
+                opening.addEventListener('success', () => left.answers++);
+
+                return opening;
+            };
+            await new Promise((granted) => {
+                locks.request = (name, run) => request(name, () => new Promise((resolve, reject) => {
+                    addEventListener('pagehide', (event) => {
+                        run().then(resolve, reject);
+                        localStorage.setItem('left', JSON.stringify({ ...left, kept: event.persisted }));
+                    });
+                    granted();
+                }));
+                void list().catch(() => {});
+            });
+
+            return 'null';
+        `);
+            await page.navigate(`${base}/view-cache.js`);
+            assert.deepEqual(
+                await inPage(page, "return localStorage.getItem('left')"),
+                { opens: 1, answers: 0, kept: true },
+                "the browser kept the page, which left with its open not answered",
+            );
+            await cacheOpen(page);
+        } finally {
+            page.close();
+            await browser.connection.send("Target.disposeBrowserContext", { browserContextId });
+        }
+    },
+);

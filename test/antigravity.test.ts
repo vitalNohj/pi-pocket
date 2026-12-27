@@ -986,6 +986,17 @@ test(
     },
 );
 
+test("a stream line cut at a read window's start is not a notice", () => {
+    const parsed = parseAgyStream(
+        [
+            '- return html`\\u003cdiv class=\\"ask-card\\"\\u003e`"},"state":"DONE"}}}',
+            "Notice: write_file denied in headless mode",
+        ].join("\n"),
+    );
+
+    assert.deepEqual(parsed.notices, ["Notice: write_file denied in headless mode"]);
+});
+
 test("a result's early end and token usage are parsed, shown, and summarized for the end message", () => {
     const stream = [
         '{"event":"init","conversation_id":"11111111-2222-4333-8444-555555555555","init":{"model":"gemini-4-neon-high","agent":"pi-worker"}}',
@@ -1086,14 +1097,6 @@ test("steer queues an update for a running pi-worker run, and only for one", { s
     );
 
     const worker = (await runs(id)).find((run) => run.status === "running")!;
-
-    // The task can be running before the worker prints the init event that makes steering available.
-    await until(async () => {
-        const head = await app.background.head(id, worker.id);
-
-        return head !== undefined && conversationOf(head.text) !== undefined;
-    }, "the pi-worker conversation id to reach the run log");
-
     const inbox = readFileSync(inboxEnvFile, "utf8");
 
     assert.match(inbox, /antigravity\/inbox$/, "agy gets the inbox folder");
@@ -1563,3 +1566,122 @@ test("the live runs list reads a long run's recent output for its progress", { s
         await app.background.stop(id, run.id);
     }
 });
+
+test(
+    "session runs route returns readable task title, caches terminal runs, and excludes remote/sandbox sessions",
+    { skip },
+    async () => {
+        await settings({ binary: fake, approve: false, agent: "" });
+
+        const id = await session();
+        const ownerCookie = await cookieFor(app.config.ownerToken);
+
+        await say(
+            id,
+            `ag ${JSON.stringify({ action: "start", task: "Check token expiry rules\nExtra details" })}`,
+        );
+        await until(async () => (await runs(id))[0]?.status === "exited", "the run to exit");
+
+        const run = (await runs(id))[0]!;
+
+        // First read populates the terminal summary cache.
+        const first = await fetch(`${baseUrl}/api/x/antigravity/runs/${id}`, {
+            headers: { cookie: ownerCookie, "X-Pocket": "1" },
+        });
+
+        assert.equal(first.status, 200);
+
+        const firstBody = (await first.json()) as {
+            eligible: boolean;
+            runs: {
+                id: string;
+                title?: string;
+                folder?: string;
+                hasReport: boolean;
+                canSteer: boolean;
+            }[];
+        };
+
+        assert.equal(firstBody.eligible, true);
+        assert.equal(firstBody.runs.length, 1);
+        assert.equal(firstBody.runs[0]?.id, run.id);
+        assert.equal(firstBody.runs[0]?.title, "Check token expiry rules");
+        assert.ok((firstBody.runs[0]?.folder ?? "").length > 0);
+        assert.equal(firstBody.runs[0]?.hasReport, true);
+        assert.equal(firstBody.runs[0]?.canSteer, false);
+
+        // Second read of the same terminal run must NOT re-read its log from disk.
+        let diskReads = 0;
+        const origHead = app.background.head;
+        const origOutput = app.background.output;
+
+        app.background.head = async (...args) => {
+            diskReads++;
+
+            return origHead.apply(app.background, args);
+        };
+
+        app.background.output = async (...args) => {
+            diskReads++;
+
+            return origOutput.apply(app.background, args);
+        };
+
+        try {
+            const second = await fetch(`${baseUrl}/api/x/antigravity/runs/${id}`, {
+                headers: { cookie: ownerCookie, "X-Pocket": "1" },
+            });
+
+            assert.equal(second.status, 200);
+            assert.equal(diskReads, 0, "terminal run summary served from cache without disk reads");
+        } finally {
+            app.background.head = origHead;
+            app.background.output = origOutput;
+        }
+
+        // Stopped run without a result still emits an antigravity tool link for the transcript card.
+        await say(
+            id,
+            `ag ${JSON.stringify({ action: "start", task: "WAIT stop without result" })}`,
+        );
+        await until(
+            async () => (await runs(id)).some((entry) => entry.status === "running"),
+            "second run to start",
+        );
+        const live = (await runs(id)).find((entry) => entry.status === "running")!;
+
+        await fetch(`${baseUrl}/api/x/antigravity/runs/${id}/${live.id}/stop`, {
+            method: "POST",
+            headers: { cookie: ownerCookie, "X-Pocket": "1", "content-type": "application/json" },
+            body: "{}",
+        });
+        await until(
+            async () => (await userTexts(id)).includes(`action output, id ${live.id}.`),
+            "stopped run end message includes antigravity viewer link",
+        );
+
+        // Remote or sandbox sessions are marked ineligible with an empty runs list.
+        const origCwdOf = app.cwdOf;
+
+        app.cwdOf = ((cid: ConversationId) =>
+            cid === id
+                ? "gondolin://sandbox-1/work"
+                : origCwdOf.call(app, cid)) as typeof app.cwdOf;
+
+        try {
+            const sandboxRes = await fetch(`${baseUrl}/api/x/antigravity/runs/${id}`, {
+                headers: { cookie: ownerCookie, "X-Pocket": "1" },
+            });
+            const sandboxBody = (await sandboxRes.json()) as {
+                eligible: boolean;
+                runs: unknown[];
+            };
+
+            assert.equal(sandboxRes.status, 200);
+            assert.equal(sandboxBody.eligible, false);
+            assert.deepEqual(sandboxBody.runs, []);
+        } finally {
+            app.cwdOf = origCwdOf;
+        }
+    },
+);

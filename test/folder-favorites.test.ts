@@ -29,6 +29,7 @@ test("hello starts independent reads together, with favorites and pins still aft
     const [models, guard] = await Promise.all([app.modelList(), app.guardStatus()]);
     const modelRead = Promise.withResolvers<void>();
     const guardRead = Promise.withResolvers<void>();
+    const favoritesStarted = Promise.withResolvers<void>();
     const favorites = Promise.withResolvers<void>();
     const model = t.mock.method(app, "modelList", async () => {
         await modelRead.promise;
@@ -41,6 +42,7 @@ test("hello starts independent reads together, with favorites and pins still aft
         return guard;
     });
     const local = t.mock.method(app.folderFavorites, "list", async () => {
+        favoritesStarted.resolve();
         await favorites.promise;
 
         return [root];
@@ -58,7 +60,8 @@ test("hello starts independent reads together, with favorites and pins still aft
         assert.equal(runners.mock.callCount(), 0);
         assert.equal(pins.mock.callCount(), 0);
         guardRead.resolve();
-        await setImmediate();
+        // The guard can finish before hello's directory read. Wait for the favorites call itself.
+        await Promise.race([favoritesStarted.promise, pending]);
         assert.equal(local.mock.callCount(), 1);
         assert.equal(runners.mock.callCount(), 1);
         assert.equal(pins.mock.callCount(), 1);
@@ -79,7 +82,7 @@ test("hello starts independent reads together, with favorites and pins still aft
         assert.equal((await app.hello(viewer)).pinnedSessions, undefined);
         assert.equal(pins.mock.callCount(), 1);
     } finally {
-        await app.removeUser(owner(app), viewer.id);
+        await app.accessChanges.removeUser(owner(app), viewer.id);
     }
 });
 

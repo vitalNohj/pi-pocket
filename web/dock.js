@@ -11,8 +11,9 @@
 // - When the bars would leave the conversation too little (a short screen with several of them), the plan, goal, and
 //   trust bars keep one line each: their words cut short, their buttons whole. Who drives keeps its own, for the people
 //   to hand over to. Bars that still need more than the share show whole: the dock grows past it.
-// - Only where even that leaves the conversation less than a quarter of the room (a phone on its side with every bar
-//   up) does the dock stop there, and scroll: the conversation always keeps a few lines.
+// - If the bars leave less than a quarter of the room, the dock scrolls. If even one control and a few lines cannot
+//   fit together, the window scrolls instead, with the message box at its lower edge; then a call that waits for an
+//   answer in the list shows whole, with Deny and Allow, and the list scrolls the window to its request as it opens.
 // - A waiting message opened to read lets the queue grow past its few rows, as far as that message needs, to
 //   `READING` of the window, and the dock past its share. Whatever it holds, the message box with its dock never
 //   takes more than `MOST` of the window.
@@ -53,12 +54,28 @@ function outer(element) {
 const height = (element) => element?.getBoundingClientRect().height ?? 0;
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
+function conversationHeight(pane, rem) {
+    const scroller = pane?.querySelector(":scope > .scroller");
+
+    if (!scroller) {
+        return Infinity;
+    }
+
+    let sum = 0;
+
+    for (const child of scroller.children) {
+        sum += outer(child);
+    }
+
+    return Math.max(sum, 6 * rem);
+}
+
 /**
  * The room the conversation and the dock have together: their window, less what else is in it (the top bar, peek
  * tiles) and the rest of the message box. Not the two heights added up: a conversation squeezed to nothing would make
  * that too much.
  */
-function shared(dock) {
+function shared(dock, minimum) {
     const wrap = dock.closest(".composer-wrap");
     const pane = wrap?.parentElement;
 
@@ -67,11 +84,7 @@ function shared(dock) {
     }
 
     const style = getComputedStyle(pane);
-    let room =
-        pane.clientHeight -
-        parseFloat(style.paddingTop) -
-        parseFloat(style.paddingBottom) -
-        (outer(wrap) - height(dock));
+    let room = pane.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
 
     for (const child of pane.children) {
         if (child !== wrap && !child.classList.contains("scroller")) {
@@ -79,7 +92,21 @@ function shared(dock) {
         }
     }
 
-    return Math.max(0, room);
+    // The editor's own height is left out, so the limit cannot feed on itself.
+    const editor = wrap.querySelector(":scope > .composer-edit");
+
+    if (editor) {
+        const strip = pane.querySelector(":scope > .peek-strip");
+        const reserve = Math.max(minimum, pane.clientHeight / 5);
+        const limit =
+            strip && !matchMedia("(pointer: coarse)").matches
+                ? room - (outer(wrap) - height(dock) - height(editor)) - reserve
+                : null;
+
+        editor.style.setProperty("--peek-limit", limit === null ? "" : `${Math.floor(limit)}px`);
+    }
+
+    return Math.max(0, room - (outer(wrap) - height(dock)));
 }
 
 /**
@@ -125,7 +152,6 @@ export function fitDock(dock) {
         dock.querySelector(":scope > .agents-bar");
     const list = bar?.querySelector(".agents-list");
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const together = shared(dock);
 
     // What the queue and the list are: their rows' own heights, whatever room they have now. A small button's tap area
     // reaches past its row, and does not count.
@@ -154,7 +180,6 @@ export function fitDock(dock) {
     // The most the dock can take: `MOST` of the window, less the rest of the message box.
     const wrap = dock.closest(".composer-wrap");
     const dockMost = innerHeight * MOST - (wrap ? outer(wrap) - height(dock) : 0);
-    const floor = Math.min(together * FLOOR, 5 * rem);
     const gap = queue ? parseFloat(getComputedStyle(queue).rowGap) || 0 : 0;
     const queueMargin = queue ? parseFloat(getComputedStyle(queue).marginBottom) || 0 : 0;
     const countHeight = count ? 1.5 * rem : 0;
@@ -190,12 +215,25 @@ export function fitDock(dock) {
     delete dock.dataset.capped;
     dock.style.maxHeight = "";
     let fixed = fixedNow();
+    const pane = dock.closest(".pane");
+    const pending = pane?.querySelector(":scope > .scroller[data-approval]");
+    const answer = pending ? parseFloat(getComputedStyle(pending).minHeight) : 0;
+    const minimumRoom = (answer || 6 * rem) + Math.min(least, 4 * rem);
+    const together = shared(dock, minimumRoom + fixed);
 
     if (together - fixed - least < together * LEAST_CONVERSATION) {
         dock.dataset.compact = "on";
         fixed = fixedNow();
     }
 
+    // Keep a few lines of the conversation and at least one control of a scrolling list. If even that
+    // cannot fit with the fixed bars, let the window scroll instead of cutting the controls off.
+    const short = together < minimumRoom + fixed;
+
+    pane?.toggleAttribute("data-short-dock", short);
+
+    // A call waiting for an answer keeps its card whole above the dock; else a few lines of the conversation.
+    const floor = answer || Math.min(together * FLOOR, 5 * rem);
     // A message open to read can take more than the dock's share: up to the most, and a few lines of conversation.
     const room =
         (reading
@@ -230,15 +268,52 @@ export function fitDock(dock) {
             }
         }
 
-        list.style.maxHeight = `${Math.max(listLeast, listHeight)}px`;
-    } else if (queue) {
-        // The queue takes what the bars leave: one row at least, a few rows' height at most (more with one open).
-        const most = queueMost(QUEUE);
+        const minimum = short ? Math.min(listLeast, 4 * rem) : listLeast;
+        const acts = short && pane ? list.querySelector(".team-row.waiting > .team-acts") : null;
+        const actsMargin = acts ? parseFloat(getComputedStyle(acts).marginBottom) + 1 : 0;
+        const answering = acts
+            ? acts.getBoundingClientRect().bottom -
+              list.getBoundingClientRect().top +
+              list.scrollTop +
+              actsMargin
+            : 0;
 
-        queueHeight = clamp(room - queueMargin, row, most);
+        list.style.maxHeight = `${Math.max(minimum, listHeight, answering)}px`;
+
+        if (acts && dock.dataset.listShown !== "on") {
+            const box = pane.getBoundingClientRect();
+
+            pane.scrollTop -= Math.max(
+                0,
+                Math.min(
+                    box.top - bar.getBoundingClientRect().top,
+                    box.bottom - acts.getBoundingClientRect().bottom - actsMargin,
+                ),
+            );
+        }
+    } else if (queue) {
+        // The queue takes what the bars leave: one row at least, a few rows' height at most (more with one open), or
+        // the room a short conversation leaves unused, up to `READING` still.
+        const spare = Math.max(0, together - fixed - conversationHeight(pane, rem) - queueMargin);
+        const most = Math.max(
+            queueMost(QUEUE),
+            Math.min(queueAll, spare, innerHeight * READING.share, READING.rem * rem),
+        );
+
+        queueHeight = clamp(Math.max(room, spare) - queueMargin, row, most);
 
         if (queueHeight < queueAll - 1) {
-            queueHeight = clamp(room - queueMargin - countHeight, row, most);
+            queueHeight = clamp(Math.max(room, spare) - queueMargin - countHeight, row, most);
+        }
+
+        const opened = rows.find((each) => each.querySelector(":scope > .queued-text.open"));
+
+        if (opened) {
+            const reach =
+                opened.getBoundingClientRect().bottom - rows[0].getBoundingClientRect().top;
+            const limit = together - fixed - queueMargin - countHeight - 3 * rem;
+
+            queueHeight = Math.max(queueHeight, Math.min(reach, most, limit));
         }
     }
 
@@ -249,6 +324,12 @@ export function fitDock(dock) {
 
         queue.style.maxHeight = all ? "none" : `${folded ? 0 : Math.ceil(queueHeight)}px`;
         queue.style.overflowY = all ? "visible" : "auto";
+
+        if (!all && !folded) {
+            rows.find((each) => each.querySelector(":scope > .queued-text.open"))?.scrollIntoView({
+                block: "nearest",
+            });
+        }
     }
 
     if (folded) {
@@ -270,7 +351,7 @@ export function fitDock(dock) {
 
     const capped = Math.min(together - floor, dockMost);
 
-    if (height(dock) > capped + 1) {
+    if (!short && height(dock) > capped + 1) {
         dock.dataset.capped = "on";
         dock.style.maxHeight = `${Math.max(0, capped)}px`;
         dock.scrollTop = scrolled;
@@ -314,9 +395,9 @@ const CONTENT = {
 function watch(dock) {
     // Before the change shows: mutations are told at the end of the task that drew them.
     const content = new MutationObserver(() => fitDock(dock));
-    const scroller = dock
-        .closest(".composer-wrap")
-        ?.parentElement?.querySelector(":scope > .scroller");
+    const wrap = dock.closest(".composer-wrap");
+    const pane = wrap?.parentElement;
+    const scroller = pane?.querySelector(":scope > .scroller");
     let frame = 0;
     // A frame later: fitting changes the very heights this watches.
     const room = new ResizeObserver(() => {
@@ -324,9 +405,22 @@ function watch(dock) {
         frame = requestAnimationFrame(() => fitDock(dock));
     });
 
+    // The box can take focus with only its first line in view after a scroll back to the bars.
+    const reveal = (event) => {
+        if (pane?.hasAttribute("data-short-dock") && event.target.matches(".composer textarea")) {
+            pane.scrollTop = 0;
+        }
+    };
+
     content.observe(dock, CONTENT);
 
-    if (scroller) {
+    if (pane && scroller) {
+        // At its minimum height the transcript alone cannot tell us when room returns.
+        content.observe(pane, { childList: true });
+        content.observe(scroller, { attributes: true, attributeFilter: ["data-approval"] });
+        wrap.addEventListener("focusin", reveal);
+        room.observe(pane);
+        room.observe(wrap);
         room.observe(scroller);
     }
 
@@ -336,6 +430,8 @@ function watch(dock) {
         cancelAnimationFrame(frame);
         content.disconnect();
         room.disconnect();
+        wrap?.removeEventListener("focusin", reveal);
+        pane?.removeAttribute("data-short-dock");
     };
 }
 

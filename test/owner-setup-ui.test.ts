@@ -46,6 +46,19 @@ async function load(viewport = DESKTOP): Promise<void> {
     );
 }
 
+/** Startup connects the stream after deciding whether to open the setup sheet. */
+async function afterSetupCheck(): Promise<void> {
+    await until(
+        () =>
+            inPage<boolean>(`
+                const { store } = await import("/store.js");
+
+                return JSON.stringify(typeof store.state.streamId === "string");
+            `),
+        "the stream hello after the setup check",
+    );
+}
+
 /** The type of the sheet open, or null. */
 const sheet = () =>
     inPage<string | null>(`
@@ -224,11 +237,11 @@ test(
 
         // Linked: no prompt at the next load.
         await load();
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await afterSetupCheck();
         assert.equal(await sheet(), null);
 
         // Leave the owner without one, for the next test: their own takes a code, and the next one is not used yet.
-        app.removeAuthenticator(
+        app.accessChanges.removeAuthenticator(
             owner(app).id,
             owner(app),
             totp(secret, Math.floor(Date.now() / STEP_MS) + 1),
@@ -301,7 +314,7 @@ test("Not now ends the prompt: it does not come at the next load", real, async (
         "the server to keep it",
     );
     await load();
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await afterSetupCheck();
     assert.equal(await sheet(), null);
 });
 
@@ -327,7 +340,7 @@ test("a guest never sees the prompt", real, async () => {
             ),
             "guest",
         );
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await afterSetupCheck();
         assert.equal(await sheet(), null);
     } finally {
         page = owners;

@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { personStorage } from "../person-storage.js";
 import { api, attempt, closeSheet, managesServer } from "../store.js";
-import { html, Icon, Loader, Sheet } from "../ui.js";
+import { Collapse, html, Icon, Loader, Sheet } from "../ui.js";
 
 const money = (amount) => `$${amount.toFixed(2)}`;
 const largest = (rows) => rows.reduce((max, row) => Math.max(max, row.spent), 1);
@@ -18,9 +18,9 @@ function SpendLimit({ budget, editable, save, label }) {
     // Into the field as it opens; back to Change as it closes, so the keyboard keeps its place.
     useEffect(() => {
         if (editing) {
-            field.current?.focus();
+            field.current?.focus({ preventScroll: true });
         } else if (edited.current) {
-            change.current?.focus();
+            change.current?.focus({ preventScroll: true });
         }
 
         edited.current = editing;
@@ -50,19 +50,33 @@ function SpendLimit({ budget, editable, save, label }) {
             setDraft(null);
         });
 
-    return html`<span class="limit-edit">
-        $<input type="number" inputmode="decimal" min="0.01" step="0.01" aria-label="Limit in dollars" ref=${field} value=${draft} onInput=${(event) => setDraft(event.currentTarget.value)} onKeyDown=${(
-            event,
-        ) => {
-            // Esc lets go of the limit, not the whole sheet.
-            if (event.key === "Escape") {
+    return html`<span
+        class="limit-edit"
+        onKeyDown=${(event) => {
+            // Esc lets go of the limit from any control inside it, not the whole sheet.
+            if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
+                event.preventDefault();
                 event.stopPropagation();
                 setDraft(null);
-            } else if (event.key === "Enter" && !event.isComposing && Number(draft) > 0) {
-                event.preventDefault();
-                done(Number(draft));
             }
-        }} />
+        }}
+    >
+        $<input
+            type="number"
+            inputmode="decimal"
+            min="0.01"
+            step="0.01"
+            aria-label="Limit in dollars"
+            ref=${field}
+            value=${draft}
+            onInput=${(event) => setDraft(event.currentTarget.value)}
+            onKeyDown=${(event) => {
+                if (event.key === "Enter" && !event.isComposing && Number(draft) > 0) {
+                    event.preventDefault();
+                    done(Number(draft));
+                }
+            }}
+        />
         <button
             class="button small primary"
             disabled=${!(Number(draft) > 0)}
@@ -77,6 +91,11 @@ function SpendLimit({ budget, editable, save, label }) {
         <button class="icon-button" aria-label="Cancel" onClick=${() => setDraft(null)}>
             <${Icon} name="close" size=${16} />
         </button>
+        ${
+            draft.trim() !== "" &&
+            !(Number(draft) > 0) &&
+            html`<span class="warn small" role="status">More than $0</span>`
+        }
     </span>`;
 }
 
@@ -91,7 +110,7 @@ function Usage({ row, max }) {
     ><span></span></span>`;
 }
 
-function SessionRow({ session, max, budget, lead, owner, save }) {
+function SessionRow({ session, max, budget, lead, canManageServer, save }) {
     return html`<div class="spend-row">
         <span class="grow" title=${session.title}>${session.title}</span>
         <${Usage} row=${{ spent: session.spent, budget }} max=${max} />
@@ -102,7 +121,7 @@ function SessionRow({ session, max, budget, lead, owner, save }) {
                   <span class="spend-change" aria-hidden="true"></span>`
                 : html`<${SpendLimit}
                     budget=${budget}
-                    editable=${owner}
+                    editable=${canManageServer}
                     save=${save({ session: session.id })}
                     label=${`Change limit for ${session.title}`}
                 />`
@@ -113,7 +132,7 @@ function SessionRow({ session, max, budget, lead, owner, save }) {
 const teamKey = (lead) => `spend.team.${lead}`;
 
 /** One team: its total row, and its members once opened (closed unless this person opened it before). */
-function TeamSpend({ team, budget, budgets, max, owner, save }) {
+function TeamSpend({ team, budget, budgets, max, canManageServer, save }) {
     const [open, setOpen] = useState(() => personStorage.get(teamKey(team.lead)) === "open");
     const title = team.members[0].title;
     const id = `spend-team-${team.lead}`;
@@ -147,31 +166,30 @@ function TeamSpend({ team, budget, budgets, max, owner, save }) {
             <strong class="mono">${money(team.spent)}</strong>
             <${SpendLimit}
                 budget=${budget}
-                editable=${owner}
+                editable=${canManageServer}
                 save=${save({ session: team.lead })}
                 label=${`Change team limit for ${title}`}
             />
         </div>
-        <div id=${id} class="spend-team-members" hidden=${!open}>
-            ${
-                open &&
-                team.members.map(
+        <${Collapse} open=${open} ms=${160} animateOnMount=${false}>
+            ${() => html`<div id=${id} class="spend-team-members">
+                ${team.members.map(
                     (member) => html`<${SessionRow}
                         key=${member.id}
                         session=${member}
                         max=${max}
                         budget=${member.id === team.lead ? undefined : budgets.get(member.id)}
                         lead=${member.id === team.lead}
-                        owner=${owner}
+                        canManageServer=${canManageServer}
                         save=${save}
                     />`,
-                )
-            }
-        </div>
+                )}
+            </div>`}
+        <//>
     </section>`;
 }
 
-function SessionSpend({ data, owner, save }) {
+function SessionSpend({ data, canManageServer, save }) {
     const teams = data.teams ?? [];
     const members = new Set(teams.flatMap((team) => team.members.map((member) => member.id)));
     const budgets = new Map(data.sessions.map((session) => [session.id, session.budget]));
@@ -192,7 +210,7 @@ function SessionSpend({ data, owner, save }) {
                     budget=${budgets.get(team.lead)}
                     budgets=${budgets}
                     max=${max}
-                    owner=${owner}
+                    canManageServer=${canManageServer}
                     save=${save}
                 />`,
             )}
@@ -212,7 +230,7 @@ function SessionSpend({ data, owner, save }) {
                                   session=${session}
                                   max=${max}
                                   budget=${session.budget}
-                                  owner=${owner}
+                                  canManageServer=${canManageServer}
                                   save=${save}
                               />`,
                           )}
@@ -244,7 +262,7 @@ export function SpendSheet() {
     const save = (target) => async (budget) => setData(await api("spend", { ...target, budget }));
     const peopleMax = largest(data?.people ?? []);
 
-    return html`<${Sheet} title="Spend" onClose=${closeSheet}>
+    return html`<${Sheet} title="Spend" onClose=${closeSheet} size="list">
         ${
             error &&
             html`<div class="error-box small">
@@ -281,7 +299,7 @@ export function SpendSheet() {
                     )}
                 </div>
             </div>
-            <${SessionSpend} data=${data} owner=${canManageServer} save=${save} />`
+            <${SessionSpend} data=${data} canManageServer=${canManageServer} save=${save} />`
         }
     <//>`;
 }

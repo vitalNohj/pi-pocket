@@ -16,7 +16,7 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
@@ -28,6 +28,7 @@ import {
     type SubmissionId,
 } from "@earendil-works/pi-durable";
 import { ChatDoc, SessionsDoc } from "../src/server/docs.ts";
+import { issueUpload } from "../src/server/upload-references.ts";
 
 /** What each model request saw: the model, the system prompt's sections, and the newest message. */
 const requests: { model: string; sections: Record<string, string>; text: string }[] = [];
@@ -330,7 +331,7 @@ test("Undo restores available uploads and reports a missing file", async () => {
         { path, name: "notes (copy).txt", mime: "text/plain", size: 10 },
         { path: missing, name: "missing.txt", mime: "text/plain", size: 1 },
     ]);
-    unlinkSync(missing);
+    rmSync(missing);
     const [message] = await ofKind(id, "pocket.upload-input");
     const back = await app.commands.undo(id, owner(app), { entryId: Number(message!.id) });
     const restored = join(app.workspace.uploadDirectory(back.id), "id-notes (copy).txt");
@@ -342,14 +343,42 @@ test("Undo restores available uploads and reports a missing file", async () => {
     ]);
     assert.equal(readFileSync(restored, "utf8"), "some notes");
     assert.equal(readFileSync(path, "utf8"), "some notes");
+    // The restored file is issued to the new session: the draft can be sent as it came back.
+    await say(app, back.id, back.text, back.attachments, true);
+    assert.equal((await ofKind(back.id, "pocket.upload-input")).length, 1);
+});
+
+test("Undo restores no file that changed after it was sent, and none the message only names in its text", async () => {
+    const id = await newSession(app);
+    const uploads = app.workspace.uploadDirectory(id);
+    const path = join(uploads, "id-report.txt");
+    const other = join(uploads, "id-other.txt");
+    const file = { path, name: "report.txt", mime: "text/plain", size: 6 };
+
+    writeFileSync(path, "report");
+    writeFileSync(other, "secret");
+    // `say` issues the file it carries (`test/helpers.ts`); the one the text only names is issued here.
+    await issueUpload(app, id, { path: other, name: "other.txt", mime: "text/plain", size: 6 });
+    // The text names a second file as an attachment line; the message itself carries the first alone.
+    await say(app, id, `read it\n- ${other} (other.txt, text/plain, 6 bytes)`, [file]);
+    // Same size, other content: no longer the file that was sent.
+    writeFileSync(path, "REPORT");
+    const [message] = await ofKind(id, "pocket.upload-input");
+    const back = await app.commands.undo(id, owner(app), { entryId: Number(message!.id) });
+
+    assert.deepEqual(back.attachments, []);
+    assert.equal(back.attachmentsOmitted, true);
+    assert.deepEqual(readdirSync(app.workspace.uploadDirectory(back.id)), []);
 });
 
 test("Undo of a message sent again restores the uploads of the session it came from", async () => {
     const id = await newSession(app);
     const path = join(app.workspace.uploadDirectory(id), "id-plan.txt");
 
+    const file = { path, name: "plan.txt", mime: "text/plain", size: 8 };
+
     writeFileSync(path, "the plan");
-    await say(app, id, "read the plan", [{ path, name: "plan.txt", mime: "text/plain", size: 8 }]);
+    await say(app, id, "read the plan", [file]);
     const [message] = await ofKind(id, "pocket.upload-input");
     const { id: retry } = await app.commands.resend(id, owner(app), {
         entryId: Number(message!.id),
@@ -369,6 +398,8 @@ test("Undo of a message sent again restores the uploads of the session it came f
         { path: restored, name: "plan.txt", mime: "text/plain", size: 8 },
     ]);
     assert.equal(readFileSync(restored, "utf8"), "the plan");
+    await say(app, back.id, back.text, back.attachments, true);
+    assert.equal((await ofKind(back.id, "pocket.upload-input")).length, 1);
 });
 
 test("a message can be edited and sent again in a fork that ends just before it", async () => {

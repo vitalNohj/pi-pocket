@@ -75,7 +75,8 @@ export type EmbedderMessage = PushMessage & {
 const DEFAULT_SUBJECT = "mailto:pi-pocket@example.com";
 const DEFAULT_RECORD_SIZE = 4096;
 const MAX_BODY = 1000;
-const MAX_TITLE = 200;
+
+export const MAX_TITLE = 200;
 
 function hmac(key: Buffer, ...data: Buffer[]): Buffer {
     const mac = createHmac("sha256", key);
@@ -226,7 +227,8 @@ function topicFor(tag: string): string {
     return createHash("sha256").update(tag).digest("base64url").slice(0, 32);
 }
 
-function clip(text: string, max: number): string {
+/** `text` in at most `max` characters: a longer one is cut and ends with "…". */
+export function clip(text: string, max: number): string {
     return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 

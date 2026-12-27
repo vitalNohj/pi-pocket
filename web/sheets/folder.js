@@ -3,6 +3,7 @@
 // click goes into it; on a touch screen, a tap goes into it. Open takes the selected folder, or the one you are in.
 // It opens in the folder of the session you are in, so New session here is a tap away without walking the tree;
 // favorites, each person's own and on all their devices, sit first among the places; Ctrl/⌘+1…9 starts in one.
+// With Appearance's Extra folders on, the places end with the new session's extra folders.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
     actions,
@@ -13,8 +14,11 @@ import {
     navigate,
     notify,
     openSheet,
+    otherComputersOffered,
     runnersOffered,
+    serverTitle,
     store,
+    worktreeReleasedOf,
 } from "../store.js";
 import { sessionStarted } from "../extension-ui.js";
 import { chooseFolder } from "../copy-draft.js";
@@ -29,16 +33,19 @@ import {
     startFolder,
 } from "../folder-paths.js";
 import { APPLE, html, Icon, Sheet, shortPath } from "../ui.js";
+import { useWorktreePreview, WorktreePreview } from "../worktree-preview.js";
 import { piSessionsAvailable } from "./pi-sessions.js";
 import { AHEAD_CHILDREN } from "../folder-cache.js";
 import { computerStarts, folderListings, HIDDEN_KEY } from "../folder-listings.js";
 import { FolderRows } from "../folder-rows.js";
 import { isOwner } from "../roles.js";
-import { ExtraFolderFields } from "./extra-folder-fields.js";
+import { prefs } from "../theme.js";
 /** Whether new sessions always open in the server's default workspace: kept per browser. */
 const ALWAYS_DEFAULT_KEY = "pocket.folderAlwaysDefault";
 /** Touch screens go into a folder on a tap; a mouse selects on a click and goes in on a double click. */
 const touch = matchMedia("(pointer: coarse)").matches;
+/** The most extra folders a session takes, as the server allows (`MAX_EXTRA_PATHS`). */
+const MAX_EXTRA_FOLDERS = 16;
 
 /** Whether a failure says a folder is not there yet, and so could be made: only a whole path, as the server makes no other. */
 const notThere = (error, target) =>
@@ -107,7 +114,7 @@ function RunsOn({ runner, runners, onPick }) {
     const choices = [
         ...(store.state.me?.mayStart === false
             ? []
-            : [{ id: null, name: "This server", online: true }]),
+            : [{ id: null, name: serverTitle(), online: true }]),
         ...runners.filter((each) => each.mayStart !== false),
     ];
 
@@ -161,29 +168,38 @@ export function CwdSheet({
           view.conversation?.runnerName ??
           "another computer")
         : null;
+    const worktreesEnabled = server?.worktreesEnabled !== false;
     const [alwaysDefault, setAlwaysDefault] = useState(
         () => localStorage.getItem(ALWAYS_DEFAULT_KEY) === "1",
     );
     // Where it opens: default workspace if pinned, else the folder of the session you are in (Issue #96), when that
-    // session is on the computer whose folders show.
-    const initial = startFolder({
-        picking,
-        changing,
-        start,
-        runner,
-        sessionRunner: view.conversation?.runner ?? null,
-        sessionCwd: view.agent?.cwd ?? null,
-        alwaysDefault,
-        defaultCwd: server?.defaultCwd ?? null,
-    });
+    // session is on the computer whose folders show. A session whose worktree was released opens at the default
+    // workspace (home, on another computer): its folder is gone.
+    const initial =
+        !picking && worktreeReleasedOf(store.state.conversationId)
+            ? runner
+                ? "~"
+                : (server?.defaultCwd ?? "~")
+            : startFolder({
+                  picking,
+                  changing,
+                  start,
+                  runner,
+                  sessionRunner: view.conversation?.runner ?? null,
+                  sessionCwd: view.agent?.cwd ?? null,
+                  alwaysDefault,
+                  defaultCwd: server?.defaultCwd ?? null,
+              });
     const [listing, setListing] = useState(null);
     const [failed, setFailed] = useState(null);
     // The folder a click selected (mouse only): Open takes it over the one you are in.
     const [selected, setSelected] = useState(null);
     const [hidden, setHidden] = useState(() => localStorage.getItem(HIDDEN_KEY) === "1");
     const [worktree, setWorktree] = useState(false);
+    const [elsewhere, setElsewhere] = useState(false);
+    // The new session's extra folders, each `{ path, access }`, and whether the picker for one more shows over this one.
     const [extraFolders, setExtraFolders] = useState([]);
-    const [extraPicker, setExtraPicker] = useState(null);
+    const [extraPicker, setExtraPicker] = useState(false);
     // Typing a new folder's name, or a path to go to; and a path typed that is not there yet.
     const [naming, setNaming] = useState(false);
     const [editing, setEditing] = useState(null);
@@ -200,11 +216,33 @@ export function CwdSheet({
     const asked = useRef(0);
     // Letters typed in the list jump to the folder they start; they add up for a moment.
     const typed = useRef({ text: "", at: 0 });
+    // Event-time snapshot so keyboard shortcuts and Open never read stale opt-in or target state.
+    const live = useRef(null);
     const home = listing?.home ?? server?.home;
     const folder = listing?.path ?? null;
     const dirs = listing?.dirs ?? [];
     const target = selected ?? folder;
     const here = changing && target !== null && target === view.agent?.cwd;
+    // A new worktree on this server is checked first (room, place), and Open waits for that check. The check reads
+    // this server's folders only: a session on another computer makes its worktree there unchecked.
+    const previewing = !changing && !picking && worktree && runner === null;
+    const previewEndpoint =
+        previewing && target !== null ? `worktree-preview?cwd=${encodeURIComponent(target)}` : null;
+    const worktreePreview = useWorktreePreview({
+        enabled: previewing,
+        endpoint: previewEndpoint,
+        worktreesEnabled,
+        debounceMs: 120,
+    });
+    const worktreeBlocked = previewing && !worktreePreview.ready;
+
+    /** The folder Open names changed: a worktree check made for the one before no longer counts. */
+    const retarget = (next) => {
+        if (live.current && next !== live.current.target) {
+            live.current.target = next;
+            live.current.ready = false;
+        }
+    };
 
     /**
      * Show a folder; `select`, a folder in it to select (the one stepped up from, with a mouse). `keepMissing`: the
@@ -214,9 +252,12 @@ export function CwdSheet({
         const ask = ++asked.current;
 
         const show = (result) => {
+            const next = touch ? null : select;
+
+            retarget(next ?? result.path);
             setListing(result);
             setFailed(null);
-            setSelected(touch ? null : select);
+            setSelected(next);
 
             if (!keepMissing) {
                 setMissing(null);
@@ -244,9 +285,16 @@ export function CwdSheet({
                 } else if (result !== kept) {
                     // Changed meanwhile: the selection stays while its folder is still there.
                     setListing(result);
-                    setSelected((now) =>
-                        now !== null && result.dirs?.some((dir) => dir.path === now) ? now : null,
-                    );
+                    setSelected((now) => {
+                        const next =
+                            now !== null && result.dirs?.some((dir) => dir.path === now)
+                                ? now
+                                : null;
+
+                        retarget(next ?? result.path);
+
+                        return next;
+                    });
                 }
             },
             (error) => {
@@ -351,7 +399,7 @@ export function CwdSheet({
             }
 
             // The list keeps the keys: a click gives the row the focus, which the list's keys ignore.
-            setSelected(path);
+            selectFolder(path);
             list.current?.focus({ preventScroll: true });
         },
         open: (path) => !touch && load(path),
@@ -372,18 +420,44 @@ export function CwdSheet({
         }
     };
 
+    const selectFolder = (next) => {
+        retarget(next ?? folder);
+        setSelected(next);
+    };
+
+    const toggleWorktree = (checked) => {
+        if (live.current) {
+            live.current.worktree = checked;
+            live.current.gated = checked && !changing && !picking && runner === null;
+
+            if (checked) {
+                live.current.ready = false;
+            }
+        }
+
+        setWorktree(checked);
+    };
+
     /** Start the session in the folder Open names (or a favorite's), or move this one there. */
-    const use = async (path = target) => {
-        if (path === null || starting.current || (changing && path === view.agent?.cwd)) {
+    const use = async (path) => {
+        const current = live.current;
+        const chosen = path === undefined ? current.target : path;
+
+        if (
+            chosen === null ||
+            starting.current ||
+            (changing && chosen === store.state.view.agent?.cwd) ||
+            (current.gated && (!current.ready || chosen !== current.target))
+        ) {
             return;
         }
 
         // Return the chosen path without starting or moving a session.
         if (picking) {
             if (onPick !== null) {
-                onPick(path);
+                onPick(chosen);
             } else {
-                chooseFolder(path);
+                chooseFolder(chosen);
                 goBack();
             }
 
@@ -395,14 +469,16 @@ export function CwdSheet({
 
         try {
             if (changing) {
-                await actions.configure({ cwd: path });
+                await actions.configure({ cwd: chosen });
                 closeSheet();
             } else {
                 // A new folder waits for its approval in Pi Pocket (`folder-requests.js`), here as on a runner.
-                const created = await actions.createSession(path, {
+                // With Appearance's Extra folders off, the list does not show, so none go with the session.
+                const created = await actions.createSession(chosen, {
                     runner,
-                    worktree,
-                    extraFolders,
+                    worktree: current.worktree,
+                    extraFolders: prefs().pickerExtraFolders === true ? extraFolders : [],
+                    otherComputers: elsewhere,
                 });
 
                 if (!created) {
@@ -422,6 +498,16 @@ export function CwdSheet({
             starting.current = false;
             setBusy(false);
         }
+    };
+
+    live.current = {
+        favorites,
+        worktree,
+        gated: previewing,
+        target,
+        ready: worktreePreview.ready,
+        load,
+        use,
     };
 
     // Each person keeps favorites on the computers they may use.
@@ -450,16 +536,17 @@ export function CwdSheet({
 
     // Ctrl/⌘+1…9 starts a session in a favorite, while this is the New session picker on top. Caught before the
     // app's own keys; Alt+1…9 (sessions) has Alt, so it never gets here.
-    useEffect(() => {
-        if (changing || picking || extraPicker !== null) {
+    useLayoutEffect(() => {
+        if (changing || picking || extraPicker) {
             return;
         }
 
         const shortcut = (event) => {
+            const current = live.current;
             const sheet = store.state.sheet;
             const mod = APPLE ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
             const digit = /^Digit([1-9])$/.exec(event.code);
-            const favorite = digit && favorites[Number(digit[1]) - 1];
+            const favorite = digit && current.favorites[Number(digit[1]) - 1];
 
             if (
                 !mod ||
@@ -478,14 +565,22 @@ export function CwdSheet({
             event.stopImmediatePropagation();
 
             if (!event.repeat) {
-                use(favorite);
+                if (current.gated) {
+                    if (favorite !== current.target) {
+                        current.load(favorite);
+                    } else if (current.ready) {
+                        current.use(favorite);
+                    }
+                } else {
+                    current.use(favorite);
+                }
             }
         };
 
         addEventListener("keydown", shortcut, true);
 
         return () => removeEventListener("keydown", shortcut, true);
-    }, [changing, picking, favorites, worktree, extraFolders, extraPicker]);
+    }, [changing, picking, extraPicker]);
 
     const toggleHidden = () => {
         const next = !hidden;
@@ -536,10 +631,10 @@ export function CwdSheet({
                           Math.min(dirs.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)),
                       );
 
-            setSelected(dirs[next]?.path ?? null);
+            selectFolder(dirs[next]?.path ?? null);
         } else if (event.key === "Home" || event.key === "End") {
             event.preventDefault();
-            setSelected(dirs[event.key === "Home" ? 0 : dirs.length - 1]?.path ?? null);
+            selectFolder(dirs[event.key === "Home" ? 0 : dirs.length - 1]?.path ?? null);
         } else if (event.key === "Enter") {
             event.preventDefault();
 
@@ -566,7 +661,7 @@ export function CwdSheet({
             typed.current = { text, at: now };
 
             if (found) {
-                setSelected(found.path);
+                selectFolder(found.path);
             }
         }
     };
@@ -595,7 +690,19 @@ export function CwdSheet({
     const crumbs = folder === null ? [] : crumbsOf(folder, home);
     const pathHint =
         separatorOf(home ?? "") === "\\" ? "A path: ~\\code or D:\\work" : "A path: ~/code or /srv";
-    const recent = (listing?.recent ?? []).filter((path) => !favorites.includes(path));
+    // A released worktree's folder is gone: it leaves the recent folders unless a live session still works there.
+    const liveCwds = new Set();
+    const releasedCwds = new Set();
+
+    for (const session of store.state.sessions) {
+        if ((session.runner ?? null) === (runner ?? null)) {
+            (worktreeReleasedOf(session) ? releasedCwds : liveCwds).add(session.cwd);
+        }
+    }
+
+    const recent = (listing?.recent ?? []).filter(
+        (path) => !favorites.includes(path) && (!releasedCwds.has(path) || liveCwds.has(path)),
+    );
     const favoriteLabels = recentLabels(favorites, home);
     const labels = recentLabels(recent, home);
     const places = [
@@ -620,6 +727,65 @@ export function CwdSheet({
             icon: "monitor",
         })),
     ];
+
+    // The new session's extra folders, the last part of the places: only for a new session, with Appearance's switch on.
+    const showExtras = !changing && !picking && prefs().pickerExtraFolders === true;
+    const extraLabels = recentLabels(
+        extraFolders.map((each) => each.path),
+        home,
+    );
+    const extrasFull = extraFolders.length >= MAX_EXTRA_FOLDERS;
+
+    /** An extra folder's access, read only or read and write, the other way round. */
+    const switchAccess = (path) =>
+        setExtraFolders((now) =>
+            now.map((each) =>
+                each.path === path
+                    ? { ...each, access: each.access === "read-write" ? "read" : "read-write" }
+                    : each,
+            ),
+        );
+
+    const removeExtra = (path) =>
+        setExtraFolders((now) => now.filter((each) => each.path !== path));
+
+    /**
+     * An extra folder among the places: not a place to go to, so its name is no button. Its access shows as a word a
+     * tap switches, and its remove button shows as the default workspace's pin does.
+     */
+    const extra = (each, label) => {
+        const write = each.access === "read-write";
+        const short = shortPath(each.path, home);
+
+        return html`<div key=${each.path} class="fp-place-row fp-extra" title=${short}>
+            <${Icon} name="folder" size=${15} />
+            <span class="fp-extra-name">${label}</span>
+            <button
+                type="button"
+                class=${`fp-extra-access ${write ? "write" : ""}`}
+                title=${write ? "Read and write" : "Read only"}
+                aria-label=${
+                    write
+                        ? `Read and write: ${each.path}. Switch to read only`
+                        : `Read only: ${each.path}. Switch to read and write`
+                }
+                disabled=${busy}
+                onClick=${() => switchAccess(each.path)}
+            >
+                ${write ? "Write" : "Read"}
+            </button>
+            <button
+                type="button"
+                class="fp-pin fp-extra-remove"
+                title="Remove extra folder"
+                aria-label=${`Remove ${each.path}`}
+                disabled=${busy}
+                onClick=${() => removeExtra(each.path)}
+            >
+                <${Icon} name="close" size=${13} />
+            </button>
+        </div>`;
+    };
 
     const place = (path, name, icon, key = null, pin = false) => {
         const button = html`<button
@@ -654,18 +820,19 @@ export function CwdSheet({
         </div>`;
     };
 
-    if (extraPicker !== null) {
+    if (extraPicker) {
         return html`<${CwdSheet}
             mode="pick"
             runner=${runner}
             start=${folder}
             title="Choose an extra folder"
-            onCancel=${() => setExtraPicker(null)}
+            onCancel=${() => setExtraPicker(false)}
             onPick=${(path) => {
-                setExtraPicker(null);
+                setExtraPicker(false);
 
+                // A folder added starts read only: a tap on its access gives it read and write.
                 if (!extraFolders.some((each) => each.path === path)) {
-                    setExtraFolders([...extraFolders, { path, access: extraPicker }]);
+                    setExtraFolders([...extraFolders, { path, access: "read" }]);
                 } else {
                     notify("error", "This extra folder is already added.");
                 }
@@ -682,6 +849,7 @@ export function CwdSheet({
                 (computer ? ` on ${computer}` : "")
         }
         onClose=${cancel}
+        size="wide"
         className="folder-sheet"
     >
         <div class="fp-bar">
@@ -815,6 +983,21 @@ export function CwdSheet({
                     )}
                     ${recent.length > 0 && html`<div class="fp-places-title">Recent</div>`}
                     ${recent.map((path, index) => place(path, labels[index], "folder"))}
+                    ${
+                        showExtras &&
+                        html`<div class="fp-places-title">Extra folders</div>
+                            ${extraFolders.map((each, index) => extra(each, extraLabels[index]))}
+                            <button
+                                type="button"
+                                class="fp-place fp-extra-add"
+                                title=${extrasFull ? `${MAX_EXTRA_FOLDERS} folders added` : undefined}
+                                disabled=${busy || extrasFull}
+                                onClick=${() => setExtraPicker(true)}
+                            >
+                                <${Icon} name="plus" size=${15} />
+                                <span>Add folder…</span>
+                            </button>`
+                    }
                 </nav>
                 ${
                     !changing &&
@@ -857,20 +1040,10 @@ export function CwdSheet({
                 ${listing && dirs.length === 0 && html`<p class="fp-note">No folders in here.</p>`}
             </div>
         </div>
-        ${
-            !changing &&
-            !picking &&
-            html`<${ExtraFolderFields}
-                folders=${extraFolders}
-                disabled=${busy}
-                onAdd=${setExtraPicker}
-                onRemove=${(path) => setExtraFolders(extraFolders.filter((each) => each.path !== path))}
-            />`
-        }
         <div class="fp-foot">
             <div class="fp-target" title=${target ? shortPath(target, home) : ""}>
                 <span class="muted">Folder:</span>
-                <span class="mono">${target ? shortPath(target, home) : "…"}</span>
+                <span class="mono"><bdi>${target ? shortPath(target, home) : "…"}</bdi></span>
                 ${
                     mayStar &&
                     target !== null &&
@@ -887,20 +1060,54 @@ export function CwdSheet({
                     </button>`
                 }
             </div>
+            ${
+                previewing &&
+                html`<${WorktreePreview}
+                    active=${true}
+                    state=${worktreePreview}
+                    owner=${owner}
+                    compact=${true}
+                />`
+            }
             <div class="fp-options">
                 ${
                     !changing &&
                     !picking &&
                     html`<label
-                        class="check"
-                        title="The session gets a branch of its own, apart from this folder"
+                        class=${`check${!worktreesEnabled && !worktree ? " disabled" : ""}`}
+                        title=${
+                            !worktreesEnabled && !worktree
+                                ? "New worktrees are turned off by the owner"
+                                : "The session gets a branch of its own, apart from this folder"
+                        }
                     >
                         <input
                             type="checkbox"
                             checked=${worktree}
-                            onChange=${(event) => setWorktree(event.currentTarget.checked)}
+                            disabled=${!worktreesEnabled && !worktree}
+                            onChange=${(event) => toggleWorktree(event.currentTarget.checked)}
                         />
-                        Own git worktree
+                        Own git worktree${
+                            !worktreesEnabled && !worktree
+                                ? html` <span class="muted small">(turned off)</span>`
+                                : ""
+                        }
+                    </label>`
+                }
+                ${
+                    !changing &&
+                    !picking &&
+                    otherComputersOffered() &&
+                    html`<label
+                        class="check fp-elsewhere"
+                        title="Pi may start subagents and linked teammates on your other computers, with your rights there"
+                    >
+                        <input
+                            type="checkbox"
+                            checked=${elsewhere}
+                            onChange=${(event) => setElsewhere(event.currentTarget.checked)}
+                        />
+                        Start subagents and linked teammates on other computers
                     </label>`
                 }
                 <label class="check">
@@ -938,7 +1145,7 @@ export function CwdSheet({
                     type="button"
                     class="button primary"
                     title=${touch ? undefined : "Ctrl+Enter"}
-                    disabled=${target === null || busy || here}
+                    disabled=${target === null || busy || here || worktreeBlocked}
                     onClick=${() => use()}
                 >
                     ${here ? "Already here" : changing ? "Move here" : "Open"}

@@ -411,34 +411,51 @@ test("a glob of every file, a name as text, and a write to .env are not reads of
     }
 });
 
-test("a long command is judged at once: each word is not checked again for each folder it names", () => {
-    const words = Array.from({ length: 1000 }, (_, at) => `/usr/lib/p${at} rel${at}`);
-    const started = performance.now();
+test("a long command is judged at once: each word is not checked again for each folder it names", (t) => {
+    const words = Array.from({ length: 1000 }, (_, at) => `${join(work, `missing${at}`)} rel${at}`);
+    const files = t.mock.method(app.secrets, "files");
 
     assert.equal(
         app.secrets.blocked("bash", { command: `ls ${words.join(" ")}` }, work),
         undefined,
     );
-    // About 5 ms; the check that ran for each word and folder took minutes.
-    assert.ok(performance.now() - started < 1000, "judged in under a second");
+    assert.equal(files.mock.callCount(), 1, "collect protected files once for the command");
 
-    // Code such as `x.items.map` is not a drop-in's folder: it was joined to each folder named (2.8 s for 401).
+    // Code such as `x.items.map` is not a drop-in's folder: it must not be tried in every folder named.
     const folders = Array.from({ length: 400 }, (_, at) => join(work, "folders", `f${at}`));
     const code = Array.from({ length: 4000 }, (_, at) => `v${at} = x.items.map((x) => x.v${at});`);
 
     folders.forEach((folder) => mkdirSync(folder, { recursive: true }));
 
-    const again = performance.now();
+    // Count membership checks on named folders, including candidates discarded without filesystem I/O.
+    const paths = new Set<unknown>(folders);
+    const has = Set.prototype.has;
+    let checked = 0;
+    let verdict: string | undefined;
 
-    assert.equal(
-        app.secrets.blocked(
+    Set.prototype.has = function (this: Set<unknown>, key: unknown): boolean {
+        if (has.call(paths, key)) {
+            checked++;
+        }
+
+        return has.call(this, key);
+    };
+
+    try {
+        verdict = app.secrets.blocked(
             "bash",
             { command: `ls ${folders.join(" ")}; node -e '${code.join("\n")}'` },
             work,
-        ),
-        undefined,
-    );
-    assert.ok(performance.now() - again < 500, "judged in under half a second");
+        );
+    } finally {
+        Set.prototype.has = has;
+    }
+
+    assert.equal(verdict, undefined);
+    // The link probes are bounded (1000, plus the rest of the last scan). Each folder itself is checked once.
+    const bound = 1000 + 2 * folders.length;
+
+    assert.ok(checked <= bound, `${checked} named folder checks, expected at most ${bound}`);
 });
 
 test("with home in the data folder (as an installation's service has), ~ and $HOME name core's files", () => {

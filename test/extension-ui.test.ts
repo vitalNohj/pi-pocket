@@ -92,6 +92,7 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     entryPresentation: true,
     insertText: true,
     pip: true,
+    session: true,
     arrange: true,
     toolCall: true,
     openPage: true,
@@ -196,8 +197,6 @@ const stateOf = (module: string) =>
     inPage<unknown>(
         `return JSON.stringify((await import("/extension-ui.js")).browserModuleState(${JSON.stringify(module)}) ?? null)`,
     );
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Time, in the page, from now until the meter stops, kept as `globalThis.meterTook`. */
 const timeTheStop = () =>
@@ -501,7 +500,7 @@ test(
 
         assert.match(invalid, /group is "app" or "session"/);
         await withMeter(
-            `globalThis.appMenu = pocket.menu({ id: "app-row", label: "App row", hint: "default", run: () => { globalThis.menuRan = "app"; } }); globalThis.sessionMenu = pocket.menu({ id: "session-row", label: "Session row", group: "session", run: () => { globalThis.menuRan = "session"; } }); return "null";`,
+            `globalThis.appMenu = pocket.menu({ id: "app-row", label: "App row", hint: "default", icon: "pulse", run: () => { globalThis.menuRan = "app"; } }); globalThis.sessionMenu = pocket.menu({ id: "session-row", label: "Session row", group: "session", run: () => { globalThis.menuRan = "session"; } }); return "null";`,
         );
 
         const openMenu = (section: "ext" | "menu") =>
@@ -519,6 +518,16 @@ test(
         await until(async () => !(await has(".composer")), "the session closes");
         await openMenu("menu");
         await until(() => hasLabel("App row"), "the App row in the menu itself, without a session");
+        const iconOf = (label: string) =>
+            inPage<string>(
+                `return JSON.stringify([...document.querySelectorAll(".sheet .list-item")].find((each) => each.textContent.trim().startsWith(${JSON.stringify(label)}))?.querySelector("svg path")?.getAttribute("d") ?? "")`,
+            );
+        const iconPathOf = (name: string) =>
+            inPage<string>(
+                `return JSON.stringify((await import("/ui.js")).iconPath(${JSON.stringify(name)}))`,
+            );
+
+        assert.equal(await iconOf("App row"), await iconPathOf("pulse"), "its own icon");
         await inPage(`(await import("/store.js")).closeSheet(); return "null";`);
         await until(async () => !(await hasLabel("App row")), "the menu to close");
         await openMenu("ext");
@@ -539,6 +548,7 @@ test(
         await until(() => has(".composer"), "the session opens");
         await openMenu("menu");
         await until(() => hasLabel("Session row"), "the session extension row in the session menu");
+        assert.equal(await iconOf("Session row"), await iconPathOf("grid"), "no icon: the grid");
         assert.equal(await hasLabel("App row"), true, "app rows show in the menu in a session too");
         await inPage(
             `[...document.querySelectorAll(".sheet .list-item")].find((each) => each.textContent.trim().startsWith("Session row")).click(); return "null";`,
@@ -634,10 +644,18 @@ test(
         assert.equal(await key(), first, "the same fields and run keep the key");
         // (c) A new run: the key changes, and the new run runs.
         await withMeter(
-            `pocket.replyAction({ ...globalThis.sameSpec, run: () => { globalThis.ran = "second"; } }); return "null";`,
+            `const { store } = await import("/store.js"); pocket.replyAction({ ...globalThis.sameSpec, run: () => { globalThis.ran = "second"; } }); globalThis.revAtNewRun = store.state.extensionsRev; return "null";`,
         );
         assert.notEqual(await key(), first, "a new run changes the key");
-        await sleep(200);
+        // The answer's actions draw again with the new run at the next redraw (`extension-ui.js` `flush`), which bumps
+        // `extensionsRev`; the app's draw follows it in a microtask, before this test's next evaluate.
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify((await import("/store.js")).store.state.extensionsRev > globalThis.revAtNewRun)`,
+                ),
+            "the actions drawn again with the new run",
+        );
         await inPage(
             `[...document.querySelectorAll(".ext-reply-action")].findLast((each) => each.textContent.trim() === "Same").click(); return "null";`,
         );
@@ -784,7 +802,14 @@ test("safe mode: ?noext=1 loads no browser modules in the tab, across a reload",
         // A reload in the same tab keeps it.
         await page.navigate(`${base}/s/${session}`);
         await until(() => has(".composer"), "the conversation again");
-        await sleep(500);
+        // The tab got the server's list of modules, and in the same step decided to load none of them
+        // (`extension-ui.js` `sync`): Meter is listed but off. Only that step could load a module.
+        await until(
+            async () =>
+                JSON.stringify(await stateOf("meter")) ===
+                JSON.stringify({ status: "off", error: null }),
+            "the module list, with Meter off in safe mode",
+        );
         await openTools();
         assert.equal(await has(".nav-menu .rail-ext"), false);
     } finally {
@@ -832,14 +857,17 @@ test(
                 "guest signed in",
             );
             await inspect(other);
-            assert.equal(await has('.library-detail button[role="switch"]:disabled', other), true);
+            assert.equal(
+                await has('.library-detail button[role="switch"][aria-disabled="true"]', other),
+                true,
+            );
             const detail = await inPage<string>(
                 `return JSON.stringify(document.querySelector('.library-detail').textContent)`,
                 other,
             );
 
             assert.doesNotMatch(detail, /Share…|Reload|Uninstall/);
-            assert.match(detail, /You cannot change this/);
+            assert.match(detail, /Only someone who manages Pi Pocket can change this/);
         } finally {
             app.config.removeUser(guest.user.id);
         }
@@ -883,9 +911,13 @@ test("Lancet Guard stays on until its inline confirmation is accepted", real, as
 test(
     "pocket.pip.ask drafts into PiP's box, sends only right after a tap, and tells a guest PiP is not there",
     real,
-    async () => {
+    async (t) => {
         await page.navigate(`${base}/s/${session}`);
         await meterReady();
+        // PiP stays open across navigation in this tab. Do not leave it over the next test's controls.
+        t.after(async () => {
+            await page.evaluate(`(await import("/pip.js")).closePip()`);
+        });
         // The submit goes nowhere: the test is about what the app sends, not about PiP's answer.
         await page.evaluate(`
             (await import("/person-storage.js")).personStorage.set("pip.draft", null);
@@ -895,7 +927,8 @@ test(
                 if (String(url).endsWith("/submit")) {
                     globalThis.submitted.push(JSON.parse(init.body).text);
 
-                    return Promise.resolve(new Response("{}", { headers: { "content-type": "application/json" } }));
+                    // An answer that says what the send made, as the server's does.
+                    return Promise.resolve(new Response(JSON.stringify({ submissionId: globalThis.submitted.length }), { headers: { "content-type": "application/json" } }));
                 }
 
                 return fetched(url, init);
@@ -975,6 +1008,172 @@ test(
         } finally {
             app.config.removeUser(guest.user.id);
         }
+    },
+);
+
+test(
+    "pocket.session sends and stops only after a tap or with a grant, which shows, ends on a tap, and ends on leaving",
+    real,
+    async () => {
+        await page.navigate(`${base}/s/${session}`);
+        await meterReady();
+        // What the app sends is the test, not Pi's answer: the requests are kept, and answered as the server does.
+        await page.evaluate(`
+            globalThis.calls = [];
+            const fetched = window.fetch;
+            window.fetch = (url, init) => {
+                const path = String(url);
+
+                if (path.endsWith("/submit") || path.endsWith("/abort")) {
+                    const body = JSON.parse(init.body);
+
+                    globalThis.calls.push(path.endsWith("/abort") ? "stop" : [body.text, body.mode ?? null]);
+
+                    return Promise.resolve(new Response(JSON.stringify(path.endsWith("/abort") ? { ok: true } : { submissionId: 7 }), { headers: { "content-type": "application/json" } }));
+                }
+
+                return fetched(url, init);
+            };
+            document.body.insertAdjacentHTML("beforeend", '<button id="act" style="position:fixed;top:0;left:0;z-index:99999">Act</button>');
+            document.querySelector("#act").onclick = () => globalThis.act?.();
+        `);
+        const calls = () => inPage<unknown[]>(`return JSON.stringify(globalThis.calls)`);
+
+        /** Click the page's button, which runs `script` with the meter's `pocket`; its answer. */
+        const clicked = async (script: string) => {
+            await page.evaluate(
+                `globalThis.answer = undefined; globalThis.act = async () => { const pocket = globalThis.meterPocket; globalThis.answer = await (async () => { ${script} })(); };`,
+            );
+            await page.click({ selector: "#act" });
+            await until(
+                () => inPage<boolean>(`return JSON.stringify(globalThis.answer !== undefined)`),
+                "the answer",
+            );
+
+            return inPage<Record<string, unknown>>(
+                `const { end: _end, ...rest } = globalThis.answer; return JSON.stringify(rest)`,
+            );
+        };
+
+        const noTap = {
+            ok: false,
+            reason: "Sending needs a click or a key press just before, or a grant",
+        };
+
+        // No tap: nothing goes. A tap from before does not count.
+        await page.evaluate(`(await import("/taps.js")).spendTap()`);
+        assert.deepEqual(
+            await withMeter(`return JSON.stringify(await pocket.session.send("Hello"))`),
+            noTap,
+        );
+        assert.deepEqual(
+            await withMeter(`return JSON.stringify(await pocket.session.stop())`),
+            noTap,
+        );
+        assert.deepEqual(await withMeter(`return JSON.stringify(pocket.session.grant())`), {
+            ok: false,
+            reason: "A grant needs a click or a key press just before",
+        });
+        assert.deepEqual(await calls(), []);
+        await assert.rejects(
+            withMeter(`return JSON.stringify(await pocket.session.send(" "))`),
+            /give it text/,
+        );
+
+        // A click sends the person's own words, unmarked, once; and the next click stops the run.
+        assert.deepEqual(await clicked(`return pocket.session.send("Hello", { mode: "steer" })`), {
+            ok: true,
+            submissionId: 7,
+        });
+        assert.deepEqual(
+            await withMeter(`return JSON.stringify(await pocket.session.send("Again"))`),
+            noTap,
+            "the click served one send",
+        );
+        assert.deepEqual(await clicked(`return pocket.session.stop()`), { ok: true });
+        assert.deepEqual(await calls(), [["Hello", "steer"], "stop"]);
+
+        // A grant: opened by a click, it shows under the message box, and sends and stops with no tap.
+        assert.deepEqual(
+            await clicked(
+                `const granted = pocket.session.grant({ label: "Voice call", onEnd: (why) => { globalThis.ended = why; globalThis.reopened = pocket.session.grant(); } }); globalThis.grant = granted; return granted;`,
+            ),
+            { ok: true, conversationId: session },
+        );
+        await until(() => has('[data-part="send-grant"][data-module="meter"]'), "the grant's item");
+        assert.equal(await text('[data-part="send-grant"]'), "Voice call");
+        assert.deepEqual(
+            await withMeter(`return JSON.stringify(await pocket.session.send("One"))`),
+            { ok: true, submissionId: 7 },
+        );
+        assert.deepEqual(
+            await withMeter(
+                `return JSON.stringify(await pocket.session.send("Two", { mode: "interrupt" }))`,
+            ),
+            { ok: true, submissionId: 7 },
+        );
+        assert.deepEqual(await withMeter(`return JSON.stringify(await pocket.session.stop())`), {
+            ok: true,
+        });
+        assert.deepEqual((await calls()).slice(2), [["One", null], ["Two", "interrupt"], "stop"]);
+
+        // A tap on the item ends it.
+        await page.click({ selector: '[data-part="send-grant"]' });
+        await until(async () => !(await has('[data-part="send-grant"]')), "the grant gone");
+        assert.equal(await inPage(`return JSON.stringify(globalThis.ended)`), "ended");
+        // The tap that ended it cannot open it again.
+        assert.deepEqual(await inPage(`return JSON.stringify(globalThis.reopened)`), {
+            ok: false,
+            reason: "A grant needs a click or a key press just before",
+        });
+        await page.evaluate(`(await import("/taps.js")).spendTap()`);
+        assert.deepEqual(
+            await withMeter(`return JSON.stringify(await pocket.session.send("Three"))`),
+            noTap,
+        );
+
+        // A grant past its idle time ends at its next use, though its timer has not come (a tab put to sleep).
+        assert.equal(
+            (
+                await clicked(
+                    `return pocket.session.grant({ onEnd: (why) => (globalThis.ended = why) })`,
+                )
+            ).ok,
+            true,
+        );
+        await page.evaluate(
+            `globalThis.realNow = Date.now; Date.now = () => globalThis.realNow() + 11 * 60 * 1000;`,
+        );
+
+        try {
+            // A tap just before does not let in what asked under the grant that has just ended.
+            assert.deepEqual(await clicked(`return pocket.session.send("Five")`), {
+                ok: false,
+                reason: "The grant ended after 10 minutes with no use",
+            });
+            assert.equal(await inPage(`return JSON.stringify(globalThis.ended)`), "idle");
+        } finally {
+            await page.evaluate(`Date.now = globalThis.realNow;`);
+        }
+
+        // Another session in the tab ends a grant too.
+        assert.equal((await clicked(`return pocket.session.grant()`)).ok, true);
+        await until(() => has('[data-part="send-grant"]'), "the second grant's item");
+        const other = await newSession(app);
+
+        await page.evaluate(`(await import("/store.js")).navigate(${other})`);
+        await until(
+            async () => !(await has('[data-part="send-grant"]')),
+            "the grant gone on leaving",
+        );
+        await page.evaluate(`(await import("/taps.js")).spendTap()`);
+        assert.deepEqual(
+            await withMeter(`return JSON.stringify(await pocket.session.send("Four"))`),
+            noTap,
+        );
+        assert.equal((await calls()).length, 5);
+
+        assert.equal((await calls()).length, 5);
     },
 );
 
@@ -1238,7 +1437,7 @@ test("Antigravity offers a custom agent when its catalog is empty", real, async 
             await inPage(
                 `return JSON.stringify([...document.querySelector("#agy-agent-select").options].map((option) => option.textContent.trim()))`,
             ),
-            ["Antigravity's default agent", "Custom agent name…"],
+            ["Use default agent", "Custom agent name…"],
         );
     } finally {
         await app.setExtensionEnabled(owner(app), "antigravity.ts", false);
@@ -1309,7 +1508,10 @@ test("turning the module off takes away its button and closes its page", real, a
         const fence = String.fromCharCode(96).repeat(3);
         const text = [fence + "unload-test", "value", fence].join(String.fromCharCode(10));
         render(h(Markdown, { text }), host);
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        // Wait for what the test reads, not a fixed time: under load the render comes late.
+        for (let waited = 0; waited < 5000 && !(host.querySelector('pre[data-lang="unload-test"] code') !== null); waited += 20) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        }
         const markdown = await import("/markdown-ext.js");
 
         return JSON.stringify({

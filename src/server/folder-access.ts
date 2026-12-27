@@ -238,6 +238,7 @@ export function remoteAccess(env: ExecutionEnv, info: Pick<RemoteInfo, "os">): F
                 allowExit = [],
                 timeoutMs = GIT_TIMEOUT_MS,
                 maxBuffer = GIT_MAX_BUFFER,
+                env: extra,
             } = options;
             const run = withCancel(context);
             let stdout = "";
@@ -253,7 +254,7 @@ export function remoteAccess(env: ExecutionEnv, info: Pick<RemoteInfo, "os">): F
                     ["git", ...GIT_ARGS, ...args],
                     {
                         cwd,
-                        env: { ...GIT_ENV },
+                        env: { ...GIT_ENV, ...extra },
                         timeout: Math.max(1, Math.ceil(timeoutMs / 1000)),
                         onOutput: (text, _context, { stream }) => {
                             if (stream === "stderr") {

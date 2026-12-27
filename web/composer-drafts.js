@@ -1,7 +1,9 @@
 // The message box's drafts kept in the person's storage: long pastes as placeholders, Reply's quotes and quote strips,
 // and uploaded files; and the sends on their way, each with its request id, and the queued messages taken back. The
 // message box (composer.js) reads and writes them.
+import { draftChanged } from "./composer-state.js";
 import { personStorage } from "./person-storage.js";
+import { forgetRequest, keptRequest as keptRequestOf, requestFor } from "./outbox.js";
 import { drafts, notify, store, uid } from "./store.js";
 import { fingerprint } from "./text-hash.js";
 import { fileUrl } from "./ui.js";
@@ -11,7 +13,32 @@ import { actions } from "./store.js";
 /** Pasted text this long goes into the box as a placeholder; the message goes out with the text in its place. */
 export const PASTE_LINES = 20;
 export const PASTE_CHARS = 2000;
-export const PASTED = /\[Pasted text #(\d+)[^\]\n]*\]/g;
+/** Exactly as `pasteLabel` writes it: a looser match takes in the person's own words. */
+export const PASTED = /\[Pasted text #(\d+) · \d+ (?:lines|characters)\]/g;
+
+export function pasteLabel(n, value) {
+    const lines = value.replace(/\n$/, "").split("\n").length;
+
+    return `[Pasted text #${n} · ${lines > 1 ? `${lines} lines` : `${value.length} characters`}]`;
+}
+
+export function pasteTokens(text, pastes) {
+    return [...text.matchAll(PASTED)]
+        .filter((match) => pastes[match[1]] !== undefined)
+        .map((match) => ({ start: match.index, end: match.index + match[0].length, n: match[1] }));
+}
+
+export function brokenPastes(text, pastes) {
+    const whole = pasteTokens(text, pastes);
+
+    return [...text.matchAll(/Pasted text #(\d+)/g)]
+        .filter(
+            (match) =>
+                pastes[match[1]] !== undefined &&
+                !whole.some((token) => match.index > token.start && match.index < token.end),
+        )
+        .map((match) => match[1]);
+}
 
 const pasteKey = (id) => `pastes.${id ?? "home"}`;
 
@@ -84,17 +111,41 @@ export function loadStrips(id) {
     }
 }
 
-export const saveStrips = (id, strips) =>
+export function saveStrips(id, strips) {
     personStorage.set(
         `quoteStrips.${id ?? "home"}`,
         strips.length === 0 ? null : JSON.stringify(strips),
     );
+    draftChanged(id);
+}
 
 const attachedKey = (id) => `attached.${id ?? "home"}`;
 let attachmentsStopped = false;
 
+// The message box decoded these photos before it sent them. Keep just their dimensions
+// for the transcript's first draw, not the photos or their object URLs.
+const previewSizes = new Map();
+
+export const previewSize = (path) => previewSizes.get(path);
+
+export function rememberPreview({ dataset, naturalWidth, naturalHeight }) {
+    if (!naturalWidth || !naturalHeight) {
+        return;
+    }
+
+    previewSizes.set(dataset.upload, {
+        "--photo-width": `${naturalWidth}px`,
+        "--photo-ratio": naturalWidth / naturalHeight,
+    });
+
+    if (previewSizes.size > 24) {
+        previewSizes.delete(previewSizes.keys().next().value);
+    }
+}
+
 addEventListener("pocket:signedOut", () => {
     attachmentsStopped = true;
+    previewSizes.clear();
 });
 
 /**
@@ -133,6 +184,7 @@ export function saveAttached(id, files) {
     const list = files.filter((file) => file.state === "done").map((file) => file.attachment);
 
     personStorage.set(attachedKey(id), list.length === 0 ? null : JSON.stringify(list));
+    draftChanged(id);
 }
 
 export function savePastes(id, pastes) {
@@ -204,39 +256,8 @@ export function keepBack(id, back, edited) {
     store.set({});
 }
 
-/** The request id kept for conversation `id`, `{ what, requestId }`, or null. */
-export function keptRequest(id) {
-    try {
-        const kept = JSON.parse(personStorage.get(requestKey(id)) ?? "null");
-
-        return typeof kept?.requestId === "string" ? kept : null;
-    } catch {
-        // A damaged value is no request id: a new one replaces it.
-        return null;
-    }
-}
-
-/**
- * The request id of `message` (what goes: its kind, words, and files) from conversation `id`.
- * It is kept with the draft in the person's storage until the send went (`endSend`), or the
- * person changes the words (`edit`). Sent again before, from a box shown again or after a
- * reload, it goes with the same id, and the server gives back its first send instead of a
- * second; a refusal stored nothing, so the same id goes as new.
- */
-function requestFor(id, message) {
-    const what = fingerprint(JSON.stringify(message));
-    const kept = keptRequest(id);
-
-    if (kept?.what === what) {
-        return kept.requestId;
-    }
-
-    const requestId = uid();
-
-    personStorage.set(requestKey(id), JSON.stringify({ what, requestId }));
-
-    return requestId;
-}
+/** The request id kept for conversation `id`'s box, `{ what, requestId }`, or null (`outbox.js`). */
+export const keptRequest = (id) => keptRequestOf(requestKey(id));
 
 /**
  * Start a send of `record` from conversation `id`'s box, with the request id of `message` (`record.requestId`; none for
@@ -247,7 +268,7 @@ export function beginSend(id, record, message) {
         return null;
     }
 
-    record.requestId = message === null ? undefined : requestFor(id, message);
+    record.requestId = message === null ? undefined : requestFor(requestKey(id), message);
     onTheWay.set(id, record);
     store.set({});
 
@@ -289,9 +310,9 @@ const moveBack = (draft, text, at) => ({
 
 /** What `record` holds leaves the box of conversation `id`: it went, or its card holds it (`sendCards`). */
 function leaveBox(id, record) {
-    // Its request id is done with.
-    if (keptRequest(id)?.requestId === record.requestId) {
-        personStorage.set(requestKey(id), null);
+    // Its request id is done with in the box. A card keeps its own copy for retries.
+    if (record.requestId !== undefined) {
+        forgetRequest(requestKey(id), record.requestId);
     }
 
     // The draft held only what went, unless another tab wrote it since: that stays.
@@ -317,7 +338,7 @@ function leaveBox(id, record) {
 
 /**
  * The messages sent from here while Pi works, by conversation id, each a card in the queue from the tap until the
- * server's row for it is drawn (`handedOver`): `{ key, mode, text, attachments, inlineFiles, state }`. `key` is the
+ * server's row for it is drawn (`handedOver`): `{ key, person, mode, text, attachments, inlineFiles, state }`. `key` is the
  * send's request id, which the server gives back on its sender's row (`request`) and, once the message left the queue,
  * in the view's `taken`. `state` is "sending", "slow" (no answer after `SLOW_SEND_MS`), "answered" (the server has it;
  * its row is on its way), or "failed". The ones the server may not have yet are kept in the person's storage too, each
@@ -335,7 +356,7 @@ const serverKey = (requestId) => requestId.replace(/[^A-Za-z0-9_-]/g, "").slice(
 
 /** Keep `card` of conversation `id` in the person's storage while the server may not have it; else drop it there. */
 function saveCard(id, card, open = card.state !== "answered") {
-    const { key, mode, text, attachments, inlineFiles, state, error } = card;
+    const { key, mode, text, attachments, inlineFiles, state, error, person } = card;
 
     personStorage.set(
         `${cardsPrefix(id)}${key}`,
@@ -349,6 +370,7 @@ function saveCard(id, card, open = card.state !== "answered") {
                   ...(state === "failed" ? { state, error } : {}),
               })
             : null,
+        person,
     );
 }
 
@@ -358,15 +380,21 @@ function saveCard(id, card, open = card.state !== "answered") {
  */
 function restoreCards(id) {
     // The person's storage is theirs only once they are known.
-    if (sendCards.has(id) || store.state.me == null) {
+    const person = store.state.me?.id;
+
+    if (sendCards.has(id) || person === undefined) {
         return;
     }
 
-    const cards = personStorage.keys(cardsPrefix(id)).flatMap((key) => {
+    const cards = personStorage.keys(cardsPrefix(id), person).flatMap((key) => {
         try {
-            const card = JSON.parse(personStorage.get(`${cardsPrefix(id)}${key}`) ?? "null");
+            const card = JSON.parse(
+                personStorage.get(`${cardsPrefix(id)}${key}`, person) ?? "null",
+            );
 
-            return typeof card?.key === "string" && typeof card.text === "string" ? [card] : [];
+            return typeof card?.key === "string" && typeof card.text === "string"
+                ? [{ ...card, person }]
+                : [];
         } catch {
             return [];
         }
@@ -402,6 +430,7 @@ async function sendCard(id, card) {
             card.mode,
             card.inlineFiles === true,
             card.key,
+            card.person,
         );
 
         card.state = "answered";
@@ -491,7 +520,6 @@ export {
     leaveBox,
     moveBack,
     queueEdits,
-    requestFor,
     restoreCards,
     sendCard,
     sendCards,
