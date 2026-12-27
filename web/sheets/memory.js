@@ -8,6 +8,7 @@ import {
     navigate,
     notify,
     openSheet,
+    sessionReplaced,
     store,
 } from "../store.js";
 import { pipAvailable, pipConversation, placeNow } from "../pip.js";
@@ -18,8 +19,8 @@ const memoryOn = () => store.state.server?.extensions?.includes("pocket-memory")
 /** Memory needs its extension, and a conversation to say which project: `id`, or the one open. */
 export const memoryAvailable = (id) => (id ?? store.state.conversationId) !== null && memoryOn();
 
-/** The conversation open now, or null: none is, or the one asked for is not there. */
-const openConversation = () => (store.state.missing === null ? store.state.conversationId : null);
+/** The conversation in view, or null: none is open, or a board or an extension's page is in its place. */
+const openConversation = () => (sessionReplaced() ? null : store.state.conversationId);
 
 /** Memory opens from here: for the conversation open, or with none open for this person's PiP. */
 export const memoryReachable = () => memoryOn() && (openConversation() !== null || pipAvailable());

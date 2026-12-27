@@ -2,7 +2,7 @@
 // With a session open it opens for that session, with none for the person's own PiP.
 import { cleanUp, newSession, openApp, owner, root, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
@@ -28,7 +28,22 @@ const PLACES = {
 type Place = keyof typeof PLACES;
 
 async function openPocket(t: TestContext) {
-    const app = await openApp(scriptedModel(), mkdtempSync(join(root, "data-")));
+    const data = mkdtempSync(join(root, "data-"));
+
+    // An extension with a page, off until a test turns it on.
+    mkdirSync(join(data, "extensions"), { recursive: true });
+    writeFileSync(
+        join(data, "extensions", "covering.ts"),
+        `/** Covering: a page in the session's place. */\nexport default (_host, web) => { web.client("covering.js"); };\n`,
+    );
+    writeFileSync(
+        join(data, "extensions", "covering.js"),
+        `export default (pocket) => {
+            pocket.page({ id: "page", title: "Covering", component: () => pocket.html\`<p class="covering">Here</p>\` });
+            globalThis.covering = pocket;
+        };`,
+    );
+    const app = await openApp(scriptedModel(), data);
     const server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
@@ -251,6 +266,56 @@ for (const [what, change] of [
             await inPage<string | null>(`${STORE}.store.state.sheet?.type ?? null`),
             change === "none" ? "memory" : null,
         );
+    });
+}
+
+for (const cover of ["Running now", "an extension's page"] as const) {
+    test(`With ${cover} over a session, Memory is PiP's, not that session's`, real, async (t) => {
+        const pocket = await openPocket(t);
+        const { app, page, session, go, see, inPage, rows, openRow, press, memory, close } = pocket;
+        const pin = `document.querySelector('[data-pin="core:memory"]')`;
+
+        await app.setExtensionEnabled(owner(app), "covering.ts", true);
+        await go(VIEWPORTS.desktop, `/s/${session}`);
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ railPins: ["core:memory"] })`);
+
+        if (cover === "Running now") {
+            await page.evaluate(`(await import("/sessions.js")).toggleBoard("running")`);
+            await see(`${STORE}.store.state.board === "running"`, "Running now");
+        } else {
+            await see(`window.covering !== undefined`, "the extension");
+            await page.evaluate(`window.covering.openPage("page")`);
+            await see(`document.querySelector(".covering") !== null`, "its page");
+        }
+
+        assert.equal(
+            await inPage(`${STORE}.store.state.conversationId`),
+            session,
+            "the session is still under it",
+        );
+        const its = {
+            id: Number(await app.pip.ensure(owner(app))),
+            scopes: ["Everywhere", "PiP only"],
+        };
+
+        assert.deepEqual(await openRow("tools"), its, "tools");
+        assert.deepEqual(await openRow("settings"), its, "settings");
+        await press(pin);
+        assert.deepEqual(await memory(), its, "the pin");
+        assert.equal(await pocket.launcher(), 1);
+        await page.press("Enter");
+        assert.deepEqual(await memory(), its, "the launcher");
+
+        await app.setExtensionEnabled(owner(app), "pip.ts", false);
+        await see(`${STORE}.store.state.server.pip === false`, "PiP off");
+
+        for (const place of ["tools", "settings"] as const) {
+            assert.equal((await rows(place)).includes("Memory"), false, `${place}, without PiP`);
+            await close();
+        }
+
+        assert.equal(await inPage(`${pin} === null`), true, "no pin without PiP");
+        assert.equal(await pocket.launcher(), 0, "not in the launcher without PiP");
     });
 }
 

@@ -343,6 +343,13 @@ export const openId = (state = store.state) =>
     state.over === null ? state.conversationId : state.over.id;
 
 /**
+ * Something else is in the session's place: a board (Running now), an extension's page, or the notice that the session
+ * is not there. `conversationId` still names that session.
+ */
+export const sessionReplaced = ({ board, page, missing } = store.state) =>
+    Boolean(board || page || missing);
+
+/**
  * The session's Reply quote stays while that session stays open (`openId`): under a route opened over it (PiP's board,
  * whose box has PiP's quote) and back from there. Going to another session drops it.
  */
