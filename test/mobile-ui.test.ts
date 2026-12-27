@@ -1118,6 +1118,108 @@ test(
     },
 );
 
+test(
+    "a file that changed after it was viewed stays open and marked changed while its next diff loads",
+    real,
+    async (t) => {
+        const cwd = mkdtempSync(join(work, "viewed-loading-"));
+        const path = join(cwd, "apple.txt");
+
+        execFileSync("git", ["init", "-q"], { cwd });
+        writeFileSync(path, "first\n");
+
+        const id = await newSession(app, cwd);
+
+        const card = () =>
+            inPage<{ checked: boolean; changed: boolean; folded: boolean; seen: boolean }>(`
+                const file = document.querySelector('.dr-file[data-path="apple.txt"]');
+
+                return JSON.stringify({
+                    checked: file.querySelector(".dv-viewed input").checked,
+                    changed: file.querySelector(".dv-chip.warn") !== null,
+                    folded: file.querySelector(".dv.folded") !== null,
+                    seen: document.querySelector('.dr-row[title="apple.txt"]').classList.contains("seen"),
+                });
+            `);
+        const changed = { checked: false, changed: true, folded: false, seen: false };
+        const viewed = { checked: true, changed: false, folded: true, seen: true };
+
+        await fresh();
+        await page.setViewport(VIEWPORTS.tablet);
+        await goTo(id);
+        await reach({ path: `/s/${id}` }, "the session");
+        t.after(() =>
+            page
+                .evaluate(
+                    `
+                    window.letDiffsGo?.();
+                    (await import("/files-panel.js")).setFilesOpen(false);
+                `,
+                )
+                .catch(() => undefined),
+        );
+        await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
+        assert.ok(await page.waitFor({ selector: '.dr-file[data-path="apple.txt"] .dv-row' }));
+        await tap('.dr-file[data-path="apple.txt"] .dv-viewed');
+        await until(async () => (await card()).checked, "the file marked viewed");
+
+        writeFileSync(path, "first\nsecond\n");
+        await tap('.dr-actions [aria-label="Refresh"]');
+        await until(async () => (await card()).changed, "the file marked changed");
+        assert.deepEqual(await card(), changed);
+
+        // Hold every diff from here on.
+        await page.evaluate(`
+            const real = window.fetch;
+            const gate = new Promise((resolve) => (window.letDiffsGo = resolve));
+
+            window.diffsHeld = 0;
+            window.fetch = async (...args) => {
+                if (String(args[0]).includes("/changes/diff")) {
+                    window.diffsHeld++;
+                    await gate;
+                }
+
+                return real(...args);
+            };
+        `);
+        writeFileSync(path, "first\nsecond\nthird\n");
+
+        const diffsHeld = () => inPage<number>(`return JSON.stringify(window.diffsHeld)`);
+        const before = await diffsHeld();
+
+        await tap('.dr-actions [aria-label="Refresh"]');
+        // The card says that it is reading a moment before it asks for the diff: wait for the request itself.
+        await until(async () => (await diffsHeld()) > before, "the next diff to be on its way");
+        assert.ok(
+            await page.waitFor({
+                selector: '.dr-file[data-path="apple.txt"] :is(.dv-wait, .dv.folded)',
+            }),
+        );
+        assert.deepEqual(await card(), changed, "while the next diff loads");
+
+        // Viewed again before that diff arrives: as of the one to come.
+        await tap('.dr-file[data-path="apple.txt"] .dv-viewed');
+        await until(async () => (await card()).checked, "the file marked viewed again");
+        assert.deepEqual(await card(), viewed, "marked before its diff arrived");
+        await page.evaluate(`window.letDiffsGo()`);
+        await until(
+            () =>
+                inPage<boolean>(`
+                    const { personStorage } = await import("/person-storage.js");
+
+                    return JSON.stringify(
+                        JSON.parse(personStorage.get("viewed.${id}"))["apple.txt"] !== "?",
+                    );
+                `),
+            "the mark names the diff that arrived",
+        );
+        assert.deepEqual(await card(), viewed, "after the diff arrived");
+        await back();
+        await reach({ files: false, layers: 0 }, "back from Changes");
+    },
+);
+
 function focusedField() {
     return inPage(`
         const box = document.activeElement;
