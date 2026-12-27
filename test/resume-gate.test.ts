@@ -424,6 +424,53 @@ test("a session that a person writes to goes on first, and an agent's message ch
     assert.deepEqual(steps.asked.toSorted(), jobs);
 });
 
+test("a message that a tab sends again after the restart is no new one: its session waits in line", async () => {
+    const jobs = ["job a", "job b", "job c"];
+    const { app: before, ids } = await atWork("again", jobs);
+
+    const sendBehind = async (app: App) => {
+        for (const [n, id] of ids.entries()) {
+            await app.commands.submit(id, owner(app), {
+                text: `then ${n}`,
+                requestId: `then-${n}`,
+            });
+        }
+    };
+
+    await sendBehind(before);
+
+    const steps = stepping();
+    const app = await restart(before, "stop", steps.model, { ...LONG, atOnce: 1 });
+
+    await until(() => steps.open.size === 1, "the first run");
+    await settle();
+
+    const [going] = steps.open.keys();
+
+    // The server saved these before it stopped, but the tabs did not hear of it.
+    await sendBehind(app);
+    await settle();
+    assert.deepEqual([...steps.open.keys()], [going], "the others wait for their turn");
+    await until(
+        () => {
+            steps.answer();
+
+            return ids.every((id) => !app.isBusy(id));
+        },
+        "every run to end",
+        20_000,
+    );
+
+    for (const [n, id] of ids.entries()) {
+        assert.deepEqual(await said(app, id), [
+            `user: ${jobs[n]}`,
+            `assistant: answer to ${jobs[n]}`,
+            `user: then ${n}`,
+            `assistant: answer to then ${n}`,
+        ]);
+    }
+});
+
 test("linked sessions that wait for each other all go on, with one turn between them", async () => {
     const dataDir = join(root, "linked");
     const pairs = [1, 2, 3];

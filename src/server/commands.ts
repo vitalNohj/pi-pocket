@@ -1354,8 +1354,9 @@ export class Commands {
             }
         }
 
-        // After a restart, sessions go on a few at a time: one that a person writes to goes first (`resume-gate.ts`).
-        if (via === undefined && task !== true) {
+        // After a restart, sessions go on a few at a time: one that a person writes to goes first (`resume-gate.ts`). A
+        // retry is no new message: many tabs can send theirs again as the server comes back.
+        if (via === undefined && task !== true && !known) {
             app.resumes.first(id);
         }
 
