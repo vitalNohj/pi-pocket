@@ -355,7 +355,7 @@ function connected() {
  * PiP's conversation's id, for the person signed in now; asked of the server (which makes PiP the first time) when this
  * tab does not know it yet. Undefined when there is none, or the person changed meanwhile.
  */
-async function pipConversation() {
+export async function pipConversation() {
     await connected();
     const account = store.state.me?.id;
     let id = store.state.pip?.id;
@@ -373,7 +373,7 @@ async function pipConversation() {
 }
 
 /** What is in the session's place now, to see whether the person went somewhere else while PiP's id came. */
-const placeNow = () => {
+export const placeNow = () => {
     const { conversationId, board, page } = store.state;
 
     return `${conversationId}:${board}:${page?.module}:${page?.id}`;

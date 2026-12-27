@@ -44,7 +44,7 @@ import { currentTrust, trustAvailable } from "../trust.js";
 import { runnersHint } from "./computers.js";
 import { KeepWarmCard, keepWarmAvailable, keepWarmHint } from "./keep-warm.js";
 import { canShare, sharedHint } from "./session-share.js";
-import { memoryAvailable, memoryHint, useMemory } from "./memory.js";
+import { memoryAvailable, memoryHint, memoryReachable, openMemory, useMemory } from "./memory.js";
 import { defaultLabel, defaultsKept } from "./model.js";
 import { copyText, html, Icon, item, PlaceTile, Sheet, shortPath, Switch } from "../ui.js";
 import { isOwner, isViewer } from "../roles.js";
@@ -585,6 +585,11 @@ function overview(places) {
                             next: true,
                         },
                     ),
+                memoryAvailable() &&
+                    menuRow("Memory", () => openSheet({ type: "memory" }), {
+                        icon: "sparkle",
+                        next: true,
+                    }),
                 sectionRow("commands", "more", "More session commands"),
                 conversation.kind === "session" && html`<${KeepWarmCard} compact />`,
             ]),
@@ -971,6 +976,7 @@ function settings() {
         menuGroup("Preferences", [
             item("Appearance", () => openSheet({ type: "appearance" }), lookLabel()),
             item("Keyboard shortcuts", () => openSheet({ type: "shortcuts" }), "?"),
+            memoryReachable() && item("Memory", openMemory, "lessons Pi keeps"),
             canManage &&
                 defaultsKept() &&
                 item(

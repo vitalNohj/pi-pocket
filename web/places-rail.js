@@ -8,17 +8,22 @@ import { pipAvailable, PipRailButton } from "./pip.js";
 import { PinButton } from "./rail-pins.js";
 import { prefetchRunning } from "./running-fetch.js";
 import { subagentTotals, toggleBoard, workCounts, workWords } from "./sessions.js";
+import { memoryReachable, openMemory } from "./sheets/memory.js";
 import { menuGroup, menuRow, MenuFrame } from "./sheets/menu.js";
 import { slotItems } from "./slots.js";
-import { closeSheet, collab, directUnreadTotal, openSheet, signOut, store } from "./store.js";
+import {
+    closeSheet,
+    collab,
+    directUnreadTotal,
+    openSheet,
+    sessionReplaced,
+    signOut,
+    store,
+} from "./store.js";
 import { html } from "./ui.js";
 
 // Boards and extension pages replace the conversation but leave its view in the store.
-const sessionShown = () => {
-    const { board, page, view, missing } = store.state;
-
-    return !board && !page && !missing && Boolean(view.conversation);
-};
+const sessionShown = () => !sessionReplaced() && Boolean(store.state.view.conversation);
 
 const sheetRow = (label, icon, type, hint) =>
     menuRow(label, () => openSheet({ type }), { icon, hint, next: true });
@@ -145,6 +150,12 @@ function ToolGroups({ changes = null }) {
                     { icon: "command" },
                 ),
             pinnable("core:extensions", "Extensions", sheetRow("Extensions", "grid", "extensions")),
+            memoryReachable() &&
+                pinnable(
+                    "core:memory",
+                    "Memory",
+                    menuRow("Memory", openMemory, { icon: "sparkle", next: true }),
+                ),
         ]),
         group("Across sessions", [
             showPip && pinnable("core:pip", "PiP", html`<${PipRailButton} />`),

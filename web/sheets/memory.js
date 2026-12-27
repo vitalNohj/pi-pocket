@@ -8,14 +8,42 @@ import {
     navigate,
     notify,
     openSheet,
+    sessionReplaced,
     store,
 } from "../store.js";
+import { pipAvailable, pipConversation, placeNow } from "../pip.js";
 import { focusLost, html, Loader, Sheet, timeAgo } from "../ui.js";
 
+const memoryOn = () => store.state.server?.extensions?.includes("pocket-memory") === true;
+
 /** Memory needs its extension, and a conversation to say which project: `id`, or the one open. */
-export const memoryAvailable = (id) =>
-    (id ?? store.state.conversationId) !== null &&
-    store.state.server?.extensions?.includes("pocket-memory") === true;
+export const memoryAvailable = (id) => (id ?? store.state.conversationId) !== null && memoryOn();
+
+/** The conversation in view, or null: none is open, or a board or an extension's page is in its place. */
+const openConversation = () => (sessionReplaced() ? null : store.state.conversationId);
+
+/** Memory opens from here: for the conversation open, or with none open for this person's PiP. */
+export const memoryReachable = () => memoryOn() && (openConversation() !== null || pipAvailable());
+
+/**
+ * Open Memory for the conversation open; with none open, for this person's PiP: everywhere's lessons, and PiP's own.
+ * The server makes PiP the first time, so its id may take a moment: a person who went elsewhere meanwhile stays there,
+ * and Memory or PiP turned off meanwhile opens nothing.
+ */
+export async function openMemory() {
+    const { sheet } = store.state;
+    const place = placeNow();
+    const id = openConversation() ?? store.state.pip?.id ?? (await pipConversation());
+
+    if (
+        id !== undefined &&
+        memoryReachable() &&
+        placeNow() === place &&
+        store.state.sheet === sheet
+    ) {
+        openSheet({ type: "memory", conversationId: id });
+    }
+}
 
 const path = (id, rest = "", pendingOnly = false) =>
     `c/${id}/memory${rest}${pendingOnly ? "?pending=all" : ""}`;

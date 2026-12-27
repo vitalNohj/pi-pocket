@@ -4,6 +4,7 @@ import { extensionRailItems } from "./extension-ui.js";
 import { peeksOn, togglePeeks } from "./peeks.js";
 import { pipAvailable, pipShown, pipUnread, togglePip } from "./pip.js";
 import { prefetchRunning } from "./running-fetch.js";
+import { memoryReachable, openMemory } from "./sheets/memory.js";
 import { closeSheet, openSheet, store } from "./store.js";
 import { isRailPinned, railPins, toggleRailPin } from "./theme.js";
 import { html, Icon, railState, useScrollMore } from "./ui.js";
@@ -164,6 +165,22 @@ export function resolvedRailPins() {
                     toggles: false,
                     onClick: () => openSheet({ type: "extensions" }),
                 });
+                break;
+
+            case "core:memory":
+                if (memoryReachable()) {
+                    items.push({
+                        id,
+                        label: "Memory",
+                        title: "Memory",
+                        icon: "sparkle",
+                        badge: "",
+                        open: sheet?.type === "memory",
+                        toggles: false,
+                        onClick: openMemory,
+                    });
+                }
+
                 break;
         }
     }
