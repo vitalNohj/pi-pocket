@@ -446,14 +446,23 @@ test(
         assert.equal((await row()).name, "Triangle");
         assert.deepEqual(await checked(), ["triangle"]);
         await press('.shape-option[data-shape="diamond"]');
-        await until(async () => (await row()).mark === "diamond", "the card with the diamond");
+        // The card shows the tap before the settings request saves it.
+        await until(
+            async () =>
+                app.config.computerShape(laptop) === "diamond" && (await row()).mark === "diamond",
+            "the card with the saved diamond",
+        );
         assert.equal(app.config.computerShape(laptop), "diamond");
         assert.equal(app.config.computerShape(THIS_SERVER), "circle");
         assert.equal(await marked(), "circle", "this server's session is not the laptop's");
 
         // The same shape as another computer has is allowed.
         await press('.shape-option[data-shape="circle"]');
-        await until(async () => (await row()).mark === "circle", "the card with the circle");
+        await until(
+            async () =>
+                app.config.computerShape(laptop) === "circle" && (await row()).mark === "circle",
+            "the card with the saved circle",
+        );
         assert.equal(app.config.computerShape(laptop), "circle");
     },
 );
