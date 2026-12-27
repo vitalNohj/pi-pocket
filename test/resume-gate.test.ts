@@ -21,6 +21,7 @@ import { cpSync, mkdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import type { Duplex } from "node:stream";
 import { after, test } from "node:test";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -978,6 +979,7 @@ test("the subagents of a session that a person writes to are next, and their row
 
 test("a session on a computer that is offline takes no turn until that computer is back", async () => {
     const there = join(root, "computer");
+    const sockets = new Set<Duplex>();
     let app: App;
     let refuse = false;
 
@@ -994,6 +996,8 @@ test("a session on a computer that is offline takes no turn until that computer 
     };
 
     server.on("upgrade", (request, socket, head) => {
+        sockets.add(socket);
+
         if (refuse || !app.runners.upgrade(request, socket, head)) {
             socket.destroy();
         }
@@ -1053,11 +1057,19 @@ test("a session on a computer that is offline takes no turn until that computer 
         serve();
 
         // The one turn goes to the others, one after the other.
-        for (let n = 0; n < here.length; n++) {
-            await until(() => steps.open.size === 1, "a run on this server");
-            steps.answer();
-        }
+        await until(() => steps.open.size === 1, "a run on this server");
 
+        // The computer is back while no turn is free, and offline again before one is.
+        refuse = false;
+        await app.runners.link(linked.id).whenOnline();
+        await settle();
+        assert.equal(listed(app, away).resuming, true, "it waits for a free turn");
+        refuse = true;
+        sockets.forEach((socket) => socket.destroy());
+        await until(() => !app.runners.link(linked.id).online, "the computer to be offline");
+        steps.answer();
+        await until(() => steps.open.size === 1, "the other run on this server");
+        steps.answer();
         await until(() => here.every((id) => !app.isBusy(id)), "the runs on this server to end");
         await settle();
         assert.deepEqual(steps.asked.toSorted(), ["job a", "job b"]);

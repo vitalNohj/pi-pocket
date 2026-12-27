@@ -1310,12 +1310,10 @@ export class PocketApp {
         });
         this.resumes = new ResumeGate({
             rootOf: (id) => this.rootOf(id),
-            online: async (id, signal) => {
+            computer: (id) => {
                 const runner = this.runnerOf(id);
 
-                if (runner !== undefined) {
-                    await this.runners.link(runner).whenOnline(signal);
-                }
+                return runner === undefined ? undefined : this.runners.link(runner);
             },
             changed: (id) => this.#waitChanged(id),
             ...(options.resume === undefined ? {} : { tuning: options.resume }),

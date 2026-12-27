@@ -25,6 +25,7 @@ import {
     type RegistryReader,
     type RegistrySnapshot,
 } from "@earendil-works/pi-durable";
+import type { RunnerLink } from "./runners.ts";
 
 export type ResumeTuning = {
     /** How many conversations have a turn at the same time. */
@@ -38,8 +39,8 @@ const DEFAULT_TUNING: ResumeTuning = { atOnce: 4, turnMs: 30_000 };
 type GateDeps = {
     /** The session a conversation belongs to: itself, or the one its subagent chain started from. */
     rootOf: (id: ConversationId) => ConversationId;
-    /** Resolves once the computer a conversation runs on is online; at once for this server. */
-    online: (id: ConversationId, signal: AbortSignal) => Promise<void>;
+    /** The computer a conversation runs on; undefined for this server. */
+    computer: (id: ConversationId) => Pick<RunnerLink, "awaited" | "whenOnline"> | undefined;
     /** A conversation began to wait here, or waits no more. */
     changed: (id: ConversationId) => void;
     tuning?: Partial<ResumeTuning>;
@@ -47,8 +48,8 @@ type GateDeps = {
 
 type Waiter = {
     id: ConversationId;
-    /** It can take a turn: its computer is online. */
-    ready: boolean;
+    /** Whether it can take a turn now: its computer is online. While it is not, `#next` runs again once it is. */
+    ready: () => boolean;
     go: () => void;
 };
 
@@ -236,8 +237,8 @@ export class ResumeGate {
     }
 
     /**
-     * Wait for the turn of conversation `id`, unless it had one or needs none. With `onComputer`, it takes no turn before
-     * its computer is online: else it would read its history, and keep it in memory until then. A Stop ends the wait.
+     * Wait for the turn of conversation `id`, unless it had one or needs none. With `onComputer`, it takes no turn while
+     * its computer is offline: else it would read its history, and keep it in memory until then. A Stop ends the wait.
      */
     async #turn(id: ConversationId, signal: AbortSignal, onComputer: boolean): Promise<void> {
         if (!this.#held.has(id)) {
@@ -246,6 +247,14 @@ export class ResumeGate {
 
         signal.throwIfAborted();
         await new Promise<void>((resolve, reject) => {
+            let offline = false;
+
+            // Also when its computer was removed or blocked: the run goes on, and says so itself.
+            const back = () => {
+                offline = false;
+                this.#next();
+            };
+
             const stopped = () => {
                 this.#line = this.#line.filter((each) => each !== waiter);
                 this.#deps.changed(id);
@@ -254,30 +263,34 @@ export class ResumeGate {
 
             const waiter: Waiter = {
                 id,
-                ready: false,
+                // Asked each time: its computer can be offline again before a turn is free.
+                ready: () => {
+                    const computer = onComputer && !offline ? this.#deps.computer(id) : undefined;
+
+                    if (computer?.awaited === true) {
+                        offline = true;
+                        computer.whenOnline(signal).then(back, back);
+                    }
+
+                    return !offline;
+                },
                 go: () => {
                     signal.removeEventListener("abort", stopped);
                     resolve();
                 },
             };
 
-            // Also when its computer was removed or blocked: the run goes on, and says so itself.
-            const ready = () => {
-                waiter.ready = true;
-                this.#next();
-            };
-
             signal.addEventListener("abort", stopped, { once: true });
             this.#line.push(waiter);
             this.#deps.changed(id);
-            (onComputer ? this.#deps.online(id, signal) : Promise.resolve()).then(ready, ready);
+            this.#next();
         });
     }
 
     /** Give the turns that can be given now: to what a person wrote to at once, to the others while one is free. */
     #next(): void {
         while (!this.#closed) {
-            const ready = this.#line.filter((each) => each.ready);
+            const ready = this.#line.filter((each) => each.ready());
             const next =
                 ready.find((each) => this.#first.has(each.id)) ??
                 (this.#turns.size < this.#tuning.atOnce
@@ -295,7 +308,7 @@ export class ResumeGate {
 
     #start(id: ConversationId): void {
         // Its run can still wait for its computer as its compaction goes: that one takes a turn of its own later.
-        const going = this.#line.filter((each) => each.id === id && each.ready);
+        const going = this.#line.filter((each) => each.id === id && each.ready());
 
         this.#held.delete(id);
         this.#line = this.#line.filter((each) => !going.includes(each));
