@@ -27,7 +27,7 @@ import { recentLabels } from "./sheets/folder.js";
 import { canShare, sharedHint } from "./sheets/session-share.js";
 import { galleryAvailable } from "./sheets/gallery.js";
 import { keepWarmAvailable } from "./sheets/keep-warm.js";
-import { memoryAvailable } from "./sheets/memory.js";
+import { memoryReachable, openMemory } from "./sheets/memory.js";
 import { piSessionsAvailable } from "./sheets/pi-sessions.js";
 import {
     actions,
@@ -445,13 +445,12 @@ function actionItems() {
                 icon: "reload",
                 run: () => openSheet({ type: "reset" }),
             },
-        conversation &&
-            memoryAvailable() && {
-                label: "Memory",
-                detail: "lessons Pi keeps across sessions",
-                icon: "sparkle",
-                run: () => openSheet({ type: "memory" }),
-            },
+        memoryReachable() && {
+            label: "Memory",
+            detail: "lessons Pi keeps across sessions",
+            icon: "sparkle",
+            run: openMemory,
+        },
         watchAvailable() &&
             steer &&
             view.watch?.status !== "watching" && {

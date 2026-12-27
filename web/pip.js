@@ -355,7 +355,7 @@ function connected() {
  * PiP's conversation's id, for the person signed in now; asked of the server (which makes PiP the first time) when this
  * tab does not know it yet. Undefined when there is none, or the person changed meanwhile.
  */
-async function pipConversation() {
+export async function pipConversation() {
     await connected();
     const account = store.state.me?.id;
     let id = store.state.pip?.id;
