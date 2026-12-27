@@ -2448,7 +2448,13 @@ export class LinkedSessions implements LinkedSessionsApi {
             ...(queued === 0 ? {} : { queued }),
             ...((each.jobs ?? 0) === 0 ? {} : { jobs: each.jobs }),
             ...(typeof since === "number" ? { since } : {}),
-            ...(live === null || live === undefined ? {} : { doing: waitingOn(live).what }),
+            ...(live === null || live === undefined
+                ? {}
+                : {
+                      doing: app.resumes.waits(id)
+                          ? "its turn to continue after a server restart"
+                          : waitingOn(live).what,
+                  }),
             ...(worktree === undefined ? {} : { worktree }),
         };
     }

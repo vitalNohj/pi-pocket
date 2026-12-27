@@ -133,6 +133,7 @@ function delivery(kind: Delivery) {
         isIsolatedWorkspace: () => false,
         isIsolatedConversation: () => false,
         spend: { check: () => {}, onLimitsChanged: () => () => {} },
+        resumes: { first: () => {} },
         // No fence owes a stop here (`linked-sessions.ts` `#resumeFenceStops`).
         sessionCatalogue: () => ({}),
         endedBy: () => undefined,

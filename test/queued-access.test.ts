@@ -102,6 +102,7 @@ test("sending held messages checks the original requester separately from the dr
         sessionCleanup: { autoWorktreeCleanup: { cancelCompletionRelease: noop } },
         pip: { ownerOf: () => undefined },
         spend: { check: noop },
+        resumes: { first: noop },
         collab: { activity: noop },
         conversation: () => ({
             admit: (_tx: unknown, draft: { requestId: string }) => sent.push(draft.requestId),

@@ -327,6 +327,8 @@ export type ClientLimit = {
 export type ClientLive = {
     busy: boolean;
     limit?: ClientLimit;
+    /** Its work waits for its turn to go on after a restart (`resume-gate.ts`). */
+    resuming?: true;
     generation?: {
         attempt: number;
         message?: { blocks: ClientBlock[] };
@@ -1257,6 +1259,8 @@ export function peekLines(
 
     if (live.limit !== undefined) {
         lines.push({ kind: "event", text: `Waiting to retry: ${live.limit.reason}` });
+    } else if (live.resuming === true) {
+        lines.push({ kind: "event", text: "Waiting to continue" });
     }
 
     return lines.slice(-count);

@@ -881,7 +881,7 @@ function tileProps(tiles, compact) {
         const status =
             session.waiting || (session.subagents?.waiting ?? 0) > 0
                 ? "waiting"
-                : session.limited !== undefined
+                : session.limited !== undefined || session.resuming
                   ? "limited"
                   : session.busy || (session.subagents?.working ?? 0) > 0
                     ? "working"
@@ -912,7 +912,9 @@ function tileProps(tiles, compact) {
                       ? `${someAgents(waitingAgents)} ${waitingAgents === 1 ? "needs" : "need"} you`
                       : `${someAgents(waitingAgents)} waiting`
                 : status === "limited"
-                  ? "waiting to retry"
+                  ? session.limited === undefined
+                      ? "waiting to continue"
+                      : "waiting to retry"
                   : status === "working"
                     ? session.busy || compact
                         ? "working"

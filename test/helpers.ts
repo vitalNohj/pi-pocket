@@ -121,6 +121,7 @@ export async function openApp(
     now?: () => number,
     limits?: Partial<LimitTuning>,
     checkTools?: OpenOptions["checkTools"],
+    resume?: OpenOptions["resume"],
 ): Promise<App> {
     const { PocketApp } = await import("../src/server/app.ts");
 
@@ -134,6 +135,7 @@ export async function openApp(
         home,
         ...(now === undefined ? {} : { now }),
         ...(limits === undefined ? {} : { limits }),
+        ...(resume === undefined ? {} : { resume }),
     });
     const first = app.config.users.find((each) => each.role === "owner");
 

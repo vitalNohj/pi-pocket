@@ -1354,6 +1354,11 @@ export class Commands {
             }
         }
 
+        // After a restart, sessions go on a few at a time: one that a person writes to goes first (`resume-gate.ts`).
+        if (via === undefined && task !== true) {
+            app.resumes.first(id);
+        }
+
         const submission = (await app.harness.submission(submissionId, context))!;
 
         app.collab.setTyping(id, user, null);
@@ -1685,8 +1690,14 @@ export class Commands {
     }
 
     /** Send the messages a Stop held, in their order, each as it was queued. */
-    sendHeld(id: ConversationId, user: User): Promise<number> {
-        return this.#queue.sendHeld(id, user);
+    async sendHeld(id: ConversationId, user: User): Promise<number> {
+        const sent = await this.#queue.sendHeld(id, user);
+
+        if (sent > 0) {
+            this.#app.resumes.first(id);
+        }
+
+        return sent;
     }
 
     /** Take a held message away for good. Someone else's needs the right to drive, as in the queue. */
@@ -1717,8 +1728,18 @@ export class Commands {
     }
 
     /** Move a queued message to Steer or Queue, or send it now as an Interrupt. Only its sender may. */
-    moveQueued(id: ConversationId, user: User, submissionId: number, mode: string): Promise<void> {
-        return this.#queue.moveQueued(id, user, submissionId, mode);
+    async moveQueued(
+        id: ConversationId,
+        user: User,
+        submissionId: number,
+        mode: string,
+    ): Promise<void> {
+        await this.#queue.moveQueued(id, user, submissionId, mode);
+
+        // An Interrupt needs no turn: it ends the run that waits for one, and the run it starts waits for nothing.
+        if (mode === "steer") {
+            this.#app.resumes.first(id);
+        }
     }
 
     /** Moving a session or changing its extra folders needs the right to start sessions on its computer. */

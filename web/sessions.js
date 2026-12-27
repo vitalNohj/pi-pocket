@@ -936,7 +936,8 @@ export function deselectInList() {
 
 /**
  * The square at the start of a session's row: its folder's color, in the shape of where the session is. The first that
- * holds wins: a call waiting for you, a request waiting for its provider's limit to clear, Pi or its subagents at work, a failed run (solid while new, drawn once seen),
+ * holds wins: a call waiting for you, a request waiting for its provider's limit to clear or a run for its turn to go on
+ * after a restart, Pi or its subagents at work, a failed run (solid while new, drawn once seen),
  * finished since this browser last looked or marked unread (solid), and read or never run (hollow).
  */
 function stateMark(session, working, marked, unseen = finishedUnseen(session), team = false) {
@@ -948,6 +949,10 @@ function stateMark(session, working, marked, unseen = finishedUnseen(session), t
 
     if (session.limited !== undefined) {
         return { shape: "limited", label: "Waiting to retry" };
+    }
+
+    if (session.resuming) {
+        return { shape: "limited", label: "Waiting to continue" };
     }
 
     if (session.busy || working) {
@@ -1233,6 +1238,10 @@ export function sessionStatus(
 
     if (session.limited !== undefined) {
         return { text: "At limit", label: mark.label };
+    }
+
+    if (session.resuming) {
+        return { text: "Waiting", label: mark.label };
     }
 
     if (mark.shape === "working" || session.background > 0) {
