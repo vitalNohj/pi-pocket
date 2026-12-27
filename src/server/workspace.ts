@@ -220,6 +220,16 @@ export class Workspace {
         { head: Head | undefined; at: number; asking: boolean }
     >();
 
+    /** Refuse when the session moved to another folder (or computer) since `cwd` was read: git would act on the old one. */
+    #sameFolder(id: ConversationId, cwd: string, runner: string | undefined, doing: string): void {
+        if (this.#app.cwdOf(id) !== cwd || this.#app.runnerOf(id) !== runner) {
+            throw new HttpError(
+                409,
+                `The session moved to another folder: try ${doing} again there.`,
+            );
+        }
+    }
+
     /**
      * How a session's folder is reached: this machine's disk, or its computer's daemon. A computer that is offline is a
      * 409 that says so: nothing falls back to this machine.
@@ -371,6 +381,7 @@ export class Workspace {
         const track = typeof request.track === "string" ? request.track : undefined;
         const name =
             typeof request.name === "string" ? request.name.trim() : track && localName(track);
+        const runner = this.#app.runnerOf(id);
         const cwd = this.#app.cwdOf(id);
         const access = await this.#access(id);
         // Both at once: on another computer each is a round trip.
@@ -387,16 +398,22 @@ export class Workspace {
             throw new HttpError(400, `${name ? `“${name}”` : "That"} cannot be a branch name.`);
         }
 
-        if (this.#app.isBusy(id)) {
-            throw new HttpError(
-                409,
-                "Pi is working here: wait for it, or stop it, before switching branches.",
-            );
-        }
+        const idle = () => {
+            if (this.#app.isBusy(id)) {
+                throw new HttpError(
+                    409,
+                    "Pi is working here: wait for it, or stop it, before switching branches.",
+                );
+            }
+        };
+
+        idle();
 
         const before = this.head(id);
 
-        // The checks above read the repository, there on a runner: the branch switches only for who still drives it.
+        // The checks above read the repository, there on a runner: the branch switches only for who still drives it,
+        // with Pi still not working and the session still in the folder that was read, checked again right before git
+        // switches it, after the filter checks that read the repository too.
         this.#app.recheck(id, user);
         await switchBranch(
             cwd,
@@ -406,7 +423,16 @@ export class Workspace {
                 ...(track ? { track } : {}),
             },
             access,
+            () => {
+                this.#app.recheck(id, user);
+                idle();
+                this.#sameFolder(id, cwd, runner, "switching branches");
+            },
         ).catch((error: unknown) => {
+            if (error instanceof HttpError) {
+                throw error;
+            }
+
             throw new HttpError(409, describe(error));
         });
 
@@ -1006,24 +1032,40 @@ export class Workspace {
         this.requireLocal(id);
         await this.#app.requireDriver(id, user);
 
-        if (this.#app.isBusy(id)) {
-            throw new HttpError(
-                409,
-                "Pi is working here: wait for it, or stop it, before undoing a file.",
-            );
-        }
+        const idle = () => {
+            if (this.#app.isBusy(id)) {
+                throw new HttpError(
+                    409,
+                    "Pi is working here: wait for it, or stop it, before undoing a file.",
+                );
+            }
+        };
 
+        idle();
+
+        const runner = this.#app.runnerOf(id);
+        const cwd = this.#app.cwdOf(id);
         const access = await this.#access(id);
 
-        // Still theirs to drive when the file is undone.
+        // Still theirs to drive, with Pi not working and the session still in that folder, when the file is undone:
+        // checked again after `revertFile` reads the repository, right before it changes the file.
         this.#app.recheck(id, user);
 
         const kind = await revertFile(
-            this.#app.cwdOf(id),
+            cwd,
             path,
             this.#app.readableFolders(user, id) !== undefined,
             access,
+            () => {
+                this.#app.recheck(id, user);
+                idle();
+                this.#sameFolder(id, cwd, runner, "undoing a file");
+            },
         ).catch((error: unknown) => {
+            if (error instanceof HttpError) {
+                throw error;
+            }
+
             throw new HttpError(409, describe(error));
         });
         const what =
