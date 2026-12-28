@@ -24,7 +24,7 @@ import {
     sharedFreshRead,
 } from "../src/server/changes.ts";
 import { HttpError } from "../src/server/errors.ts";
-import { GitError, git as runGit } from "../src/server/git.ts";
+import { GitError, git as runGit, repoFilterNames } from "../src/server/git.ts";
 import { switchBranch } from "../src/server/branches.ts";
 import { type FolderAccess, localAccess } from "../src/server/folder-access.ts";
 import {
@@ -467,26 +467,21 @@ test("an automatic removal turned off while the repository's filters are read ke
     const isolatedPath = `${made.worktree.path}-isolated`;
     let enabled = true;
 
-    // Cleanup turns off while the removal reads the repository's filters (the `config` read just before git removes).
-    setWorktreeGitForTest(async (cwd, args, options) => {
-        if (args.includes("--get-regexp") && args.some((arg) => arg.startsWith("^filter"))) {
-            enabled = false;
-        }
-
-        return runGit(cwd, args, options);
-    });
-
     await assert.rejects(
         isolateAndRemoveWorktree(made.worktree, {
             prepare: async () => ({ originalPath: made.worktree.path, isolatedPath }),
             checkBeforeMove: () => undefined,
-            verifyIsolated: async () => undefined,
+            // Cleanup turns off while the save reads the repository's filters, just before the last check.
+            verifyIsolated: async (path) => {
+                await repoFilterNames(runGit, path);
+                enabled = false;
+            },
             checkBeforeRemove: () => {
                 if (!enabled) {
                     throw new Error("Automatic cleanup was turned off.");
                 }
             },
-            canRestore: () => true,
+            canRestore: async () => true,
         }),
         /Automatic cleanup was turned off/,
     );

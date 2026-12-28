@@ -66,6 +66,8 @@ before(async () => {
                 : fauxAssistantMessage([fauxText("Done.")]);
         }),
     );
+    // Without it, every request carries the Design section, which reads its files on the runner.
+    await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
     app.config.lastModel = { provider: "faux", modelId: "faux-vision", thinkingLevel: "off" };
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -188,9 +190,8 @@ test("the runner snapshot and the existing path give Pi the same results", async
             if (snapshot) {
                 assert.deepEqual(ops, [READ_SNAPSHOT]);
             } else if (path === outside || path === "outside-link.txt") {
-                // The scoped metadata request now refuses the path too, before fallback can open it.
-                assert.ok(ops.includes("lstat"), ops.join(", "));
-                assert.equal(ops.includes("open"), false);
+                // A path with one spelling is not looked up first: the runner refuses the snapshot, then the open.
+                assert.deepEqual(ops, [READ_SNAPSHOT, "open"]);
             } else {
                 assert.ok(ops.includes("open"), ops.join(", "));
             }

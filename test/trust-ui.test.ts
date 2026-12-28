@@ -235,7 +235,7 @@ test(
             "Gale's line to go",
         );
         assert.deepEqual(app.trustRequests.list(owner(app)), []);
-        assert.equal(app.projectTrust(first, owner(app)).trusted, true);
+        assert.equal((await app.projectTrust(first, owner(app))).trusted, true);
 
         // A second project: the owner puts its card away without deciding. It still waits, and Gale still sees that.
         await sheetClosed(ownerPage);
@@ -250,7 +250,7 @@ test(
             async () => (await textOf(ownerPage, '[data-part="trust-request"]')) === null,
             "the card to go",
         );
-        assert.equal(app.projectTrust(second, owner(app)).ask, true, "nothing was decided");
+        assert.equal((await app.projectTrust(second, owner(app))).ask, true, "nothing was decided");
         assert.notEqual(await textOf(galePage, '[data-part="trust-wait"]'), null);
         // Asked about once: opening it again does not bring the card back.
         await go(galePage, `/s/${second}`);
@@ -292,7 +292,7 @@ test("a user who manages this server gets the trust question and can answer", re
         );
         assert.deepEqual(await inCharge(page), []);
         assert.deepEqual(await labels(page), ["Hide"]);
-        assert.throws(
+        await assert.rejects(
             () => app.projectTrust(session, mona.user),
             /decides which projects Pi trusts/,
         );
@@ -346,7 +346,7 @@ test("a user who manages this server gets the trust question and can answer", re
             `,
         );
         await until(
-            () => app.projectTrust(session, owner(app)).trusted,
+            async () => (await app.projectTrust(session, owner(app))).trusted,
             "the project to be trusted",
         );
         await until(async () => (await labels(page)).length === 0, "the bar to go");

@@ -2,7 +2,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { FileHandle } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -14,15 +13,17 @@ import { deleteArtifact } from "../artifacts.ts";
 import { outcome } from "../background.ts";
 import { withDesignMirror } from "../design/mirror.ts";
 import { readJobSupervision } from "../job-supervision.ts";
-import { openNoFollow } from "../no-follow.ts";
 import { type Attachment, type SubmitRequest } from "../commands.ts";
 import { HttpError } from "../errors.ts";
+import { fileHead, fileParts } from "../files.ts";
+import { FolderSilent } from "../folders.ts";
 import type { CommandRequest } from "../extension-commands.ts";
 import { requireLocalBrowser } from "../local-browser.ts";
 import { realFolder } from "../runner-link/folders.ts";
 import type { Room } from "../room.ts";
 import { createUpload } from "../upload-references.ts";
 import { prepareModelImage } from "../model-images.ts";
+import { sharedEntry } from "../projection.ts";
 import { actOnSurface } from "../surfaces/act.ts";
 import { MAX_UPLOAD, type ReadableFile, withUploadBytes } from "../upload-content.ts";
 import { serveImage, TYPES } from "./assets.ts";
@@ -88,27 +89,13 @@ async function download(response: ServerResponse, file: ReadableFile): Promise<v
         });
     }
 
-    let handle: FileHandle;
+    const head = await fileHead(file, false).catch((error: unknown) => {
+        throw error instanceof FolderSilent ? error : new HttpError(404, "File not found");
+    });
 
-    try {
-        handle = await openNoFollow(file);
-    } catch {
-        throw new HttpError(404, "File not found");
-    }
+    response.writeHead(200, headers(head.size));
 
-    try {
-        const stats = await handle.stat();
-
-        if (!stats.isFile()) {
-            throw new HttpError(404, "File not found");
-        }
-
-        response.writeHead(200, headers(stats.size));
-
-        await pipeline(handle.createReadStream({ autoClose: false }), response);
-    } finally {
-        await handle.close();
-    }
+    return pipeline(Readable.from(fileParts(file, head, false)), response);
 }
 
 /**
@@ -409,11 +396,28 @@ export async function conversationRoutes(
         return json(response, 200, { ok: true });
     }
 
+    if (third === "plan" && method === "GET") {
+        return json(
+            response,
+            200,
+            await app.commands.planDraft(id, user, Number(url.searchParams.get("rev"))),
+        );
+    }
+
     if (third === "plan" && method === "POST") {
-        const body = await readJson<{ on?: unknown; approve?: unknown }>(request);
+        const body = await readJson<{
+            on?: unknown;
+            approve?: unknown;
+            rev?: unknown;
+            planAt?: unknown;
+        }>(request);
 
         if (body.approve === true) {
-            return json(response, 200, await app.commands.approvePlan(id, user));
+            return json(
+                response,
+                200,
+                await app.commands.approvePlan(id, user, body.rev, body.planAt),
+            );
         }
 
         await app.commands.setPlan(id, user, body.on);
@@ -573,7 +577,7 @@ export async function conversationRoutes(
     // Whether Pi trusts the session's project, which its own skills wait for. Who is in charge of its computer reads all
     // of it and answers; anyone else who sees the session learns only whether it waits, and for whom.
     if (third === "trust" && method === "GET") {
-        return json(response, 200, app.trustFor(id, user));
+        return json(response, 200, await app.trustFor(id, user));
     }
 
     if (third === "trust" && method === "POST") {
@@ -581,7 +585,7 @@ export async function conversationRoutes(
 
         // Someone who prompts here and cannot answer: who is in charge hears, once for the project.
         if (body.ask === true) {
-            return json(response, 200, app.askProjectTrust(id, user));
+            return json(response, 200, await app.askProjectTrust(id, user));
         }
 
         if (
@@ -592,7 +596,7 @@ export async function conversationRoutes(
             throw new HttpError(400, "choice must be trust, trust-parent, or distrust");
         }
 
-        return json(response, 200, app.setProjectTrust(id, user, body.choice));
+        return json(response, 200, await app.setProjectTrust(id, user, body.choice));
     }
 
     if (third === "fork" && method === "POST") {
@@ -773,7 +777,7 @@ export async function conversationRoutes(
             });
         }
 
-        return download(response, app.workspace.readableFile(user, id, requested));
+        return download(response, await app.workspace.readableFile(user, id, requested));
     }
 
     if (third === "entry" && fourth !== undefined && method === "GET") {
@@ -783,7 +787,7 @@ export async function conversationRoutes(
             throw new HttpError(404, "No such entry");
         }
 
-        return json(response, 200, entry);
+        return json(response, 200, app.policy.isOwner(user) ? entry : sharedEntry(entry));
     }
 
     if (third === "export" && method === "GET") {
@@ -926,12 +930,16 @@ export async function conversationRoutes(
 
     // Prompt templates and skills, for the message box's slash commands.
     if (third === "prompts" && method === "GET") {
-        const templates = app.promptTemplates(id).map(({ name, description, argumentHint }) => ({
+        const [prompts, commands] = await Promise.all([
+            app.promptTemplates(id),
+            app.skillCommands(id),
+        ]);
+        const templates = prompts.map(({ name, description, argumentHint }) => ({
             name,
             description,
             ...(argumentHint === undefined ? {} : { argumentHint }),
         }));
-        const skills = app.skillCommands(id).map(({ name, description }) => ({
+        const skills = commands.map(({ name, description }) => ({
             name: `skill:${name}`,
             description,
             argumentHint: "[what to do]",
@@ -948,7 +956,14 @@ export async function conversationRoutes(
             throw new HttpError(400, "path is required");
         }
 
-        return json(response, 200, await app.workspace.viewFile(id, user, requested));
+        // `find`: a path as a message has it, which may mean a file elsewhere (`find-file.ts`).
+        return json(
+            response,
+            200,
+            url.searchParams.get("find") === "1"
+                ? await app.workspace.findFile(id, user, requested)
+                : await app.workspace.viewFile(id, user, requested),
+        );
     }
 
     if (third === "changes" && fourth === "revert" && method === "POST") {
@@ -1084,25 +1099,25 @@ export async function conversationRoutes(
 
             const until = url.searchParams.get("until");
 
+            const entries = await app.transcripts.historyAround(
+                id,
+                around,
+                until === null ? undefined : Number(until),
+            );
+
             return json(
                 response,
                 200,
-                await app.transcripts.historyAround(
-                    id,
-                    around,
-                    until === null ? undefined : Number(until),
-                ),
+                app.policy.isOwner(user) ? entries : entries.map(sharedEntry),
             );
         }
 
-        return json(
-            response,
-            200,
-            await app.transcripts.history(
-                id,
-                Number(url.searchParams.get("before") ?? Number.MAX_SAFE_INTEGER),
-            ),
+        const entries = await app.transcripts.history(
+            id,
+            Number(url.searchParams.get("before") ?? Number.MAX_SAFE_INTEGER),
         );
+
+        return json(response, 200, app.policy.isOwner(user) ? entries : entries.map(sharedEntry));
     }
 
     // Earlier entries of the active context, for a tab that got only the newest with its view (protocol 4).
@@ -1132,7 +1147,11 @@ export async function conversationRoutes(
         return json(
             response,
             200,
-            await readRoom(api, id, (room) => room.entriesBefore(before, { rows, from })),
+            await readRoom(api, id, (room) => {
+                const entries = room.entriesBefore(before, { rows, from });
+
+                return app.policy.isOwner(user) ? entries : entries.map(sharedEntry);
+            }),
         );
     }
 

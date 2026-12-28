@@ -372,15 +372,15 @@ describe("where a linked session starts", () => {
         assert.equal(app.cwdOf(source), work);
         await idle();
 
-        // Its final answer came back to the source by itself, across the computers.
-        const view = await (await app.harness.conversation(source, context))!.context(context);
+        // Its final answer comes back to the source by itself, across the computers, once its files were looked at.
+        await until(async () => {
+            const view = await (await app.harness.conversation(source, context))!.context(context);
 
-        assert.ok(
-            view.messages.some((message) =>
+            return view.messages.some((message) =>
                 JSON.stringify(message.content).includes("<linked-session-message>"),
-            ),
-            "the answer of the linked session reached its source",
-        );
+            );
+        }, "the answer of the linked session to reach its source");
+        await idle();
     });
 
     it("starts in the computer's home when the call names no folder there, and takes its name in other letters", async () => {
@@ -1085,7 +1085,7 @@ describe("PiP and its person's computers", () => {
 
         assert.match(
             await pipCall("session_start", { computer: "Laptop", folder: there, title: "Farjob" }),
-            /^Started session \/s\/\d+\.$/,
+            /^Started session \/s\/\d+\. The session is on faux\/faux-1 with thinking off\.$/,
         );
 
         const far = made(before);
@@ -1153,7 +1153,7 @@ describe("PiP and its person's computers", () => {
                 model: "",
                 title: "Blanks there",
             }),
-            /^Started session \/s\/\d+\.$/,
+            /^Started session \/s\/\d+\. The session is on faux\/faux-1 with thinking off\.$/,
         );
         assert.equal(app.runnerOf(made(before)), laptop);
 
@@ -1166,7 +1166,7 @@ describe("PiP and its person's computers", () => {
                 model: "",
                 title: "",
             }),
-            /^Started session \/s\/\d+\.$/,
+            /^Started session \/s\/\d+\. The session is on faux\/faux-1 with thinking off\.$/,
         );
 
         const here = made(before);

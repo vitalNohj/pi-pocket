@@ -149,6 +149,8 @@ before(async () => {
     mkdirSync(there, { recursive: true });
     app = await openApp(scriptedModel(route));
     await app.setExtensionEnabled(owner(app), "agent-teams.ts", true);
+    // Off by default since 0.37.0: `subagent` and `browser` wait for it below.
+    await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
     app.config.lastModel ??= { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
 
     server = createServer(

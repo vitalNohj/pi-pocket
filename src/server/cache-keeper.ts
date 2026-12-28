@@ -178,11 +178,16 @@ export function specOf(model: { provider: string; id: string }): string {
     return `${model.provider}/${model.id}`;
 }
 
-/** The request's options as a replay may repeat them: its abort signal and telemetry belong to the real request. */
+/**
+ * The request's options as a replay may repeat them. Its abort signal, telemetry, and `onPayload` belong to the task that
+ * made the request. That task ended before its tools started, and Pi Durable rejects its callbacks. A hook that changed
+ * the body through `onPayload` leaves the replay with another hash, so none goes out.
+ */
 function replayOptions(options: SimpleStreamOptions): SimpleStreamOptions {
     const {
         signal: _signal,
         telemetry: _telemetry,
+        onPayload: _onPayload,
         ...rest
     } = options as SimpleStreamOptions & { telemetry?: unknown };
 
@@ -1324,6 +1329,17 @@ export class CacheKeeper {
                 noWait(options, { account: entry.route }),
             );
             const message = await stream.result();
+
+            // A new request, Stop, or parking aborts a warm, which is no failure.
+            if (
+                message.stopReason === "error" &&
+                !abort.signal.aborted &&
+                this.#entries.get(key) === entry
+            ) {
+                this.#deps.log(
+                    `Cache keeper: a warm failed: ${message.errorMessage ?? "no reason"}`,
+                );
+            }
 
             // Parked while it was on its way (turned off, or the payload hook found it Off): it stays parked.
             if (rejected) {

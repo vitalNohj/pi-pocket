@@ -638,6 +638,8 @@ test(
                     }));
             const order = await tab.inPage<number[]>(`
             const { store, setUnread } = await import('/store.js');
+            // The app's own files fill the page's list of requests: empty it for the reads counted below.
+            performance.clearResourceTimings();
             const sessions = ${JSON.stringify(app.sessions(guest.user))};
             store.set({ sessions, view: { ...store.state.view, subagents: [{ conversationId: ${Number(child)} }] } });
             for (const id of ${JSON.stringify([shown, unread, archived, denied])}) setUnread(id, true);
