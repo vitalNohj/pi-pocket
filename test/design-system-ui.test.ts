@@ -331,11 +331,11 @@ before(async () => {
     await publishDesign(app, session, {
         id: "ferry",
         title: "Ferry booking",
-        content: ferryPage(loadDesignSystem(folder)!.compiled.css, true),
+        content: ferryPage((await loadDesignSystem(folder))!.compiled.css, true),
     });
 
     {
-        const made = loadDesignSystem(folder)!;
+        const made = (await loadDesignSystem(folder))!;
         const hex = (name: string) =>
             made.tokens.find((each) => each.name === name)!.modes.light!.hex as string;
 
@@ -375,7 +375,7 @@ body { margin: 0; padding: 24px; background: ${hex("color.bg.canvas")}; font: 16
     await publishDesign(app, threeSession, {
         id: "ferry",
         title: "Ferry booking",
-        content: ferryPage(loadDesignSystem(three)!.compiled.css, true),
+        content: ferryPage((await loadDesignSystem(three))!.compiled.css, true),
     });
 
     const rich = mkdtempSync(join(root, "rich-"));
@@ -974,7 +974,7 @@ test(
             readFileSync(join(folder, ".pi", "design", "tokens.json"), "utf8"),
         );
         const darkFile = join(folder, ".pi", "design", "tokens.dark.json");
-        const lightHex = loadDesignSystem(folder)!.tokens.find(
+        const lightHex = (await loadDesignSystem(folder))!.tokens.find(
             (each) => each.name === "color.border.strong",
         )!.modes.light!.hex;
 
@@ -1425,7 +1425,7 @@ test("components show their states in frames that run nothing and load nothing",
         frames.map((each) => each.states.join()),
         ["success,danger", "default,hover,focus,disabled", "default,focus,error"],
     );
-    const accent = loadDesignSystem(folder)!.tokens.find(
+    const accent = (await loadDesignSystem(folder))!.tokens.find(
         (each) => each.name === "color.accent.default",
     )!.modes.light!.value as string;
 

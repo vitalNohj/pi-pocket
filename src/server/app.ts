@@ -15,7 +15,7 @@ import {
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, homedir, loadavg } from "node:os";
-import { isAbsolute, join, posix, resolve, win32 } from "node:path";
+import { dirname, join, posix, resolve, win32 } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
     getAgentDir,
@@ -53,7 +53,6 @@ import {
     type UsageState,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import {
     type NodeSqliteDatabase,
     openNodeSqliteDatabase,
@@ -72,6 +71,7 @@ import { Commands } from "./commands.ts";
 import { ExtensionCompaction } from "./extension-compaction.ts";
 import { ExtensionSessions } from "./extension-sessions.ts";
 import { isolatedToolBlock } from "./isolated-workspace.ts";
+import { workerCardPolicy } from "./team-tool-policy.ts";
 import { LinkedSessions } from "./linked-sessions.ts";
 import { removeAvatar, saveAvatar } from "./avatars.ts";
 import {
@@ -107,12 +107,26 @@ import {
     type SubagentRecord,
     SubagentsDoc,
     SurfacesDoc,
+    ThingLiveGrantsDoc,
+    ThingsDoc,
+    type ThingLiveGrant,
+    type ThingRecord,
     TurnsDoc,
+    WorkspaceNamesDoc,
+    type WorktreeReleaseRecord,
 } from "./docs.ts";
+import { AgentProcesses, inAgentProcess } from "./agent-process.ts";
 import { describe, FENCED, HttpError } from "./errors.ts";
+import { FolderWaits } from "./folder-waits.ts";
+import { folders, within } from "./folders.ts";
+import { lookAtPaths } from "./worktrees.ts";
 import { ExtensionCommands } from "./extension-commands.ts";
 import { ExtensionWebs } from "./extension-web.ts";
 import { FolderFavorites } from "./folder-favorites.ts";
+import { WidgetLayouts } from "./widget-layouts.ts";
+import { type LiveRow, type LiveWish, WidgetLive } from "./widget-live.ts";
+import { WidgetWatch } from "./widget-watch.ts";
+import { WorkspaceNames } from "./workspace-names.ts";
 import { Gallery } from "./gallery.ts";
 import { Goals } from "./goals.ts";
 import {
@@ -130,6 +144,7 @@ import {
 } from "./local-classifier.ts";
 import { takeLock } from "./lock.ts";
 import { Memory } from "./memory.ts";
+import type { AgentTeams } from "./extensions/agent-teams.ts";
 import type { RunOutcomes } from "./extensions/run-outcomes.ts";
 import { modelList } from "./models.ts";
 import { readPending as readPendingUpdate } from "./update-state.ts";
@@ -157,6 +172,8 @@ import { LimitGate, type LimitTuning } from "./limit-gate.ts";
 import {
     canRefreshUsage,
     parseCodexRateLimitEvent,
+    isUsableUsageToken,
+    KEY_INSPECTED_USAGE_PROVIDERS,
     UsageRefresher,
     UsageStore,
     type UsageProvider,
@@ -169,6 +186,7 @@ import { measureModelStreams } from "./timing.ts";
 import { createModelRuntime } from "./pi-only-providers.ts";
 import { isExtraCodexAccount } from "./provider-accounts.ts";
 import { Providers } from "./providers.ts";
+import { CLAUDE_CODE, ClaudeCode, RESTING } from "./claude-code/provider.ts";
 import { CustomProviders } from "./custom-providers.ts";
 import { type EmbedderMessage, PushStore } from "./push.ts";
 import { writeDropInConfig } from "./dropin-config.ts";
@@ -194,9 +212,13 @@ import { CoreSecrets } from "./secrets.ts";
 import { SeenLooks } from "./seen.ts";
 import { BackgroundTasks } from "./background.ts";
 import { SessionCleanup } from "./session-cleanup.ts";
+import { WorkerPrograms } from "./worker-programs.ts";
+import { WorkerSpace } from "./worker-space.ts";
 import { runStartupPurgeIfScheduled } from "./sqlite-purge.ts";
 import { openPocketStorage } from "./pocket-storage.ts";
 import { Shares } from "./share.ts";
+import { ThingHub } from "./thing-hub.ts";
+import { Things } from "./things.ts";
 import { CommandEnvs, HiddenValues, wrapEnv } from "./hidden.ts";
 import { TurnNotes } from "./turn-notes.ts";
 import { withQuietLimit } from "./deadline.ts";
@@ -238,6 +260,7 @@ import {
     setExtensionSettings,
     setLimitWaitHours,
     setModelAutoCompactAt,
+    setOnboarding,
     setPipCompactAt,
     setSubagentModels,
     setThemeDefault,
@@ -277,9 +300,7 @@ import {
 } from "./docs.ts";
 import { withReveal } from "./local-browser.ts";
 import type { RoleSaid } from "./roles.ts";
-import { expandHome } from "./paths.ts";
 import { PinnedSessions } from "./pinned-sessions.ts";
-import { loadPromptTemplates } from "./prompts.ts";
 import { idleFiles } from "./keep-warm-store.ts";
 import {
     type ExtraPath,
@@ -288,13 +309,7 @@ import {
     type RunnerTools,
 } from "./runner-link/protocol.ts";
 import { ServerTools } from "./server-tools.ts";
-import {
-    projectDistrusted,
-    folderTrust,
-    readProjectTrust,
-    saveFoldersTrust,
-    TrustError,
-} from "./skills.ts";
+import { folderTrust, readProjectTrust, TrustError } from "./skills.ts";
 import { KeepWarm } from "./keep-warm.ts";
 import { WorkMaps } from "./work-map.ts";
 import {
@@ -777,6 +792,17 @@ type Rights = {
 /** What a right's switch offers whoever may change it (`access.ts` `offer`). */
 type Offer = "open" | "lacking" | "with";
 
+/** Why a session whose worktree went takes no work, and where its work is. */
+const releasedMessage = ({ branch, saved = [], branchWork }: WorktreeReleaseRecord) =>
+    `This session's folder is gone: this worker's worktree was released after completion${
+        branchWork === "gone"
+            ? ""
+            : ` (its work is on ${saved.length === 0 ? `the branch ${branch}` : saved.join(" and ")})`
+    }. Start a new session or worker to continue.`;
+
+/** How long the start waits for folders outside Pi Pocket's own. */
+const START_LOOK_MS = 3000;
+
 export class PocketApp {
     readonly config: ConfigStore;
 
@@ -860,8 +886,10 @@ export class PocketApp {
     readonly usage: UsageStore;
     /** What each model's last response said, bound to the route it went on (`route-quota.ts`); in memory only. */
     readonly routeQuota = new RouteQuotaStore();
-    /** On-demand subscription usage refresher with per-provider cooldowns (`usage.ts`). */
+    /** On-demand usage refresher with per-provider cooldowns (`usage.ts`). */
     readonly usageRefresher: UsageRefresher;
+    /** Cached key eligibility for providers whose API-key prefix decides refreshability (e.g. MiniMax). */
+    readonly #usageKeyEligible = new Map<string, boolean>();
     /** Keeps the prompt cache warm while a run waits on a tool call, and with keep warm once it ends (`cache-keeper.ts`). */
     readonly cacheKeeper: CacheKeeper;
     readonly schedules = new Schedules(this);
@@ -922,6 +950,11 @@ export class PocketApp {
     readonly memory = new Memory(this);
     /** Each person's favorite working folders, shared by their devices. */
     readonly folderFavorites = new FolderFavorites(this);
+    readonly workspaceNames = new WorkspaceNames(this);
+    readonly widgetLayouts = new WidgetLayouts(this);
+    readonly widgetWatch = new WidgetWatch(this);
+    /** What a widget may read of a person's agents, when they allow it (`pi.live`, `widget-live.ts`). */
+    readonly widgetLive = new WidgetLive(this);
 
     /** Each person's pinned sessions, for the browsers where they turned syncing on. */
     readonly pinnedSessions = new PinnedSessions(this);
@@ -929,9 +962,15 @@ export class PocketApp {
     readonly seen = new SeenLooks(this);
     /** Artifacts published to anyone with their address (`share.ts`), which needs no sign-in. */
     readonly shares = new Shares(this);
+    readonly thingHub = new ThingHub(this);
+    readonly things: Things = new Things(this, this.thingHub);
     readonly sessionCleanup = new SessionCleanup(this);
     /** Every change of who has what, and the hand-overs that follow (`access-changes.ts`). */
     readonly accessChanges = new AccessChanges(this);
+    /** The scratch folders of workers (`worker-space.ts`). */
+    readonly workerSpace = new WorkerSpace(this);
+    /** The programs that workers left running (`worker-programs.ts`). */
+    readonly workerPrograms = new WorkerPrograms(this);
     /** Extension modules' pages for anyone with the address (`public-links.ts`), which need no sign-in. */
     readonly publicLinks = new PublicLinks(this);
     /** What happens in the app, for extensions (`app-events.ts`, `host.on`). */
@@ -966,7 +1005,10 @@ export class PocketApp {
     readonly #clients = new Set<Client>();
     #accessEpoch = 0;
     readonly #rooms = new Map<ConversationId, Promise<Room>>();
-    readonly #envs = new Map<string, ExecutionEnv>();
+    /** The person's own Claude Code, whose plan's models Pi can use (`claude-code/provider.ts`). */
+    readonly claudeCode: ClaudeCode;
+    /** The process of each agent at work (`agent-process.ts`). */
+    readonly agentProcesses: AgentProcesses;
     readonly #workspaceProviders = new Map<
         string,
         { token: symbol; provider: WorkspaceProvider }[]
@@ -1060,7 +1102,7 @@ export class PocketApp {
     #resumed = false;
     #moveUpTimer: NodeJS.Timeout | undefined;
     readonly #pendingMoveUp = new Map<ConversationId, number>();
-    /** The extensions installed now: every conversation runs with them, except PiP's own, which PiP alone selects. */
+    /** Installed extensions. The harness selects the defaults; PiP keeps its own explicit list. */
     #registry: Registry | undefined;
     #unsubscribeCommits: (() => void) | undefined;
     /** The stop of revoked work that runs now, or the last one: the next waits for it (`accessChanged`). */
@@ -1191,6 +1233,44 @@ export class PocketApp {
                     request.computer === THIS_SERVER ? undefined : request.computerName,
                 ),
         });
+
+        this.agentProcesses = new AgentProcesses(this.canonicalDataDir, (line) => this.#log(line));
+        this.claudeCode = new ClaudeCode({
+            dir: join(this.canonicalDataDir, "claude-code"),
+            placeOf: async (sessionId) => {
+                const conversation = await this.#conversationOfSession(sessionId);
+
+                if (conversation === undefined) {
+                    return undefined;
+                }
+
+                const cwd = this.cwdOf(conversation as ConversationId);
+
+                return {
+                    conversation,
+                    cwd: this.workspaceScheme(cwd) === undefined ? cwd : undefined,
+                };
+            },
+            working: (conversation) => this.isBusy(conversation as unknown as ConversationId),
+            // The setting of `extensions/claude-code.ts`.
+            resting: () => Number(this.config.extensionSettings(CLAUDE_CODE).resting ?? RESTING),
+        });
+        this.events.on("run.ended", ({ conversationId, session, outcome }) => {
+            // A subagent that answered seldom gets more to do.
+            if (outcome === "aborted" || conversationId !== session) {
+                this.claudeCode.end((id) => id === conversationId);
+            }
+        });
+        this.events.on("session.archived", ({ conversationId, archived }) => {
+            if (archived) {
+                this.endClaudeCode(conversationId);
+            }
+        });
+        this.events.on("session.removed", ({ conversationId }) =>
+            this.endClaudeCode(conversationId),
+        );
+        this.agentProcesses.onCommand = (...said) => this.workerPrograms.heard(...said);
+        this.commandEnvs.add((run) => this.workerSpace.env(run));
         this.#lockFile = join(options.dataDir, "harness.lock");
         this.#log = options.log ?? ((line) => console.log(line));
         this.runners = new Runners({
@@ -1255,13 +1335,28 @@ export class PocketApp {
         this.usageRefresher = new UsageRefresher({
             store: this.usage,
             getToken: async (providerId, signal) => {
-                if (!this.models.isUsingOAuth(providerId)) {
+                const kind: UsageProvider["kind"] = this.models.isUsingOAuth(providerId)
+                    ? "subscription"
+                    : "key";
+
+                if (!canRefreshUsage(providerId, kind)) {
                     return undefined;
                 }
 
                 const resolved = await this.models.getAuth(providerId, { signal });
 
-                return resolved?.auth.apiKey;
+                if (
+                    kind === "subscription" &&
+                    !canRefreshUsage(providerId, "key") &&
+                    resolved?.source !== undefined &&
+                    resolved.source !== "OAuth"
+                ) {
+                    return undefined;
+                }
+
+                const key = resolved?.auth.apiKey;
+
+                return isUsableUsageToken(providerId, key) ? key : undefined;
             },
             ...(options.usageFetch === undefined ? {} : { fetch: options.usageFetch }),
         });
@@ -1560,6 +1655,9 @@ export class PocketApp {
             const changed = [...this.#websFor];
             const all = this.#websAll;
 
+            // Agent Teams can add or remove the strict lead indicator.
+            this.#scheduleSessions();
+
             this.#websTimer = undefined;
             this.#websFor.clear();
             this.#websAll = false;
@@ -1663,7 +1761,9 @@ export class PocketApp {
             this.#log(`Push notifications are off: ${describe(error)}`);
         }
 
-        this.settings = SettingsManager.create(this.defaultCwd);
+        // Not with the default folder's own settings: `reloadSettings` adds them, as that folder may not answer.
+        this.settings = SettingsManager.create(this.dataDir);
+        await this.reloadSettings(START_LOOK_MS);
 
         try {
             configureHttp(
@@ -1681,6 +1781,9 @@ export class PocketApp {
         this.cacheKeeper.installPayloadObserver(this.models);
         installRequestShaping(this.models, this.#shapers, this.#log);
         this.providers.modelRefresh.watch(this.models);
+        this.models.registerNativeProvider(this.claudeCode.provider);
+        // Its models of the last time, for the work that goes on after a restart.
+        await this.models.refresh({ allowNetwork: false, providers: [CLAUDE_CODE] });
         this.#configureModels?.(this.models);
         measureModelStreams(this.models);
         // Outside the timing wrapper: each attempt is timed on its own, not the wait before it.
@@ -1690,8 +1793,14 @@ export class PocketApp {
         // Shapes Pi Durable's ordinary-session `CompactionTask.summarize` input without altering its lifecycle.
         this.sessionCompaction.install(this.models);
         await this.models.getAvailable().catch(() => []);
+        await this.syncUsageEligibility();
+
+        if (this.models.getModels(CLAUDE_CODE).length > 0) {
+            void this.providers.checkClaudeCode().catch(() => {});
+        }
 
         const registry = createRegistry();
+        const cards = workerCardPolicy(this);
 
         registry.install(await codingTools(this.#log));
         // Durable work of the app itself, whatever extension modules are on.
@@ -1705,8 +1814,11 @@ export class PocketApp {
                     this.commands.followTask,
                     this.extensionCommands.task,
                 ],
-                // Core security hooks: isolate untrusted workspaces before tool execution, and hide secrets on results.
+                sections: cards.sections,
+                wraps: [...cards.wraps, this.linkedSessions.ownerApprovals.bash],
+                // Core security hooks: restrict worker cards, isolate workspaces and hide secrets on results.
                 hooks: [
+                    ...cards.hooks,
                     hook(ToolTask, {
                         beforeTool: async (call, api, context) => {
                             const agent = await api.snapshot(AgentDoc, api.conversationId, context);
@@ -1922,6 +2034,11 @@ export class PocketApp {
             .restore()
             .catch((error: unknown) => this.#log(`Keep warm not restored: ${describe(error)}`));
 
+        this.things.indexCommitted((await this.harness.snapshot(ThingsDoc, context))?.items);
+        this.widgetLive.indexCommitted(
+            (await this.harness.snapshot(ThingLiveGrantsDoc, context))?.items,
+        );
+
         // An observer that throws is detached for good: one commit's error must not stop the app hearing of the rest.
         const commits = this.harness.observeCommits({
             advance: (publication) => {
@@ -2015,18 +2132,9 @@ export class PocketApp {
         await expire();
         // A restart must not resume work for a person who no longer has steering access.
         await this.#cancelRevoked(conversations);
-        // A worktree that a stop left half made goes first: a session's removed worktree must not look half made.
-        await this.commands
-            .recoverWorktrees()
-            .catch((error: unknown) =>
-                this.#log(`Worktrees could not be recovered: ${describe(error)}`),
-            );
-        // A Remove worktree that a stop cut off goes on before any work can start in the folder that is gone.
-        await this.commands
-            .finishWorktreeRemovals()
-            .catch((error: unknown) =>
-                this.#log(`Worktree removals could not go on: ${describe(error)}`),
-            );
+        // Before any work goes on: an old process could still write.
+        await this.agentProcesses.sweep();
+        await this.#recoverWorktrees();
         this.harness.resume();
         this.#resumed = true;
         this.#armWake(this.#wakeAt);
@@ -2056,6 +2164,11 @@ export class PocketApp {
         void sweepAssets(this).catch((error: unknown) =>
             this.#log(`Unused artifact assets could not be removed: ${describe(error)}`),
         );
+        void this.things
+            .sweep()
+            .catch((error: unknown) =>
+                this.#log(`Unused widget data could not be removed: ${describe(error)}`),
+            );
     }
 
     /**
@@ -2160,6 +2273,10 @@ export class PocketApp {
 
         for (const change of publication.changes) {
             if (change.type === "entry") {
+                if (change.value.kind === "pi.reset") {
+                    this.linkedSessions.ownerApprovals.invalidate(change.value.conversationId);
+                }
+
                 touched.add(change.value.conversationId);
                 const at = (change.value.model?.[0] as { timestamp?: number } | undefined)
                     ?.timestamp;
@@ -2178,6 +2295,10 @@ export class PocketApp {
             touched.add(change.value.conversationId);
 
             if (change.value.status === "done" || change.value.status === "unanswered") {
+                this.linkedSessions.ownerApprovals.settled(
+                    change.value.conversationId,
+                    change.value.requestId,
+                );
                 const settled = settledNow.get(change.value.conversationId) ?? new Set<number>();
 
                 settled.add(Number(change.value.id));
@@ -2219,6 +2340,7 @@ export class PocketApp {
                     change.kind === "change" ? (change.value as UsageState) : null,
                     alreadyPaid,
                 );
+                this.widgetLive.changed();
 
                 // A team's top session with a limit shows the team's spend: it follows a linked session's too.
                 const root = this.rootOf(change.conversationId);
@@ -2375,6 +2497,18 @@ export class PocketApp {
         const value = change.kind === "change" ? change.value : null;
         let sessionsChanged = false;
 
+        if (kind === ThingsDoc.definition.kind) {
+            this.things.indexCommitted(
+                (value as { items: Record<string, ThingRecord> } | null)?.items,
+            );
+        }
+
+        if (kind === ThingLiveGrantsDoc.definition.kind) {
+            this.widgetLive.indexCommitted(
+                (value as { items: Record<string, ThingLiveGrant> } | null)?.items,
+            );
+        }
+
         if (
             kind === BackgroundDoc.definition.kind &&
             id !== undefined &&
@@ -2495,6 +2629,7 @@ export class PocketApp {
                 if (!busy) {
                     this.surfacePending.free(id);
                     this.spend.runEnded(id);
+
                     // No request follows the last tool call of a run that ended or was stopped (PiP's runs too).
                     this.cacheKeeper.runEnded(Number(id));
                     this.pipCompaction.runEnded(id);
@@ -2542,6 +2677,7 @@ export class PocketApp {
             sessionsChanged = true;
         } else if (kind === SessionsDoc.definition.kind) {
             const before = this.#sessions;
+            let removed = false;
 
             this.#sessions = {
                 ...((value as { items?: Record<string, SessionMeta> } | null)?.items ?? {}),
@@ -2553,8 +2689,23 @@ export class PocketApp {
 
                     this.#steps.delete(num as unknown as ConversationId);
                     this.seen.forgetSession(num);
+                    removed = true;
                 }
             }
+
+            if (removed) {
+                this.things.revalidateAll();
+            }
+
+            // What removes a worktree asks at once where each session works (`inWorktree`).
+            void lookAtPaths(
+                Object.entries(this.#sessions).flatMap(([key, meta]) =>
+                    meta.cwd === before[key]?.cwd &&
+                    meta.worktree?.path === before[key]?.worktree?.path
+                        ? []
+                        : [meta.cwd, meta.worktree?.path].filter((path) => path !== undefined),
+                ),
+            );
 
             this.#rebuildLinkedChildren();
             sessionsChanged = true;
@@ -2614,6 +2765,8 @@ export class PocketApp {
             this.direct.committed(value as DirectIndexValue | null);
         } else if (kind === PinnedSessionsDoc.definition.kind) {
             this.pinnedSessions.committed(value as PinnedSessionsValue | null);
+        } else if (kind === WorkspaceNamesDoc.definition.kind) {
+            this.workspaceNames.committed(value as Parameters<WorkspaceNames["committed"]>[0]);
         } else if (kind === MemoryDoc.definition.kind) {
             this.memory.committed();
         } else if (ROOM_DOCS.has(kind) && id !== undefined) {
@@ -2698,7 +2851,7 @@ export class PocketApp {
             }
         };
 
-        const registry = () => this.#registry;
+        const app = this;
         const stream = () => this.streamSettings();
 
         const knownModels = (): readonly ReserveModel[] => {
@@ -2739,16 +2892,26 @@ export class PocketApp {
             // Every installed extension, in install order, but PiP's two: its tools and prompt are for its conversation
             // only, which selects them by name (`pip.ts`). Nor the switch for work on other computers: a session has it
             // only once a person switched it on (`otherComputers`).
+            // PiP selects its own list by name. Change the defaults, not stored agent state, so existing sessions
+            // follow the switch and turn back without losing their settings. Keep the checks on bash in either mode.
             get extensions() {
-                return registry()
-                    ?.snapshot()
-                    .installed()
-                    .filter(
-                        (extension) =>
-                            extension.name !== PIP_EXTENSION &&
-                            extension.name !== PIP_COMPUTERS_EXTENSION &&
-                            !OTHER_COMPUTERS_EXTENSIONS.includes(extension.name),
-                    );
+                const installed = app.#registry?.snapshot().installed();
+
+                return app.freehand
+                    ? installed?.filter(({ name }) =>
+                          [
+                              "pocket-core",
+                              "pocket-freehand",
+                              "pocket-plan",
+                              "pocket-guard",
+                          ].includes(name),
+                      )
+                    : installed?.filter(
+                          ({ name }) =>
+                              name !== PIP_EXTENSION &&
+                              name !== PIP_COMPUTERS_EXTENSION &&
+                              !OTHER_COMPUTERS_EXTENSIONS.includes(name),
+                      );
             },
             get stream() {
                 return stream();
@@ -3426,7 +3589,7 @@ export class PocketApp {
 
         const base =
             runner === undefined
-                ? this.#env(cwd)
+                ? this.#env(id, cwd)
                 : this.runners.env(runner, cwd, this.runnerScope(id, cwd));
 
         return withQuietLimit(
@@ -3504,7 +3667,7 @@ export class PocketApp {
     /** Which computers were online when the list last changed (`#runnersChanged`). */
     #runnersOnline = new Set<string>();
 
-    #env(cwd: string): ExecutionEnv {
+    #env(id: ConversationId, cwd: string): ExecutionEnv {
         const scheme = this.workspaceScheme(cwd);
 
         if (scheme !== undefined) {
@@ -3517,14 +3680,7 @@ export class PocketApp {
             return provider.env(cwd);
         }
 
-        let env = this.#envs.get(cwd);
-
-        if (env === undefined) {
-            env = new NodeExecutionEnv({ cwd });
-            this.#envs.set(cwd, env);
-        }
-
-        return env;
+        return this.agentProcesses.env(Number(id), cwd);
     }
 
     // ─── Clients ────────────────────────────────────────────────────────────
@@ -3685,9 +3841,9 @@ export class PocketApp {
         }
     }
 
-    /** A provider came or went, or its sign-in changed: the owner's tabs get the usage list again. */
+    /** A provider came or went, or its sign-in changed: refresh key eligibility and tell the owner's tabs. */
     providersChanged(): void {
-        this.#usageChanged();
+        void this.syncUsageEligibility().finally(() => this.#usageChanged());
     }
 
     /** Every connected tab. */
@@ -3941,6 +4097,7 @@ export class PocketApp {
         }
 
         client.peeks = undefined;
+        this.widgetWatch.drop(client);
         this.#closePip(client);
 
         if (!this.#online(client.user.id)) {
@@ -4020,6 +4177,22 @@ export class PocketApp {
                 if (!had.has(id)) {
                     void this.#peek(client, id);
                 }
+            }
+        }
+    }
+
+    /** The widgets a connection has open: it gets their events until it sends another list (`widget-watch.ts`). */
+    setWidgets(
+        user: User,
+        connection: string,
+        ids: readonly string[],
+        seq: number,
+        fresh: readonly string[] = [],
+        live: Readonly<Record<string, LiveWish>> = {},
+    ): void {
+        for (const client of this.#clients) {
+            if (client.user.id === user.id && client.connection === connection) {
+                this.widgetWatch.set(client, ids, seq, fresh, live);
             }
         }
     }
@@ -4156,6 +4329,36 @@ export class PocketApp {
     }
 
     /**
+     * Inspect local credentials for providers whose API-key shape determines whether on-demand usage applies
+     * (e.g. MiniMax Coding Plan keys vs pay-as-you-go `sk-api-` keys). Never sends network requests.
+     */
+    async syncUsageEligibility(): Promise<void> {
+        const configured = new Set(
+            this.providers
+                .list(true)
+                .filter((provider) => provider.configured)
+                .map((provider) => provider.id),
+        );
+
+        await Promise.all(
+            [...KEY_INSPECTED_USAGE_PROVIDERS].map(async (providerId) => {
+                if (!configured.has(providerId) && !this.models.hasConfiguredAuth(providerId)) {
+                    this.#usageKeyEligible.delete(providerId);
+
+                    return;
+                }
+
+                const resolved = await this.models.getAuth(providerId).catch(() => undefined);
+
+                this.#usageKeyEligible.set(
+                    providerId,
+                    isUsableUsageToken(providerId, resolved?.auth.apiKey),
+                );
+            }),
+        );
+    }
+
+    /**
      * The usage the owner sees: each connected provider (a sign-in or a key) with what its last response said about its
      * limits, and whether the limit gate holds it. Nothing is asked of any provider.
      */
@@ -4168,27 +4371,38 @@ export class PocketApp {
         const kindOf = (id: string): UsageProvider["kind"] =>
             this.models.isUsingOAuth(id) ? "subscription" : "key";
 
-        const entryOf = (id: string, name: string) => {
+        const entryOf = (id: string, name: string, configured: boolean) => {
             const kind = kindOf(id);
+            const refreshable =
+                configured &&
+                canRefreshUsage(id, kind) &&
+                (!KEY_INSPECTED_USAGE_PROVIDERS.has(id) || this.#usageKeyEligible.get(id) === true);
 
             return {
                 id,
                 name,
                 kind,
-                ...(canRefreshUsage(id, kind) ? { refreshable: true as const } : {}),
+                ...(refreshable ? { refreshable: true as const } : {}),
             };
         };
 
         for (const provider of this.providers.list(true)) {
             if (provider.configured) {
-                known.set(provider.id, entryOf(provider.id, provider.name));
+                known.set(provider.id, entryOf(provider.id, provider.name, true));
             }
         }
 
         // A provider that answered but is not listed as signed in (a key in the environment) still has numbers.
         for (const id of this.usage.seen()) {
             if (!known.has(id) && !isExtraCodexAccount(id)) {
-                known.set(id, entryOf(id, this.models.getProvider(id)?.name ?? id));
+                known.set(
+                    id,
+                    entryOf(
+                        id,
+                        this.models.getProvider(id)?.name ?? id,
+                        this.models.hasConfiguredAuth(id),
+                    ),
+                );
             }
         }
 
@@ -4237,8 +4451,10 @@ export class PocketApp {
         return this.policy.managesServer(user) ? this.usageSnapshot() : undefined;
     }
 
-    /** Fetch fresh usage on demand for configured subscription providers (or one named provider), subject to cooldown. */
+    /** Fetch fresh usage on demand for configured refreshable providers (or one named provider), subject to cooldown. */
     async refreshUsage(providerId?: string, signal?: AbortSignal): Promise<UsageRefreshResult> {
+        await this.syncUsageEligibility();
+
         const refreshable = this.usageSnapshot()
             .providers.filter((provider) => provider.refreshable === true)
             .map((provider) => provider.id);
@@ -4656,6 +4872,13 @@ export class PocketApp {
     /** The conversation that spawned a subagent's; undefined for any other conversation. */
     parentOf(id: ConversationId): ConversationId | undefined {
         return this.#parents.get(id);
+    }
+
+    /** Nothing more comes in this session: its Claude Code and its subagents' end, rather than wait for more. */
+    endClaudeCode(session: number): void {
+        this.claudeCode.end(
+            (id) => Number(this.rootOf(id as unknown as ConversationId)) === session,
+        );
     }
 
     /** The session a conversation belongs to: itself, or the session its subagent chain started from. */
@@ -6062,7 +6285,9 @@ export class PocketApp {
                 (watched || this.background.alive(id, item)),
         ).length;
 
-        if (running === (this.#background.get(id) ?? 0)) {
+        const before = this.#background.get(id) ?? 0;
+
+        if (running === before) {
             return false;
         }
 
@@ -6070,6 +6295,10 @@ export class PocketApp {
             this.#background.delete(id);
         } else {
             this.#background.set(id, running);
+        }
+
+        if (running < before) {
+            void this.linkedSessions.closeLeft(this.rootOf(id));
         }
 
         return true;
@@ -6188,9 +6417,12 @@ export class PocketApp {
     }
 
     /** Whether a session (or any of its subagents) currently waits on a tool approval or an open waiting card. */
-    waitingForPerson(id: ConversationId): boolean {
+    waitingForPerson(id: ConversationId, user?: User): boolean {
         for (const approval of this.approvals.all()) {
-            if (this.rootOf(approval.conversationId) === id) {
+            if (
+                (!approval.ownerOnly || !user || user.role === "owner") &&
+                this.rootOf(approval.conversationId) === id
+            ) {
                 return true;
             }
         }
@@ -6347,17 +6579,32 @@ export class PocketApp {
         } else {
             this.#subagents.set(id, { agents: { ...agents }, reporting: reportingOf(doc) });
         }
+
+        for (const [name, { conversationId, askedAt, answeredAt }] of Object.entries(agents)) {
+            const before = previous?.[name];
+
+            if (askedAt !== undefined && askedAt !== before?.askedAt) {
+                this.widgetLive.handoff(id, conversationId, "brief", askedAt);
+            }
+
+            if (answeredAt !== undefined && answeredAt !== before?.answeredAt) {
+                this.widgetLive.handoff(conversationId, id, "report", answeredAt);
+            }
+        }
     }
 
     /**
      * Every subagent, by the session it works in (its parent's, or the session its parent's chain started from), as the
      * subagents board shows it: the subagents bar's view, with the session and the call it waits on, if any.
      */
-    #subagentsBySession(reader?: Pick<User, "id">): Map<string, SubagentEntry[]> {
+    #subagentsBySession(user?: User): Map<string, SubagentEntry[]> {
         const asks = new Map<ConversationId, ApprovalRequest>();
 
         for (const approval of this.approvals.all()) {
-            if (!asks.has(approval.conversationId)) {
+            if (
+                (!approval.ownerOnly || user?.role === "owner") &&
+                !asks.has(approval.conversationId)
+            ) {
                 asks.set(approval.conversationId, approval);
             }
         }
@@ -6388,7 +6635,7 @@ export class PocketApp {
                         reporting.has(name),
                         limited.get(Number(record.conversationId)),
                         this.subagentModel(record.conversationId),
-                        this.subagentComputer(record.conversationId, reader),
+                        this.subagentComputer(record.conversationId, user),
                     ),
                     ...(ask === undefined
                         ? {}
@@ -6630,6 +6877,7 @@ export class PocketApp {
                     ? { defaultCwd: this.defaultCwd }
                     : {}),
                 extensions: this.loader.extensionNames(),
+                choices: this.#extensionChoices(user),
                 // The shortest repeat, so the Schedules sheet's editor keeps Save off for one the server refuses.
                 scheduleRepeatMinutes: this.schedules.limits.repeatMinutes,
                 // Every right given one person at a time, as its switch says it (`rights.ts`): People and Runners draw
@@ -6653,6 +6901,8 @@ export class PocketApp {
                 refreshModels: managesServer,
                 // Tells the web app this server sends peek tiles (`POST /api/peeks`, `peek` events).
                 peeks: true,
+                // And open widgets on the tab's own connection (`POST /api/widgets/open`, `widget` events).
+                widgets: true,
                 // Tells the web app it may show another session on the connection it has (`POST /api/switch`).
                 switches: true,
                 // A tab can read a first view without taking a place in its room.
@@ -6683,6 +6933,10 @@ export class PocketApp {
                           subagentModels: [...this.config.subagentModels],
                           classifierModel: this.config.classifierModel ?? null,
                           localClassifier: this.localClassifier.status(),
+                          // The first-run walkthrough: "pending" opens it; absent in a profile older than it.
+                          ...(this.config.onboarding === undefined
+                              ? {}
+                              : { onboarding: this.config.onboarding }),
                       }
                     : {}),
                 // This person may have a PiP, the assistant over every screen (`pip.ts`).
@@ -6701,6 +6955,9 @@ export class PocketApp {
             runnerFavorites,
             // Their synced pins, once a browser of theirs gave a list, and only while they can sync.
             ...(pinnedSessions === undefined ? {} : { pinnedSessions }),
+            workspaces: await this.workspaceNames.list(user),
+            // Another device of theirs, or this one before a sign-out, has open widgets (`GET /api/widget-layouts`).
+            widgetLayouts: await this.widgetLayouts.any(user),
             // Linked computers (`runners.ts`), for the owner's Runners sheet and New session's Runs on.
             ...(this.policy.isOwner(user) || runners.length > 0 ? { runners } : {}),
             // Every theme folder, for Appearance and for the look this tab uses (`theme.js`).
@@ -6708,6 +6965,18 @@ export class PocketApp {
         };
 
         return { data, accessEpoch };
+    }
+
+    /**
+     * The modules the owner turned on or off: an open list of switches reads itself again when they change, also for a
+     * module that has no extension name or did not load. Others learn only of the two whose saved work stays in reach.
+     */
+    #extensionChoices(user: User) {
+        const off = this.config.disabledExtensions;
+
+        return user.role === "owner"
+            ? { on: [...this.config.enabledExtensions], off: [...off] }
+            : { off: off.filter((file) => file === "artifacts.ts" || file === "things.ts") };
     }
 
     #browserModules(user: User) {
@@ -6744,6 +7013,8 @@ export class PocketApp {
     }
 
     #scheduleSessions(): void {
+        this.widgetLive.changed();
+
         if (this.#closing !== undefined || this.#sessionsTimer !== undefined) {
             return;
         }
@@ -6809,10 +7080,14 @@ export class PocketApp {
         }
     }
 
-    #oldestAsks(): Map<string, SessionAsk> {
+    #oldestAsks(user?: User): Map<string, SessionAsk> {
         const asks = new Map<string, SessionAsk>();
 
         for (const request of this.approvals.all()) {
+            if (request.ownerOnly && user?.role !== "owner") {
+                continue;
+            }
+
             const session = String(this.rootOf(request.conversationId));
             const kept = asks.get(session);
 
@@ -6895,9 +7170,6 @@ export class PocketApp {
 
     /** The session list, with who is in each session and its newest chat message. Scoped people see only theirs. */
     sessions(user?: User) {
-        const waiting = new Set(
-            this.approvals.all().map((approval) => String(this.rootOf(approval.conversationId))),
-        );
         // The oldest card Pi waits on in each session, its subagents' included: it needs a person, as an approval does.
         const cards = new Map<string, { title: string; at: number; conversationId: number }>();
 
@@ -6911,9 +7183,12 @@ export class PocketApp {
         }
 
         const people = new Map<string, Map<string, string>>();
-        const subagents = this.#subagentsBySession();
-        const asks = this.#oldestAsks();
+        const subagents = this.#subagentsBySession(user);
+        const asks = this.#oldestAsks(user);
         const spentBySession = this.spend.spentBySession();
+        const teams = this.freehand
+            ? undefined
+            : (this.webs.serviceOf("agent-teams") as AgentTeams | undefined);
         // The sessions in a wait for a provider's limit, their subagents' included: when the next request goes out.
         const limited = new Map<string, number>();
 
@@ -7021,9 +7296,10 @@ export class PocketApp {
                                       : {},
                           }),
                     ...linkage,
+                    ...(teams?.strictDelegation(Number(id)) ? { strictDelegation: true } : {}),
                     ...(step === undefined ? {} : { step }),
                     busy,
-                    waiting: waiting.has(id) || card !== undefined,
+                    waiting: ask !== undefined || card !== undefined,
                     ...(card === undefined ? {} : { card }),
                     ...(runAt === undefined ? {} : { runAt }),
                     ...(stopped === undefined ? {} : { stopped }),
@@ -7059,11 +7335,97 @@ export class PocketApp {
                     ...(user !== undefined && this.policy.inCharge(user, meta.runner ?? THIS_SERVER)
                         ? { inCharge: true as const }
                         : {}),
+                    ...(this.workerPrograms.stuck.has(Number(id) as unknown as ConversationId) ||
+                    subagents.get(id)?.some((each) => each.busy)
+                        ? { stillRuns: true }
+                        : {}),
                     ...(backgroundQueued > 0 ? { backgroundQueued } : {}),
                     ...(spent >= 0.01 ? { spend: Math.round(spent * 100) / 100 } : {}),
                 };
             })
             .sort((a, b) => b.updatedAt - a.updatedAt);
+    }
+
+    /**
+     * Each session and subagent as it is now, for widgets that people allowed to read them: `widget-live.ts` decides who
+     * gets what of it. From memory only.
+     */
+    liveRows(): LiveRow[] {
+        const asks = new Map<ConversationId, "all" | "owner">();
+
+        for (const { conversationId, ownerOnly } of this.approvals.all()) {
+            if (asks.get(conversationId) !== "all") {
+                asks.set(conversationId, ownerOnly ? "owner" : "all");
+            }
+        }
+
+        for (const conversation of this.#cards.keys()) {
+            asks.set(conversation, "all");
+        }
+
+        const limited = new Set(this.limits.waits().map((wait) => wait.conversationId));
+
+        const facts = (id: ConversationId, failed: boolean, stopped: boolean) => {
+            const ask = asks.get(id);
+            const model = this.#agents.get(id)?.model?.modelId;
+            const state: LiveRow["state"] = this.#busy.has(id)
+                ? limited.has(Number(id))
+                    ? "waiting"
+                    : "working"
+                : stopped
+                  ? "stopped"
+                  : failed
+                    ? "failed"
+                    : "idle";
+
+            return {
+                id,
+                state,
+                ...(ask === undefined ? {} : { ask }),
+                ...(model === undefined ? {} : { model }),
+            };
+        };
+
+        const rows: LiveRow[] = Object.entries(this.#sessions).map(([key, meta]) => {
+            const id = Number(key) as unknown as ConversationId;
+
+            return {
+                ...facts(id, this.#failed.has(id), this.#stopped.has(id)),
+                kind: "session",
+                ...(meta.linkedFrom === undefined
+                    ? {}
+                    : { linkedFrom: meta.linkedFrom.id as unknown as ConversationId }),
+                title: meta.title ?? "",
+                archived: meta.archived === true,
+                createdAt: meta.createdAt,
+                updatedAt: meta.updatedAt,
+            };
+        });
+
+        for (const [parentId, { agents }] of this.#subagents) {
+            const archived = this.#sessions[String(this.rootOf(parentId))]?.archived === true;
+
+            for (const [name, record] of Object.entries(agents)) {
+                const { askedAt, answeredAt, conversationId } = record;
+
+                rows.push({
+                    ...facts(
+                        conversationId,
+                        record.failed === true,
+                        record.stoppedBy !== undefined,
+                    ),
+                    kind: "subagent",
+                    parentId,
+                    title: name,
+                    archived,
+                    ...(askedAt === undefined
+                        ? {}
+                        : { updatedAt: Math.max(askedAt, answeredAt ?? 0) }),
+                });
+            }
+        }
+
+        return rows;
     }
 
     /**
@@ -7330,6 +7692,8 @@ export class PocketApp {
 
             this.#removedForks.set(key, record.forkedFrom);
         }
+
+        this.things.revalidateAll();
     }
 
     /** Removed conversations never create log folders. A missing catalogue entry grants no access before recovery. */
@@ -7603,6 +7967,12 @@ export class PocketApp {
                           branch: meta.worktreeReleased.branch,
                           at: meta.worktreeReleased.at,
                           state: meta.worktreeReleased.state,
+                          ...(meta.worktreeReleased.branchWork === undefined
+                              ? {}
+                              : { branchWork: meta.worktreeReleased.branchWork }),
+                          ...(meta.worktreeReleased.saved === undefined
+                              ? {}
+                              : { saved: [...meta.worktreeReleased.saved] }),
                       },
                   }),
             // Whether a fork could get a worktree of its own.
@@ -7656,7 +8026,7 @@ export class PocketApp {
      * have asked for is allowed by nobody, whoever they are and whatever the rule: work has the access of the person it
      * is for, and here there is none (`host.ts` `Approvals.answer` refuses it too). A command a person typed (`!`) that
      * the guard holds is allowed by who is in charge, and by its own person where they are let (`allowsOwn`), whatever
-     * the rule. Denying is open to anyone who can steer.
+     * the rule. Anyone who can steer can deny a call unless it is owner-only.
      */
     cannotAllow(user: User, request: ApprovalRequest): string | undefined {
         if (!this.policy.prompts(user)) {
@@ -7731,6 +8101,10 @@ export class PocketApp {
 
         this.requireSteer(current, request.conversationId);
 
+        if (!allow && request.ownerOnly && current.role !== "owner") {
+            throw new HttpError(403, "Only the owner can decline this call.");
+        }
+
         const refused = allow ? this.cannotAllow(current, request) : undefined;
 
         if (refused !== undefined) {
@@ -7752,6 +8126,7 @@ export class PocketApp {
             !this.approvals.answer(id, {
                 allow,
                 by: user.name,
+                ...(request.ownerOnly === true ? { userId: current.id } : {}),
                 ...(given === undefined ? {} : { values: given }),
             })
         ) {
@@ -7770,10 +8145,16 @@ export class PocketApp {
                         by: user.name,
                         userId: user.id,
                         at: Date.now(),
+                        ...(request.ownerOnly ? { ownerOnly: true as const } : {}),
                         ...(request.form === undefined ? {} : { ask: true as const }),
                     };
                 }, context)
                 .catch((error: unknown) => this.#log(`decision not recorded: ${describe(error)}`));
+        }
+
+        // Activity is shared chat, including notices to everyone else in the room.
+        if (request.ownerOnly) {
+            return true;
         }
 
         const form = request.form;
@@ -7838,6 +8219,11 @@ export class PocketApp {
         const denied = [...this.#agents.keys()].filter(
             (id) => this.steeringUser(id, personId) === undefined,
         );
+
+        for (const id of denied) {
+            this.linkedSessions.ownerApprovals.invalidate(id, personId);
+        }
+
         const cleanup = this.#cancelRevoked(denied, personId);
 
         cleanup.catch((error: unknown) =>
@@ -7921,6 +8307,7 @@ export class PocketApp {
         }
 
         this.projectChat.accessChanged();
+        this.things.revalidateAll();
 
         // Shares, folder grants, account state, and computer access can each revoke steering.
         this.#revoking = this.#revoking
@@ -8044,9 +8431,29 @@ export class PocketApp {
         this.config.endTunnelDevices(current);
     }
 
-    /** End a removed person's tabs and forget their seen state and last rights (`access-changes.ts` `forget`). */
-    signOut(userId: string): void {
+    /**
+     * End a removed person's tabs and forget their seen state, what they saved, and last rights (`access-changes.ts`
+     * `forget`).
+     */
+    signOut(userId: string): Promise<void> {
+        this.things.revalidateAll();
         this.seen.forget(userId);
+        const forgotten = this.workspaceNames
+            .forget(userId)
+            .catch((error: unknown) =>
+                this.log(`Cannot delete a removed person's workspaces: ${describe(error)}`),
+            );
+
+        void this.widgetLive
+            .forgetPerson(userId)
+            .catch((error: unknown) =>
+                this.log(`Cannot delete what a removed person allowed: ${describe(error)}`),
+            );
+        void this.widgetLayouts
+            .forget(userId)
+            .catch((error: unknown) =>
+                this.log(`Cannot delete a removed person's widget layouts: ${describe(error)}`),
+            );
 
         // Their open tabs end now, before anything is saved: no event reaches them meanwhile. Reconnecting fails, so
         // they land on the sign-in screen.
@@ -8062,6 +8469,8 @@ export class PocketApp {
 
         // The person is gone from `config.users`, so `accessChanged` skips their rights.
         this.#rightsTold.delete(userId);
+
+        return forgotten;
     }
 
     /** Take a tab out of a conversation it may no longer see; it keeps app-wide events. */
@@ -8195,10 +8604,109 @@ export class PocketApp {
             : this.policy.givenFolders(user, placed.place.computer);
     }
 
+    /**
+     * Follow the links of each folder a session works in, or has as its worktree, so that `inWorktree` can answer at
+     * once: before anything that removes a worktree or moves a session.
+     */
+    async lookAtFolders(...more: string[]): Promise<void> {
+        const removed = (await this.harness.snapshot(DeletedDoc, context))?.items ?? {};
+        const paths: (string | undefined)[] = [
+            ...more,
+            ...this.shell.activeCwds(),
+            ...Object.values(removed).map((each) => each.worktree?.path),
+        ];
+
+        for (const meta of Object.values(this.#sessions)) {
+            paths.push(meta?.cwd, meta?.worktree?.path);
+
+            for (const tree of [meta?.worktree, meta?.worktreeReleased]) {
+                paths.push(tree?.gitDir, tree?.source);
+
+                if (tree?.source !== undefined) {
+                    paths.push(dirname(tree.source));
+                }
+            }
+        }
+
+        for (const agent of this.#agents.values()) {
+            paths.push(agent?.cwd);
+        }
+
+        await lookAtPaths(paths.filter((path) => path !== undefined));
+    }
+
+    /** At start: finish what a stop cut off. Not waited for when the disk of a worktree does not answer. */
+    async #recoverWorktrees(): Promise<void> {
+        const trees = Object.values(this.#sessions).flatMap((meta) => meta?.worktree ?? []);
+        const answered = await within(
+            Promise.all([
+                this.managedStorage.look(),
+                lookAtPaths(trees.flatMap(({ path, source }) => [path, source])),
+            ]),
+            START_LOOK_MS,
+        );
+        const done = (async () => {
+            // A worktree that a stop left half made goes first: a session's removed worktree must not look half made.
+            await this.commands
+                .recoverWorktrees()
+                .catch((error: unknown) =>
+                    this.#log(`Worktrees could not be recovered: ${describe(error)}`),
+                );
+            await this.commands
+                .finishWorktreeRemovals()
+                .catch((error: unknown) =>
+                    this.#log(`Worktree removals could not go on: ${describe(error)}`),
+                );
+        })();
+
+        if (answered) {
+            // A Remove worktree that a stop cut off goes on before any work can start in the folder that is gone.
+            await done;
+        } else {
+            this.#log("The disk of a worktree does not answer. The start does not wait for it.");
+        }
+    }
+
     /** The folder a conversation works in. */
     cwdOf(id: ConversationId): string {
         return this.#agents.get(id)?.cwd ?? this.#sessions[String(id)]?.cwd ?? this.defaultCwd;
     }
+
+    /** Read Pi's settings again: the global ones, and over them those of the default folder, as Pi does there. */
+    async reloadSettings(limitMs = Infinity): Promise<void> {
+        const file = join(this.defaultCwd, ".pi", "settings.json");
+        const read = folders
+            .read(this.defaultCwd, "text", file)
+            // While that folder does not answer, the last ones count.
+            .catch(() => this.#projectSettings);
+
+        if (limitMs === Infinity || (await within(read, limitMs))) {
+            this.#projectSettings = await read;
+        } else {
+            void read.then(() => this.reloadSettings()).catch(() => {});
+        }
+
+        await this.settings.reload();
+
+        if (this.#projectSettings === undefined) {
+            return;
+        }
+
+        try {
+            const own: unknown = JSON.parse(this.#projectSettings);
+
+            if (own !== null && typeof own === "object" && !Array.isArray(own)) {
+                this.settings.applyOverrides(own);
+            }
+        } catch {
+            // As Pi does with a file that is no JSON: the global settings count alone.
+        }
+    }
+
+    #projectSettings: string | undefined;
+
+    /** The sessions that wait for a folder that does not answer (`folder-waits.ts`). */
+    readonly folderWaits = new FolderWaits((id) => this.scheduleRoom(id));
 
     /** Pi's skills, prompt templates, and project trust (`app/skills-context.ts`). */
     readonly #skillsContext = new SkillsContext(this, () => this.home);
@@ -8207,13 +8715,18 @@ export class PocketApp {
         return this.#skillsContext.skills(cwd);
     }
 
+    /** A session's instructions and skills of its project here, for its prompt (`PocketHost.projectPrompt`). */
+    projectPrompt(id: ConversationId, cwd: string, signal: AbortSignal | undefined) {
+        return this.#skillsContext.prompt(id, cwd, signal);
+    }
+
     /**
      * Whether Pi trusts the project a conversation works in, and the project skills that wait for it. For who is in
      * charge of the conversation's computer alone (`access.ts` `inCharge`: the owner here, a runner's linker there): they
      * decide which projects Pi trusts there, and the skills may be in folders above the session's, which someone given
      * only that folder cannot see. Everyone else gets `trustFor`.
      */
-    projectTrust(id: ConversationId, user: User): ProjectTrust {
+    async projectTrust(id: ConversationId, user: User): Promise<ProjectTrust> {
         const computer = this.runnerOf(id) ?? THIS_SERVER;
 
         if (!this.policy.inCharge(user, computer)) {
@@ -8223,7 +8736,7 @@ export class PocketApp {
             );
         }
 
-        return this.#trustOf(id, user).trust;
+        return (await this.#trustOf(id, user)).trust;
     }
 
     /** The name of who is in charge of a conversation's computer, for people. */
@@ -8238,7 +8751,10 @@ export class PocketApp {
      * A conversation's computer and its project's trust there, as they are now. A project that no longer waits for a
      * decision ends its request (`trust-requests.ts`): it was decided here, in Pi's CLI, or by Pi's settings.
      */
-    #trustOf(id: ConversationId, reader: User): { computer: string; trust: ProjectTrust } {
+    async #trustOf(
+        id: ConversationId,
+        reader: User,
+    ): Promise<{ computer: string; trust: ProjectTrust }> {
         const runner = this.runnerOf(id);
         const computer = runner ?? THIS_SERVER;
         let trust: ProjectTrust;
@@ -8252,7 +8768,8 @@ export class PocketApp {
                 throw new HttpError(400, "Project trust is not available for remote workspaces.");
             }
 
-            trust = readProjectTrust(cwd, this.#skillsContext.sources());
+            // In a process of its own (`folders.ts`): a folder that does not answer must not hold the server.
+            trust = await folders.read(cwd, "projectTrust", cwd, this.#skillsContext.sources());
         }
 
         if (!trust.ask) {
@@ -8267,8 +8784,8 @@ export class PocketApp {
      * decides. For anyone else who sees the session, only whether it waits and for whom (`TrustWait`): no folder and no
      * skill, which may be above the folder they were given.
      */
-    trustFor(id: ConversationId, user: User): ProjectTrust | TrustWait {
-        const { computer, trust } = this.#trustOf(id, user);
+    async trustFor(id: ConversationId, user: User): Promise<ProjectTrust | TrustWait> {
+        const { computer, trust } = await this.#trustOf(id, user);
 
         return this.policy.inCharge(user, computer)
             ? trust
@@ -8283,10 +8800,13 @@ export class PocketApp {
      * `user` prompts in a session whose project waits for a decision that is not theirs: who is in charge hears of it,
      * once for the project (`trust-requests.ts`). Asked for by the page, never by a read.
      */
-    askProjectTrust(id: ConversationId, user: User): ProjectTrust | TrustWait {
+    async askProjectTrust(id: ConversationId, user: User): Promise<ProjectTrust | TrustWait> {
         this.requireSteer(user, id);
 
-        const { computer, trust } = this.#trustOf(id, user);
+        const { computer, trust } = await this.#trustOf(id, user);
+
+        // Asked again: the right to steer can have gone during the read.
+        this.requireSteer(user, id);
 
         if (trust.ask) {
             const root = this.rootOf(id);
@@ -8342,42 +8862,48 @@ export class PocketApp {
      * keeps its own, as its `/trust` does; for a runner, here. Reading it again ends the project's request, and everyone
      * waiting on it hears.
      */
-    setProjectTrust(id: ConversationId, user: User, choice: TrustChoice): ProjectTrust {
+    async setProjectTrust(
+        id: ConversationId,
+        user: User,
+        choice: TrustChoice,
+    ): Promise<ProjectTrust> {
         // Before anything is saved: only who is in charge may read it, or answer.
-        const now = this.projectTrust(id, user);
+        const now = await this.projectTrust(id, user);
         const runner = this.runnerOf(id);
         // On a runner, the folder as its scan names it; here, as the trust store does.
         const folder = runner === undefined ? now.folder : this.#knownFolder(id, user).folder;
 
-        this.setFolderTrust(user, runner ?? THIS_SERVER, [folder], choice);
+        await this.setFolderTrust(user, runner ?? THIS_SERVER, [folder], choice);
 
         return this.projectTrust(id, user);
     }
 
     /**
-     * The answer to "trust this project?" of who is in charge of `computer`, for `folders` there in one save
+     * The answer to "trust this project?" of who is in charge of `computer`, for `named` folders there in one save
      * (`skills.ts` `trustDecisions`): the one way a decision is saved, from a session's question and from the Access
      * sheet. On this server it is saved where Pi's CLI keeps its own, as its `/trust` does; for a runner, here, by
      * computer and path there. Each project in those folders was decided: its request ends, and everyone waiting on it
      * hears. 404 for anyone else, as the computer's projects are.
      */
-    setFolderTrust(
+    async setFolderTrust(
         user: User,
         computer: string,
-        folders: readonly string[],
+        named: readonly string[],
         choice: TrustChoice,
-    ): void {
+    ): Promise<void> {
         if (!this.policy.inCharge(user, computer)) {
             throw new HttpError(404, "Not found");
         }
 
-        if (folders.length === 0) {
+        const [first] = named;
+
+        if (first === undefined) {
             throw new HttpError(400, "Name a folder.");
         }
 
         const paths = this.#pathsOf(computer);
 
-        if (folders.some((folder) => !paths.isAbsolute(folder))) {
+        if (named.some((folder) => !paths.isAbsolute(folder))) {
             throw new HttpError(400, "Each folder must be a full path.");
         }
 
@@ -8388,7 +8914,13 @@ export class PocketApp {
         // folder, so the first folder tells.
         if (
             computer === THIS_SERVER &&
-            folderTrust(folders[0]!, sources.agentDir, sources.defaultProjectTrust) === undefined
+            (await folders.read(
+                first,
+                "folderTrust",
+                first,
+                sources.agentDir,
+                sources.defaultProjectTrust,
+            )) === undefined
         ) {
             throw new HttpError(
                 409,
@@ -8396,17 +8928,36 @@ export class PocketApp {
             );
         }
 
+        // Asked again: the right can have gone during the read.
+        if (!this.policy.inCharge(user, computer)) {
+            throw new HttpError(404, "Not found");
+        }
+
         try {
             decisions =
                 computer === THIS_SERVER
-                    ? saveFoldersTrust(folders, getAgentDir(), choice)
-                    : saveTrust(this.dataDir, computer, folders, paths, choice);
+                    ? await folders.read(
+                          first,
+                          "saveFoldersTrust",
+                          [...named],
+                          getAgentDir(),
+                          choice,
+                      )
+                    : saveTrust(this.dataDir, computer, named, paths, choice);
         } catch (error) {
-            if (error instanceof TrustError && error.code === "no-parent") {
-                throw new HttpError(400, error.message);
+            // The folder did not answer: its own words.
+            if (error instanceof HttpError) {
+                throw error;
             }
 
-            if (error instanceof TrustError && error.code === "unreadable") {
+            // An error from the process that reads folders keeps its code, not its class.
+            const code = error instanceof Error ? (error as Partial<TrustError>).code : undefined;
+
+            if (code === "no-parent") {
+                throw new HttpError(400, describe(error));
+            }
+
+            if (code === "unreadable") {
                 throw new HttpError(
                     409,
                     computer === THIS_SERVER
@@ -8572,7 +9123,7 @@ export class PocketApp {
      * Pi's skills in a conversation's folder, to run as `/skill:name`. For a session on another computer, those there, as
      * last read (`remote-context.ts`): none before the first reading ends.
      */
-    skillCommands(id: ConversationId): SkillCommand[] {
+    async skillCommands(id: ConversationId): Promise<SkillCommand[]> {
         const runner = this.runnerOf(id);
 
         if (runner !== undefined) {
@@ -8581,16 +9132,7 @@ export class PocketApp {
             return scan === undefined ? [] : this.#remoteSkills(scan, runner);
         }
 
-        try {
-            return this.skills(this.cwdOf(id)).map((skill) => ({
-                name: skill.name,
-                description: skill.description,
-                path: skill.filePath,
-                baseDir: skill.baseDir,
-            }));
-        } catch {
-            return [];
-        }
+        return this.#skillsContext.skillCommands(id);
     }
 
     #remoteSkills(scan: FolderScan, runner: string): SkillCommand[] {
@@ -8612,7 +9154,7 @@ export class PocketApp {
         const runner = this.runnerOf(id);
 
         if (runner === undefined) {
-            return { skills: this.skillCommands(id) };
+            return { skills: await this.skillCommands(id) };
         }
 
         const env = this.#remoteEnv(id);
@@ -8625,44 +9167,27 @@ export class PocketApp {
     }
 
     /** Pi's prompt templates, as a conversation in its folder offers them. */
-    promptTemplates(id: ConversationId): PromptTemplate[] {
-        let paths: string[] = [];
-
-        try {
-            paths = this.settings.getPromptTemplatePaths();
-        } catch {
-            // Unreadable settings: the default folders still count.
-        }
-
+    promptTemplates(id: ConversationId): Promise<PromptTemplate[]> {
         // A session on another computer: this server's own templates, in Pi's folder or where its settings say, with
         // paths from Pi's folder. None of its project there: nothing here is read for its folder.
-        if (this.runnerOf(id) !== undefined) {
-            return loadPromptTemplates(getAgentDir(), getAgentDir(), paths, { project: false });
-        }
-
-        const cwd = this.cwdOf(id);
-
-        // A remote workspace has no project folder here: only Pi's own templates and whole paths.
-        if (this.workspaceScheme(cwd) !== undefined) {
-            return loadPromptTemplates(
-                this.home,
-                getAgentDir(),
-                paths.filter((path) => isAbsolute(expandHome(path.trim()))),
-                { project: false },
-            );
-        }
-
-        // A project told "Don't trust" offers none of its own, as its .pi/skills.
-        return loadPromptTemplates(cwd, getAgentDir(), paths, {
-            project: !projectDistrusted(cwd, this.#skillsContext.sources()),
-        });
+        return this.#skillsContext.promptTemplates(id, this.runnerOf(id) !== undefined);
     }
 
     // ─── Extensions and owner settings (`app/owner-settings.ts`) ─────────────
 
+    /** Only a successfully installed module changes the harness. */
+    get freehand(): boolean {
+        return this.#registry?.snapshot().extension("pocket-freehand") !== undefined;
+    }
+
     /** Whether Lancet Guard's module is on here; Pi's own setting may still turn the guard off. */
     guardOn(): boolean {
         return this.loader.enabled(GUARD_FILE);
+    }
+
+    /** Whether the owner has Lancet Guard off, here or in Pi's own setting. One that is on but not ready, or missing, is not off. */
+    guardOff(): boolean {
+        return this.config.extensionChoice(GUARD_FILE) !== true || this.guard.switchedOff;
     }
 
     guardStatus(): Promise<GuardStatus> {
@@ -8704,6 +9229,10 @@ export class PocketApp {
         await this.#refreshClients();
     }
 
+    setOnboarding(user: User, status: unknown): Promise<void> {
+        return setOnboarding(this, this.#owner, user, status);
+    }
+
     setWorktreesEnabled(user: User, enabled: unknown): Promise<void> {
         return setWorktreesEnabled(this, this.#owner, user, enabled);
     }
@@ -8730,7 +9259,7 @@ export class PocketApp {
             return undefined;
         }
 
-        return `This worker's worktree was released after completion (branch ${released.branch} stays in the repository). Start a new session or worker to continue.`;
+        return releasedMessage(released);
     }
 
     requireWorktreeNotReleased(id: ConversationId): void {
@@ -8742,20 +9271,21 @@ export class PocketApp {
     }
 
     /** Transaction-scoped fail-closed guard against races between execution admission and completion release. */
-    async requireWorktreeNotReleasedInTx(tx: Tx, id: ConversationId): Promise<void> {
+    async requireWorktreeNotReleasedInTx(
+        tx: Tx,
+        id: ConversationId,
+        options: { keepRelease?: boolean } = {},
+    ): Promise<void> {
         const root = this.rootOf(id);
         const meta = (await tx.doc(SessionsDoc)).items[String(root)];
         const released = meta?.worktreeReleased;
 
         if (released !== undefined) {
-            throw new HttpError(
-                409,
-                `This worker's worktree was released after completion (branch ${released.branch} stays in the repository). Start a new session or worker to continue.`,
-            );
+            throw new HttpError(409, releasedMessage(released));
         }
 
         // Admitting any new execution durably revokes any pending completion-release handoff.
-        if (meta?.worktreeReleaseHandoff !== undefined) {
+        if (meta?.worktreeReleaseHandoff !== undefined && options.keepRelease !== true) {
             delete meta.worktreeReleaseHandoff;
         }
     }
@@ -8967,6 +9497,8 @@ export class PocketApp {
             this.limits.close();
             this.background.close();
             this.#unsetComponents?.();
+            this.thingHub.closeAll();
+            this.widgetLive.close();
             this.#unsubscribeApprovals?.();
             this.#unsubscribeBrowsers?.();
             this.guard.close();
@@ -9036,10 +9568,9 @@ export class PocketApp {
                     .settleAccounts()
                     .catch(() => this.#log("Codex account credentials did not settle"));
 
-                for (const env of this.#envs.values()) {
-                    await env.cleanup(context);
-                }
+                await this.agentProcesses.close();
             } finally {
+                await this.claudeCode.close();
                 // After the harness: a browser call cut off by the stop resumes as interrupted, not as failed.
                 await this.browsers.closeAll({ final: true }).catch(() => {});
 
@@ -9103,14 +9634,14 @@ export function installRequestShaping(
  * idle. Without Photon's WebAssembly, `read` sends only images that fit the model's limits as they are.
  */
 async function codingTools(log: (line: string) => void) {
-    let coding = CodingTools;
+    let coding = inAgentProcess(CodingTools);
 
     try {
         const node = import.meta.resolve("@earendil-works/pi-durable/images/node");
 
         // Where Pi Durable loads it from, so a missing package shows now and not on the first image.
         createRequire(node).resolve("@silvia-odwyer/photon/photon_rs_bg.wasm");
-        coding = createCodingTools({ images: await createNodePhotonImages() });
+        coding = inAgentProcess(createCodingTools({ images: await createNodePhotonImages() }));
     } catch (error) {
         log(`read cannot shrink images, Photon is missing: ${describe(error)}`);
     }

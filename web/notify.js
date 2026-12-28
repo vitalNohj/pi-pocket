@@ -1,6 +1,7 @@
 // Phone notifications: this device subscribes to the server's pushes, and each person picks what they hear about.
 import { useEffect, useState } from "preact/hooks";
 import { isNetworkError, NETWORK_ERROR_MESSAGE } from "./api-client.js";
+import { delegationOn } from "./features.js";
 import { callHost, hostCan } from "./host.js";
 import { api, attempt, notify, sessionUnread, store } from "./store.js";
 import { html, Loader, Switch } from "./ui.js";
@@ -166,6 +167,9 @@ function sameKey(subscription, publicKey) {
     return a.length === b.length && a.every((byte, index) => byte === b[index]);
 }
 
+/** This browser can show notifications at this address: people can still have blocked them. */
+export const notificationsPossible = () => supported && isSecureContext;
+
 /** Why this device cannot get notifications, or null when it can. */
 function blocker() {
     if (!isSecureContext) {
@@ -183,18 +187,20 @@ function blocker() {
     return null;
 }
 
+/** Each kind: its key, title, hint, and when it can come, where that depends on a feature that can be off. */
 const KINDS = [
     ["done", "Pi finished", "Runs you took part in"],
     [
         "approval",
         "Approvals",
-        "when Lancet Guard asks before a command; allow or deny it from the notification",
+        "when a call or a question waits for you; allow or deny a Lancet Guard one from the notification",
     ],
     ["limit", "Waiting to retry", "when a model request waits ten minutes or more to retry"],
     [
         "stalled",
         "Stalled work",
         "when a subagent or linked session makes no progress past its hard limit, on a computer you are in charge of",
+        delegationOn,
     ],
     ["mention", "Mentions", "when someone writes @your name in a chat"],
     ["chat", "Chat messages", "in sessions you take part in, and from one person to you"],
@@ -206,16 +212,31 @@ const KINDS = [
     ],
 ];
 
-/** Notifications on this device: on or off, and what about. A page of the Settings view of Access (`access-sheet.js`). */
-export function NotificationsPage() {
+/**
+ * This device's notifications: `info` from the server (null until it answers), whether they are `on`, why they cannot be
+ * (`problem`), what went wrong as they were turned on (`failed`) or as `load` asked the server (`loadError`), and
+ * `enable` and `disable`.
+ */
+export function useDeviceNotifications() {
     const [info, setInfo] = useState(null);
     const [subscription, setSubscription] = useState(undefined);
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState(null);
+    const [loadError, setLoadError] = useState(null);
     const problem = blocker();
 
+    const load = async () => {
+        setLoadError(null);
+
+        try {
+            setInfo(await api("push"));
+        } catch (error) {
+            setLoadError(error.message);
+        }
+    };
+
     useEffect(() => {
-        attempt(async () => setInfo(await api("push")));
+        load();
         registerWorker()
             .then((registration) => registration?.pushManager.getSubscription() ?? null)
             .then(setSubscription, () => setSubscription(null));
@@ -287,7 +308,36 @@ export function NotificationsPage() {
                 setBusy(false);
             }
         });
+    const on = Boolean(subscription && subscription.endpoint === info?.endpoint);
+    const checking = !info || subscription === undefined;
 
+    return {
+        info,
+        setInfo,
+        checking,
+        on,
+        busy,
+        failed,
+        loadError,
+        load,
+        problem,
+        enable,
+        disable,
+    };
+}
+
+/** In place of this device's switch, when the server did not say how it stands. */
+export function NotificationsUnread({ error, onRetry }) {
+    return html`<div class="error-box small" role="alert">
+        Could not check notifications. ${error}${" "}
+        <button type="button" class="link" onClick=${onRetry}>Retry</button>
+    </div>`;
+}
+
+/** Notifications on this device: on or off, and what about. A page of the Settings view of Access (`access-sheet.js`). */
+export function NotificationsPage() {
+    const { info, setInfo, checking, on, busy, failed, loadError, load, problem, enable, disable } =
+        useDeviceNotifications();
     const setPref = (key, value) =>
         attempt(async () => setInfo({ ...info, ...(await api("push/prefs", { [key]: value })) }));
     const test = () =>
@@ -296,7 +346,6 @@ export function NotificationsPage() {
             notify("info", "Test notification sent.");
         });
 
-    const on = Boolean(subscription && subscription.endpoint === info?.endpoint);
     // Servers from before `kinds` show these two switches to the owner alone.
     const owner = isOwner(store.state.me);
     const kinds = info?.kinds ?? { security: owner, folders: owner ? "requests" : false };
@@ -304,9 +353,11 @@ export function NotificationsPage() {
     return html`
         ${problem && html`<div class="error-box small">${problem}</div>`}
         ${
-            !info || subscription === undefined
-                ? html`<${Loader} label="Checking this device" />`
-                : html`<div class="sheet-list">
+            loadError
+                ? html`<${NotificationsUnread} error=${loadError} onRetry=${load} />`
+                : checking
+                  ? html`<${Loader} label="Checking this device" />`
+                  : html`<div class="sheet-list">
                     <div class="extension dialog-setting">
                         <div class="extension-main">
                             <div class="extension-title">This device</div>
@@ -346,10 +397,12 @@ export function NotificationsPage() {
                     </p>`
                 }
                 <div class=${`sheet-list ${!on && !(info.devices > 0) ? "notify-kinds-off" : ""}`}>
-                    ${KINDS.filter(([key]) =>
+                    ${KINDS.filter(([key, , , comes]) =>
                         key === "security"
                             ? kinds.security
-                            : key !== "folders" || kinds.folders !== false,
+                            : key === "folders"
+                              ? kinds.folders !== false
+                              : (comes?.() ?? true),
                     ).map(([key, title, hint]) => {
                         const renewals = key === "folders" && kinds.folders === "renewals";
                         const label = renewals ? "Session renewals" : title;

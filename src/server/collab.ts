@@ -58,6 +58,12 @@ export function chatMentions(text: string, author: string, people: readonly User
     return found;
 }
 
+/** The activity line of an archive. */
+export const ARCHIVED_LINE = "archived the session";
+
+/** The activity line of a restore. A release from before 0.37.0 is not taken over past one. */
+export const RESTORED_LINE = "brought the session back from the archive";
+
 /**
  * Add an activity line to a chat, within a commit: `who` did `text`. The same line from the same person again soon is
  * one line, not many.

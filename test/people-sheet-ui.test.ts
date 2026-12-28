@@ -210,11 +210,13 @@ before(async () => {
     }
 
     // This server's check of git and GitHub answers at once, and runs no program.
-    app = await openApp(scriptedModel(), undefined, undefined, undefined, async () => ({
-        git: true,
-        gh: true,
-        github: true,
-    }));
+    app = await openApp(scriptedModel(), undefined, undefined, undefined, {
+        checkTools: async () => ({
+            git: true,
+            gh: true,
+            github: true,
+        }),
+    });
 
     const session = await newSession(app);
 

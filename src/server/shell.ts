@@ -9,7 +9,6 @@
  * guard asks about waits, as a call of Pi's does, for who is in charge to allow it, or its own person where they are let
  * (`PocketApp.cannotAllow`); anyone who can steer can deny it. A denied command does not run, and Pi is not told of it.
  */
-import { realpathSync } from "node:fs";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
@@ -31,6 +30,7 @@ import type { User } from "./config.ts";
 import { ShellRequestsDoc } from "./docs.ts";
 import { SHELL_ENTRY, type ShellData } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
+import { folders } from "./folders.ts";
 import { workspaceScheme } from "./paths.ts";
 import { ownRequest } from "./requests.ts";
 
@@ -93,7 +93,7 @@ const LIVE_SHELL_STATUSES = ["pending", "running", "waiting", "sleeping", "compl
 export type LiveShellTaskState = "none" | "live" | "uncertain" | "interrupted";
 
 /** Capture a local folder's real path alongside the given path so symlink switches cannot hide an active checkout. */
-function trackedCwds(cwd: string): string[] {
+async function trackedCwds(cwd: string): Promise<string[]> {
     if (cwd === "") {
         return [];
     }
@@ -102,13 +102,9 @@ function trackedCwds(cwd: string): string[] {
         return [cwd];
     }
 
-    try {
-        const real = realpathSync.native(cwd);
+    const real = await folders.read(cwd, "realOr", cwd);
 
-        return real === cwd ? [cwd] : [cwd, real];
-    } catch {
-        return [cwd];
-    }
+    return real === cwd ? [cwd] : [cwd, real];
 }
 
 export class Shell {
@@ -147,10 +143,11 @@ export class Shell {
                             return runtime.commit(() => finished, context);
                         }
 
-                        this.#executingCwds.set(
-                            taskId,
-                            trackedCwds(app.cwdOf(runtime.conversationId)),
-                        );
+                        const cwd = app.cwdOf(runtime.conversationId);
+
+                        // At once as given: a removal of the checkout that starts during the look must see it.
+                        this.#executingCwds.set(taskId, [cwd]);
+                        this.#executingCwds.set(taskId, await trackedCwds(cwd).catch(() => [cwd]));
 
                         const { held, ...input } = task.input;
                         // Set before the command starts: finding it set means a restart cut the command off.
@@ -211,7 +208,13 @@ export class Shell {
                             );
 
                             if ("found" in env && env.found !== undefined) {
-                                this.#executingCwds.set(taskId, trackedCwds(env.found.cwd));
+                                const { cwd: at } = env.found;
+
+                                this.#executingCwds.set(taskId, [cwd, at]);
+                                this.#executingCwds.set(
+                                    taskId,
+                                    await trackedCwds(at).catch(() => [at]),
+                                );
                             }
 
                             if (!permitted()) {
@@ -447,7 +450,6 @@ export class Shell {
             app.requireRunnerAccess(meta, user);
         }
 
-        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
         await app.conversation(id);
         const command = typeof request.command === "string" ? request.command.trim() : "";
 
@@ -472,9 +474,14 @@ export class Shell {
 
         // A start under way counts as a command in this session's folder until it is stored (`#starting`).
         this.#starting.set(id, (this.#starting.get(id) ?? 0) + 1);
-        this.#startingCwds.set(startToken, trackedCwds(app.cwdOf(id)));
+        this.#startingCwds.set(startToken, [app.cwdOf(id)]);
 
         try {
+            // A linked computer's folder has no real path on this one.
+            if (app.runnerOf(id) === undefined) {
+                this.#startingCwds.set(startToken, await trackedCwds(app.cwdOf(id)));
+            }
+
             let held: ShellInput["held"];
 
             if (!app.policy.inCharge(user, app.runnerOf(id) ?? THIS_SERVER) && app.guardOn()) {
@@ -508,7 +515,8 @@ export class Shell {
                     : undefined;
             const taskId = await app.harness.commit(
                 async (tx) => {
-                    await app.requireWorktreeNotReleasedInTx(tx, id);
+                    // A command is no new work for the worker: a release waits for its end (`#inUse`).
+                    await app.requireWorktreeNotReleasedInTx(tx, id, { keepRelease: true });
                     const requests = await tx.doc(ShellRequestsDoc, id);
                     const known = key === undefined ? undefined : requests.items[key];
 

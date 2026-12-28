@@ -543,7 +543,7 @@ describe("a session on another computer", () => {
         );
         assert.doesNotMatch(skills, /team-skill/);
 
-        const names = app.skillCommands(id as never).map((each) => each.name);
+        const names = (await app.skillCommands(id as never)).map((each) => each.name);
 
         assert.ok(names.includes("own-skill") && names.includes("laptop-skill"), String(names));
         assert.ok(!names.includes("team-skill"));
@@ -612,7 +612,7 @@ describe("a session on another computer", () => {
     });
 
     it("asks whether to trust the project, and keeps the answer by computer and path", async () => {
-        const trust = app.projectTrust(id as never, owner(app));
+        const trust = await app.projectTrust(id as never, owner(app));
 
         assert.equal(trust.folder, folder);
         assert.equal(trust.parent, repo);
@@ -623,7 +623,7 @@ describe("a session on another computer", () => {
             ["team-skill"],
         );
 
-        const after = app.setProjectTrust(id as never, owner(app), "trust-parent");
+        const after = await app.setProjectTrust(id as never, owner(app), "trust-parent");
 
         assert.equal(after.trusted, true);
         assert.deepEqual(after.saved, { path: repo, trusted: true });
@@ -637,7 +637,9 @@ describe("a session on another computer", () => {
         const piTrust = join(getAgentDir(), "trust.json");
 
         assert.ok(!existsSync(piTrust) || !readFileSync(piTrust, "utf8").includes(repo));
-        assert.ok(app.skillCommands(id as never).some((each) => each.name === "team-skill"));
+        assert.ok(
+            (await app.skillCommands(id as never)).some((each) => each.name === "team-skill"),
+        );
     });
 
     it("runs a skill there as /skill:name, with its file read there", async () => {

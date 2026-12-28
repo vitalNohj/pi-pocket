@@ -130,6 +130,7 @@ function delivery(kind: Delivery) {
         parentOf: () => undefined,
         runnerOf: () => undefined,
         isBusy: () => false,
+        guardOff: () => false,
         isIsolatedWorkspace: () => false,
         isIsolatedConversation: () => false,
         spend: { check: () => {}, onLimitsChanged: () => () => {} },
@@ -138,6 +139,7 @@ function delivery(kind: Delivery) {
         endedBy: () => undefined,
         pip: { ownerOf: () => undefined },
         policy: { starter: () => user.id },
+        widgetLive: { handoff: () => {} },
         config: {
             subagentModels: [],
             users: [user],
@@ -192,6 +194,10 @@ function delivery(kind: Delivery) {
             },
         }),
     } as unknown as PocketApp;
+
+    Object.assign(app, {
+        workerPrograms: { close: async () => {}, unfinished: () => false },
+    });
     const linked = new LinkedSessions(app);
     const notes = new TurnNotes(app);
     const commands = new Commands(app);

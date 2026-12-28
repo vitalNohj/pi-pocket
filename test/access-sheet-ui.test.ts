@@ -97,11 +97,13 @@ before(async () => {
     }
 
     // This server's check of git and GitHub answers at once, and runs no program.
-    app = await openApp(scriptedModel(), undefined, undefined, undefined, async () => ({
-        git: true,
-        gh: true,
-        github: false,
-    }));
+    app = await openApp(scriptedModel(), undefined, undefined, undefined, {
+        checkTools: async () => ({
+            git: true,
+            gh: true,
+            github: false,
+        }),
+    });
 
     // Three projects, one with two worktrees, each with sessions; eight people chosen for this server.
     for (const name of ["shop", "docs", "tools"]) {

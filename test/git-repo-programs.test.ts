@@ -486,7 +486,7 @@ test("an automatic removal turned off while the repository's filters are read ke
                     throw new Error("Automatic cleanup was turned off.");
                 }
             },
-            canRestore: () => true,
+            canRestore: async () => true,
         }),
         /Automatic cleanup was turned off/,
     );

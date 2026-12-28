@@ -1615,7 +1615,7 @@ export class AccessChanges {
         // What Pi did for them stops, and what they queued goes: nobody is left to answer for it.
         const cleanup = this.#app.stopRevoked(userId);
 
-        this.#app.signOut(userId);
+        const forgotten = this.#app.signOut(userId);
 
         for (const runner of this.#app.config.runners) {
             if (runner.createdBy === userId) {
@@ -1631,7 +1631,6 @@ export class AccessChanges {
         this.#app.pushStore?.removeUser(userId);
         await this.#app.direct.forget(userId);
         this.#app.peopleChanged();
-
-        return cleanup;
+        await Promise.all([cleanup, forgotten]);
     }
 }

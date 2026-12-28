@@ -34,6 +34,7 @@ import {
     type App,
     newSession,
     owner,
+    oldProfile,
     root,
     scriptedModel,
     until,
@@ -964,6 +965,7 @@ export default (_host, web) => {
         },
     });
 
+    await oldProfile(dataDir);
     app = await PocketApp.open({
         dataDir,
         defaultCwd: work,

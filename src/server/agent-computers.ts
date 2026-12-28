@@ -222,7 +222,7 @@ export async function placeFor(
     // No folder named on another computer: where a new session starts there.
     const cwd =
         target === THIS_SERVER
-            ? app.workspace.checkDirectory(folder ?? app.defaultCwd)
+            ? await app.workspace.checkDirectory(folder ?? app.defaultCwd)
             : await app.runners.checkFolder(target, folder ?? "~");
 
     if (target === own && cwd === app.cwdOf(source)) {
