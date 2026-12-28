@@ -106,6 +106,7 @@ type TranscriptSearchResult = {
         limitReason?: RecallControlLimitReason;
         providerWithheld?: boolean;
         providerAttributionIncomplete?: true;
+        retryAttributionEntryId?: number;
         hits: Array<{
             entryId: number;
             role: RecallRole;
@@ -259,7 +260,11 @@ const MAX_INDEXED_PROVIDERS = 1_024;
 const MAX_INDEX_CACHE_CONVERSATIONS = 256;
 const MAX_NEIGHBOR_SEEK_ENTRIES = 256;
 const MAX_INPUT_SUBMISSIONS = 10_000;
-const MAX_INPUT_ATTRIBUTION_CURSORS = 256;
+const MAX_INPUT_ATTRIBUTION_STATES = 256;
+
+type InputAttributionState =
+    | { readonly input: EntryId; readonly cursor: Cursor }
+    | { readonly input: EntryId; readonly answer: EntryId | undefined; readonly tail: number };
 const PERSIST_WATERMARK_DELTA = 64;
 const MAX_TOOL_ARG_VALUE_CHARS = 200;
 const MAX_TOOL_CALL_CHARS = 600;
@@ -966,7 +971,8 @@ export class TranscriptRecall {
     // Linked sessions need the same controls when Recall is off, but must not write the Recall index.
     readonly #linkedControls = new Map<ConversationId, RecallIndexState>();
     readonly #busy = new Map<ConversationId, Promise<void>>();
-    readonly #inputAttributionCursors = new Map<string, Cursor>();
+    readonly #inputAttribution = new Map<string, InputAttributionState>();
+    #attributionRevision = 0;
     #epoch = 0;
 
     constructor(app: PocketApp) {
@@ -985,7 +991,7 @@ export class TranscriptRecall {
         this.#controls.clear();
         this.#linkedControls.clear();
         this.#busy.clear();
-        this.#inputAttributionCursors.clear();
+        this.#inputAttribution.clear();
     }
 
     #isEligibleConversation(id: ConversationId): boolean {
@@ -1048,6 +1054,30 @@ export class TranscriptRecall {
     }
 
     observeCommit(publication: CommitPublication): void {
+        // A new answer can supersede an earlier missing result or be before a saved cursor.
+        // Linked history uses the same attribution when the Recall tools are off.
+        let answered: Set<EntryId> | undefined;
+
+        for (const change of publication.changes) {
+            if (
+                change.type === "submission" &&
+                change.value.type === "input" &&
+                change.value.status === "done"
+            ) {
+                (answered ??= new Set()).add(change.value.entry);
+            }
+        }
+
+        if (answered !== undefined) {
+            this.#attributionRevision++;
+
+            for (const [key, state] of this.#inputAttribution) {
+                if (answered.has(state.input)) {
+                    this.#inputAttribution.delete(key);
+                }
+            }
+        }
+
         if (!this.enabled()) {
             if (this.#controls.size > 0) {
                 this.onDisabled();
@@ -1298,6 +1328,7 @@ export class TranscriptRecall {
         >();
         const answerProviders = new Map<EntryId, string | undefined>();
         const epoch = this.#epoch;
+        const attributionRevision = this.#attributionRevision;
         let remaining = MAX_INPUT_SUBMISSIONS;
 
         return async (entry, messages, fallback) => {
@@ -1312,11 +1343,14 @@ export class TranscriptRecall {
                 submissions.set(entry.conversationId, scan);
             }
 
-            const key = `${String(caller)}:${String(entry.id)}`;
-            const saved = this.#inputAttributionCursors.get(key);
-            let cursor = saved ?? scan.cursor;
-            let complete = scan.complete;
-            let answer = scan.answers.get(entry.id);
+            const key = `${String(caller)}:${String(id)}:${String(entry.id)}`;
+            const saved = this.#inputAttribution.get(key);
+            const resumable = saved !== undefined && "cursor" in saved ? saved.cursor : undefined;
+            const finished =
+                saved !== undefined && "tail" in saved && saved.tail <= tail ? saved : undefined;
+            let cursor = resumable ?? scan.cursor;
+            let complete = scan.complete || finished !== undefined;
+            let answer = scan.answers.get(entry.id) ?? finished?.answer;
             let advanced = false;
 
             // A resumed seek is only for this input. It must not advance the shared scan.
@@ -1334,7 +1368,7 @@ export class TranscriptRecall {
                         record.status === "done" &&
                         Number(record.answer) <= tail
                     ) {
-                        if (saved === undefined && !scan.answers.has(record.entry)) {
+                        if (resumable === undefined && !scan.answers.has(record.entry)) {
                             scan.answers.set(record.entry, record.answer);
                         }
 
@@ -1349,7 +1383,7 @@ export class TranscriptRecall {
                 cursor = page.next;
                 complete = cursor === undefined;
 
-                if (saved === undefined) {
+                if (resumable === undefined) {
                     scan.cursor = cursor;
                     scan.complete = complete;
                 }
@@ -1357,18 +1391,21 @@ export class TranscriptRecall {
 
             const pending = answer === undefined && !complete;
 
-            // A concurrent request or module disable can supersede the cursor read above.
-            if (this.#epoch === epoch && this.#inputAttributionCursors.get(key) === saved) {
-                if (pending && advanced && cursor !== undefined) {
-                    this.#inputAttributionCursors.set(key, cursor);
+            // Do not republish a cache entry after a concurrent update or a module disable.
+            if (
+                this.#epoch === epoch &&
+                this.#attributionRevision === attributionRevision &&
+                this.#inputAttribution.get(key) === saved
+            ) {
+                if (!pending && (finished === undefined || finished.answer !== answer)) {
+                    // Cache the recorded answer ID or the completed miss, never text or a provider decision.
+                    this.#inputAttribution.set(key, { input: entry.id, answer, tail });
+                } else if (pending && advanced && cursor !== undefined) {
+                    this.#inputAttribution.set(key, { input: entry.id, cursor });
+                }
 
-                    if (this.#inputAttributionCursors.size > MAX_INPUT_ATTRIBUTION_CURSORS) {
-                        this.#inputAttributionCursors.delete(
-                            this.#inputAttributionCursors.keys().next().value!,
-                        );
-                    }
-                } else if (!pending) {
-                    this.#inputAttributionCursors.delete(key);
+                if (this.#inputAttribution.size > MAX_INPUT_ATTRIBUTION_STATES) {
+                    this.#inputAttribution.delete(this.#inputAttribution.keys().next().value!);
                 }
             }
 
@@ -2271,12 +2308,6 @@ export class TranscriptRecall {
                 headerParts.push(`snapshotEntryId=${String(pageCeiling)}`);
             }
 
-            if (pendingEntryId !== undefined) {
-                headerParts.push(
-                    `Provider attribution is incomplete. Retry with transcript_read({ entryId: ${String(pendingEntryId)}, before: 0, after: 0 }) to continue verification.`,
-                );
-            }
-
             if (sawProviderWithheld) {
                 headerParts.push(
                     "providerWithheld=true (earlier-provider turns withheld while cross-provider recall is off)",
@@ -2339,6 +2370,23 @@ export class TranscriptRecall {
                 ? `${finalHeader}\n\n${empty}`
                 : `${finalHeader}\n\n${hitLines.join("\n")}`;
 
+        if (pendingEntryId !== undefined) {
+            // The retry hint must not displace any verified hits. Details keep the pointer even when text is full.
+            const entry = String(pendingEntryId);
+
+            for (const notice of [
+                `Provider attribution is incomplete. Retry with transcript_read({ entryId: ${entry}, before: 0, after: 0 }) to continue verification.`,
+                `Attribution incomplete. Retry transcript_read for e#${entry}.`,
+            ]) {
+                const withNotice = `${finalHeader} | ${notice}${inner.slice(finalHeader.length)}`;
+
+                if (defang(withNotice).length <= maxInnerChars) {
+                    inner = withNotice;
+                    break;
+                }
+            }
+        }
+
         if (defang(inner).length > maxInnerChars) {
             inner = fitDefanged(inner, maxInnerChars);
         }
@@ -2359,7 +2407,12 @@ export class TranscriptRecall {
                 ...(nextBeforeEntryId === undefined ? {} : { nextBeforeEntryId }),
                 snapshotEntryId: pageCeiling,
                 ...(sawProviderWithheld ? { providerWithheld: true } : {}),
-                ...(pendingEntryId === undefined ? {} : { providerAttributionIncomplete: true }),
+                ...(pendingEntryId === undefined
+                    ? {}
+                    : {
+                          providerAttributionIncomplete: true,
+                          retryAttributionEntryId: pendingEntryId,
+                      }),
                 hits: included.map((hit) => ({
                     entryId: hit.entryId,
                     role: hit.role,

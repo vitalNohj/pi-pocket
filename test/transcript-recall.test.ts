@@ -805,12 +805,13 @@ test("recall looks up a recent input without paging through all submissions", as
     scan.mock.resetCalls();
     app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: false });
     assert.match((await read("first-page-closed")).text, /RECENT_INPUT/);
-    assert.equal(scan.mock.callCount(), 1);
+    assert.equal(scan.mock.callCount(), 0, "reuse the recorded answer, not the earlier setting");
 });
 
 test("recall retries input attribution past 10,000 newer submissions without returning unverified text", async (t) => {
     const { app, id } = await recallSession(openApps, "recall-input-beyond-scan");
     const input = await app.harness.commit(async (tx) => {
+        const padding = await tx.appendEntry(id, assistantTurn("x".repeat(16_000)));
         const older = await tx.appendEntry(id, assistantTurn("OLDER_VERIFIED_ASSISTANT"));
         const same = await tx.appendEntry(id, userTurn("DEEP_SAME_PROVIDER"));
         const other = await tx.appendEntry(id, userTurn("DEEP_OTHER_PROVIDER"));
@@ -827,6 +828,7 @@ test("recall retries input attribution past 10,000 newer submissions without ret
         await recordAnswer(app, tx, id, sameAnswer.id, filler.id);
 
         return {
+            padding: Number(padding.id),
             older: Number(older.id),
             same: Number(same.id),
             other: Number(other.id),
@@ -896,6 +898,7 @@ test("recall retries input attribution past 10,000 newer submissions without ret
     assert.deepEqual(unanswered.details.entries, []);
     assert.doesNotMatch(unanswered.text, /DEEP_UNANSWERED|retry/i);
 
+    app.transcriptRecall.onDisabled();
     const args = {
         query: "DEEP_SAME_PROVIDER",
         role: "user",
@@ -933,6 +936,93 @@ test("recall retries input attribution past 10,000 newer submissions without ret
     assert.equal(verified.details.providerAttributionIncomplete, true);
     assert.match(verified.text, /retry with transcript_read/i);
     assert.doesNotMatch(verified.text, /DEEP_(SAME_PROVIDER|OTHER_PROVIDER|UNANSWERED)/);
+
+    app.transcriptRecall.onDisabled();
+    const broad = (suffix: string) =>
+        app.transcriptRecall.search(
+            id,
+            { query: "DEEP_SAME_PROVIDER", beforeEntryId: input.other + 1, role: "user" },
+            { turnKey: `deep-broad-${suffix}` },
+        );
+    const retryHint = (entryId: number) => `transcript_read({ entryId: ${String(entryId)},`;
+    const beforeRetry = await broad("first");
+
+    assert.ok(beforeRetry.text.includes(retryHint(input.other)));
+    assert.equal((await read(input.other, "verify-newer")).details.entries.length, 0);
+    // Calls themselves can append to history. Unrelated entries must not lose verified attribution.
+    await appendTurns(app, id, [assistantTurn("Unrelated entry from a later call")]);
+    const afterRetry = await broad("after-newer");
+
+    assert.ok(afterRetry.text.includes(retryHint(input.same)), afterRetry.text);
+    assert.ok(!afterRetry.text.includes(retryHint(input.other)), afterRetry.text);
+    assert.match((await read(input.same, "verify-older")).text, /DEEP_SAME_PROVIDER/);
+    assert.deepEqual(
+        (await broad("final")).details.hits.map((hit) => hit.entryId),
+        [input.same],
+    );
+
+    app.transcriptRecall.onDisabled();
+    const searchArgs = { query: "OLDER_VERIFIED_ASSISTANT", beforeEntryId: input.unanswered + 1 };
+    const wide = await app.transcriptRecall.search(id, searchArgs, { turnKey: "deep-wide" });
+    const budget = 28_000;
+    const available = wide.text.length - 25;
+    const turnKey = "deep-tight";
+    let used = 0;
+
+    app.transcriptRecall.onDisabled();
+
+    for (let page = 0; page < 4; page++) {
+        const result = await app.transcriptRecall.read(
+            id,
+            {
+                entryId: input.padding,
+                before: 0,
+                after: 0,
+                maxChars: Math.min(8_000, budget - available - used),
+            },
+            { turnKey },
+        );
+
+        used += result.text.length;
+    }
+
+    const remaining = budget - used;
+
+    assert.ok(remaining >= available && remaining <= available + 10);
+    const tight = await app.transcriptRecall.search(id, searchArgs, { turnKey });
+
+    assert.deepEqual(
+        tight.details.hits.map((hit) => hit.entryId),
+        [input.older],
+    );
+    assert.equal(tight.details.providerAttributionIncomplete, true);
+    assert.equal(tight.details.retryAttributionEntryId, input.unanswered);
+    assert.ok(tight.text.length <= remaining);
+});
+
+test("recall rechecks a completed attribution miss when that input receives an answer", async () => {
+    const { app, id } = await recallSession(openApps, "recall-input-answered-later");
+
+    await say(app, id, "Start the session.");
+    const input = await app.harness.commit(
+        async (tx) => (await tx.appendEntry(id, userTurn("ANSWERED_LATER"))).id,
+        context,
+    );
+
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: false });
+    const read = (turnKey: string) =>
+        app.transcriptRecall.read(id, { entryId: Number(input), before: 0, after: 0 }, { turnKey });
+
+    const missing = await read("attribution-before-answer");
+
+    assert.equal(missing.details.incomplete, undefined);
+    assert.deepEqual(missing.details.entries, []);
+    await app.harness.commit(async (tx) => {
+        const answer = await tx.appendEntry(id, assistantTurn("Finished on this provider"));
+
+        await recordAnswer(app, tx, id, answer.id, input);
+    }, context);
+    assert.match((await read("attribution-after-answer")).text, /ANSWERED_LATER/);
 });
 
 test("with crossProviderRecall turned off, a provider switch withholds earlier-provider turns until it is on again", async () => {
