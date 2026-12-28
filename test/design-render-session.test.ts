@@ -5960,3 +5960,108 @@ for (const edited of [true, false]) {
         },
     );
 }
+
+// Three edited elements: "First" with p1, "Other" with p2, which the page renames after its edit, and "Third" with p3.
+for (const { name, ids, renamed, cases } of [
+    {
+        name: "whose selectors are whole",
+        ids: ["one", "other"],
+        renamed: "new",
+        cases: [
+            [{ selector: "#one" }, ["First"]],
+            [{ selector: "#new" }, ["Other"]],
+            [{ pid: "p1" }, ["First"]],
+            [{ pid: "p2" }, ["Other"]],
+            [{ selector: "#one", pid: "p1" }, ["First"]],
+            [{ selector: "#new", pid: "p2" }, ["Other"]],
+            // Of two elements: nothing in the page has both, so the names of the last edits count.
+            [{ selector: "#one", pid: "p2" }, ["First"]],
+            [{ selector: "#new", pid: "p1" }, ["First"]],
+        ],
+    },
+    {
+        name: "of which one's whole selector is another one's cut selector",
+        ids: [cutId.slice(0, 499), "other"],
+        renamed: cutId,
+        cases: [
+            [{ selector: `#${cutId}`.slice(0, 500) }, ["First"]],
+            [{ pid: "p1" }, ["First"]],
+            [{ pid: "p2" }, ["Other"]],
+            [{ selector: `#${cutId}`.slice(0, 500), pid: "p1" }, ["First"]],
+            [{ selector: `#${cutId}`.slice(0, 500), pid: "p2" }, ["Other"]],
+            [{ selector: `#${cutId}`.slice(0, 500), pid: "p3" }, ["First"]],
+        ],
+    },
+    {
+        name: "of which two have the same cut selector",
+        ids: [`${cutId}1`, "other"],
+        renamed: `${cutId}2`,
+        cases: [
+            [{ selector: `#${cutId}`.slice(0, 500) }, ["Other", "First"]],
+            [{ pid: "p1" }, ["First"]],
+            [{ pid: "p2" }, ["Other"]],
+            [{ selector: `#${cutId}`.slice(0, 500), pid: "p1" }, ["First"]],
+            [{ selector: `#${cutId}`.slice(0, 500), pid: "p2" }, ["Other"]],
+            [{ selector: `#${cutId}`.slice(0, 500), pid: "p3" }, ["First"]],
+        ],
+    },
+] as {
+    name: string;
+    ids: string[];
+    renamed: string;
+    cases: [Record<string, string>, string[]][];
+}[]) {
+    test(
+        `a revert by selector, pid, or both finds its edits among elements ${name}`,
+        { skip: findBrowser() === undefined, timeout: 60_000 },
+        async () => {
+            const path = "c/" + session + "/render/sessions";
+            const id = "names-table";
+            const content = `<!doctype html><body><p id="${ids[0]}" data-pid="p1">First</p><p id="${ids[1]}" data-pid="p2">Other</p><p id="third" data-pid="p3">Third</p><script>
+                const other = document.getElementById("${ids[1]}");
+                new MutationObserver((_, observer) => {
+                    observer.disconnect();
+                    other.id = "${renamed}";
+                }).observe(other, { childList: true });
+            </script></body>`;
+
+            await publishDesign(app, session, { id, title: "Names", content });
+
+            for (const [ref, found] of cases) {
+                const created = await call("owner", path, { id, viewport: "mobile" });
+
+                assert.equal(created.status, 200);
+                const sid = path + "/" + created.data!.sessionId;
+
+                const edit = async (body: Record<string, unknown>) => {
+                    const answer = await call("owner", sid + "/commands", {
+                        type: "edit-text",
+                        ...body,
+                    });
+
+                    assert.equal(answer.status, 200);
+
+                    return answer.data!.result;
+                };
+
+                try {
+                    await edit({ enabled: true });
+
+                    for (const pid of ["p1", "p2", "p3"]) {
+                        await edit({ pid, text: "Changed" });
+                    }
+
+                    const { items } = await edit({ ...ref, revert: true });
+
+                    assert.deepEqual(
+                        items.map((item: any) => item.after),
+                        found,
+                        `${ref.selector?.slice(0, 8)} (${ref.selector?.length}) ${ref.pid}`,
+                    );
+                } finally {
+                    await call("owner", sid, undefined, "DELETE");
+                }
+            }
+        },
+    );
+}

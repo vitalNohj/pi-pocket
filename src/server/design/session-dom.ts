@@ -618,9 +618,12 @@ ${DOM_HELPERS_SOURCE}
             ? doc.querySelector(input.selector)
             : null;
 
-    return [...(globalThis.pocketEdits ?? [])]
-        .filter(([el]) => el.isConnected)
-        .map(([el, { id }]) => ({ id, found: one && el === one, target: targetOf(el) }));
+    return {
+        one: one && targetOf(one),
+        edits: [...(globalThis.pocketEdits ?? [])]
+            .filter(([el]) => el.isConnected)
+            .map(([el, { id }]) => ({ id, isOne: el === one, target: targetOf(el) })),
+    };
 })`;
 
 const REVERT_TEXT_SCRIPT = String.raw`((input) => {
@@ -1125,24 +1128,29 @@ export async function applyTextEditInPage(
 
 /**
  * The ids of the edits whose elements are in the page, each with whether the element has all the names of `ref` now. A
- * selector that finds one element is of that one only. Else it is of each element whose target gives it: it can be cut.
+ * selector that finds one element, which has the pid if one is given, is of that one only. Else it is of each element
+ * whose target gives it: it can be cut.
  */
 export async function editsInPage(
     page: DesignPage,
     ref: { selector?: string | undefined; pid?: string | undefined },
 ): Promise<Map<string, boolean>> {
-    const raw = await page.evaluateIsolated(`(${EDITS_IN_PAGE_SCRIPT})(${JSON.stringify(ref)})`);
+    const raw = (await page.evaluateIsolated(
+        `(${EDITS_IN_PAGE_SCRIPT})(${JSON.stringify(ref)})`,
+    )) as { one?: unknown; edits?: unknown } | undefined;
+    const hasPid = (target: DesignTarget | null) =>
+        ref.pid === undefined || target?.pid === ref.pid;
+    const one = sanitizeTarget(raw?.one);
+    const onlyOne = one !== null && hasPid(one);
     const edits = new Map<string, boolean>();
 
-    for (const each of Array.isArray(raw) ? (raw as Record<string, unknown>[]) : []) {
+    for (const each of Array.isArray(raw?.edits) ? (raw.edits as Record<string, unknown>[]) : []) {
         const target = sanitizeTarget(each.target);
+        const hasSelector =
+            ref.selector === undefined ||
+            (onlyOne ? each.isOne === true : target?.selector === ref.selector);
 
-        edits.set(
-            String(each.id),
-            (ref.selector === undefined ||
-                (each.found ?? target?.selector === ref.selector) === true) &&
-                (ref.pid === undefined || target?.pid === ref.pid),
-        );
+        edits.set(String(each.id), hasSelector && hasPid(target));
     }
 
     return edits;
