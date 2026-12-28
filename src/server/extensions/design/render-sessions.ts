@@ -38,6 +38,7 @@ import {
 } from "../../design/render.ts";
 import {
     applyTextEditInPage,
+    editsInPage,
     deliverBridgeReply,
     gotoInPage,
     installSessionBridge,
@@ -630,14 +631,17 @@ function parseTextRef(web: RenderErrors, command: string, body: Readonly<Record<
 
 /**
  * The ids of the edits that a revert means, the newest first: an edit of a block holds the edits before it of what is
- * in the block. An edit's own id is what the page finds its element by; a request has only the names that the last edit
- * of an element gave. With a selector and a pid, it means the edits that have both. If none has, the selector wins, and
- * the pid counts only when no edit has the selector, as when an element is looked for. All that match are meant: a pid
- * is also that of what is in its element, and a long selector is cut. With no name, it means every edit.
+ * in the block. An edit's own id is what the page finds its element by; a request has only names, and the page can
+ * change those at any time. So `inPage` comes first, from `editsInPage`: the edits whose elements have all the names of
+ * the request now, and those that are not in the page and had all of them at their last edit. If no element in the page
+ * has them, the names of the last edits count: the edits that have both names, else the selector, else the pid. All
+ * that match are meant: a pid is also that of what is in its element, and a long selector is cut. With no name, it
+ * means every edit.
  */
 export function editsToRevert(
     edits: ReadonlyMap<string, { selector: string; pid?: string }>,
     { selector, pid }: { selector?: string | undefined; pid?: string | undefined },
+    inPage: ReadonlyMap<string, boolean> = new Map(),
 ): string[] {
     const all = [...edits].reverse();
     const ids = (matches: (edit: { selector: string; pid?: string }) => boolean) =>
@@ -650,6 +654,12 @@ export function editsToRevert(
     const bySelector = selector === undefined ? [] : ids((edit) => edit.selector === selector);
     const byPid = pid === undefined ? [] : ids((edit) => edit.pid === pid);
     const byBoth = bySelector.filter((id) => byPid.includes(id));
+
+    if (all.some(([id]) => inPage.get(id))) {
+        const byAll = selector === undefined ? byPid : pid === undefined ? bySelector : byBoth;
+
+        return ids(() => true).filter((id) => inPage.get(id) ?? byAll.includes(id));
+    }
 
     return [byBoth, bySelector, byPid].find((found) => found.length > 0) ?? [];
 }
@@ -2598,10 +2608,12 @@ export class RenderSession {
 
         if (body.revert === true) {
             const reverted: Array<{ target: DesignTarget; before: string; after: string }> = [];
+            const ref = { selector, pid };
+            const inPage = await editsInPage(this.#handle.page, ref);
 
             this.#unpublishedMutation = true;
 
-            for (const key of editsToRevert(this.#textOverrides, { selector, pid })) {
+            for (const key of editsToRevert(this.#textOverrides, ref, inPage)) {
                 const outcome = await revertTextEditInPage(this.#handle.page, {
                     editId: key,
                 });

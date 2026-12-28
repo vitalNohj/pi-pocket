@@ -609,6 +609,20 @@ ${DOM_HELPERS_SOURCE}
     };
 })`;
 
+const EDITS_IN_PAGE_SCRIPT = String.raw`((input) => {
+    "use strict";
+${DOM_HELPERS_SOURCE}
+
+    const found =
+        typeof input.selector === "string" && unique(input.selector)
+            ? doc.querySelector(input.selector)
+            : null;
+
+    return [...(globalThis.pocketEdits ?? [])]
+        .filter(([el]) => el.isConnected)
+        .map(([el, { id }]) => ({ id, found: el === found, target: targetOf(el) }));
+})`;
+
 const REVERT_TEXT_SCRIPT = String.raw`((input) => {
     "use strict";
 ${DOM_HELPERS_SOURCE}
@@ -1107,6 +1121,32 @@ export async function applyTextEditInPage(
         originalText: typeof raw.originalText === "string" ? raw.originalText : "",
         scroll: cleanPoint(raw.scroll),
     };
+}
+
+/**
+ * The ids of the edits whose elements are in the page, each with whether the element has all the names of `ref` now: it
+ * is the only one that the selector finds, or the selector is the one that a target of it gives, which can be cut.
+ */
+export async function editsInPage(
+    page: DesignPage,
+    ref: { selector?: string | undefined; pid?: string | undefined },
+): Promise<Map<string, boolean>> {
+    const raw = await page.evaluateIsolated(`(${EDITS_IN_PAGE_SCRIPT})(${JSON.stringify(ref)})`);
+    const edits = new Map<string, boolean>();
+
+    for (const each of Array.isArray(raw) ? (raw as Record<string, unknown>[]) : []) {
+        const target = sanitizeTarget(each.target);
+
+        edits.set(
+            String(each.id),
+            (ref.selector === undefined ||
+                each.found === true ||
+                target?.selector === ref.selector) &&
+                (ref.pid === undefined || target?.pid === ref.pid),
+        );
+    }
+
+    return edits;
 }
 
 export async function revertTextEditInPage(

@@ -5771,3 +5771,133 @@ test("a revert finds its edits by selector and pid", () => {
         assert.deepEqual(editsToRevert(edits, ref), found, JSON.stringify(ref));
     }
 });
+
+const cutId = "x".repeat(600);
+
+// After each edit, the page gives the edited element the next of `names`: an id and a pid.
+for (const { name, names, edits, revert, left = [] } of [
+    {
+        name: "after the edit",
+        names: [["heading", "p2"]],
+        edits: ["#title"],
+        revert: [{ selector: "#heading" }, { pid: "p2" }, { selector: "#heading", pid: "p2" }],
+    },
+    {
+        name: "after the edit, by the name that the edit gave",
+        names: [["heading", "p2"]],
+        edits: ["#title"],
+        revert: [{ selector: "#title" }, { pid: "p1" }, { selector: "#title", pid: "p1" }],
+    },
+    {
+        name: "and renamed back",
+        names: [
+            ["heading", "p2"],
+            ["title", "p1"],
+        ],
+        edits: ["#title", "#heading"],
+        revert: [{ selector: "#title" }, { pid: "p1" }, { selector: "#title", pid: "p1" }],
+    },
+    {
+        name: "to an id that is too long to keep whole",
+        names: [[cutId, "p2"]],
+        edits: ["#title"],
+        revert: [{ selector: `#${cutId}`.slice(0, 500) }],
+    },
+    {
+        name: "while a new element that is edited too has its old name",
+        names: [["heading", "p2", "new"]],
+        edits: ["#title", "#title"],
+        revert: [{ selector: "#title" }, { pid: "p1" }, { selector: "#title", pid: "p1" }],
+        left: ["First"],
+    },
+] as {
+    name: string;
+    names: string[][];
+    edits: string[];
+    revert: Record<string, string>[];
+    left?: string[];
+}[]) {
+    test(
+        `a revert finds an edited element that the page renamed ${name}`,
+        { skip: findBrowser() === undefined, timeout: 60_000 },
+        async () => {
+            const path = "c/" + session + "/render/sessions";
+            const id = "live-names";
+            const content = `<!doctype html><body><p id="title" data-pid="p1">First</p><script>
+                const title = document.getElementById("title");
+                const names = ${JSON.stringify(names)};
+                new MutationObserver(() => {
+                    const [id, pid, more] = names.shift() ?? [];
+                    if (id === undefined) return;
+                    title.id = id;
+                    title.dataset.pid = pid;
+                    if (more) title.insertAdjacentHTML("afterend", '<p id="title" data-pid="p1">Second</p>');
+                }).observe(title, { childList: true });
+            </script></body>`;
+
+            await publishDesign(app, session, { id, title: "Live names", content });
+
+            for (const ref of revert) {
+                const created = await call("owner", path, { id, viewport: "mobile" });
+
+                assert.equal(created.status, 200);
+                const sid = path + "/" + created.data!.sessionId;
+
+                const edit = async (body: Record<string, unknown>) => {
+                    const answer = await call("owner", sid + "/commands", {
+                        type: "edit-text",
+                        ...body,
+                    });
+
+                    assert.equal(answer.status, 200);
+
+                    return answer.data!.result;
+                };
+
+                const texts = (result: any) => result.items.map((item: any) => item.after);
+
+                try {
+                    await edit({ enabled: true });
+
+                    for (const selector of edits) {
+                        await edit({ selector, text: "Changed" });
+                    }
+
+                    assert.deepEqual(
+                        texts(await edit({ ...ref, revert: true })),
+                        [left.length > 0 ? "Second" : "First"],
+                        JSON.stringify(ref).slice(0, 80),
+                    );
+                    assert.deepEqual(texts(await edit({ revert: true })), left);
+                } finally {
+                    await call("owner", sid, undefined, "DELETE");
+                }
+            }
+        },
+    );
+}
+
+test("a revert asks for the names in the page first, then for those of the last edit", () => {
+    const edits = new Map([
+        ["old", { selector: "#one", pid: "p1" }],
+        ["held", { selector: "p > a", pid: "p1" }],
+        ["new", { selector: "#two", pid: "p2" }],
+    ]);
+
+    for (const [ref, inPage, found] of [
+        [{ selector: "#one" }, { old: false, new: true }, ["new"]],
+        [{ selector: "#one", pid: "p1" }, { old: false, new: true }, ["new"]],
+        // What an edit around it took out of the page has only its old names.
+        [{ pid: "p1" }, { old: true, new: false }, ["held", "old"]],
+        [{ selector: "p", pid: "p1" }, { old: true, new: false }, ["old"]],
+        // Nothing in the page has the name now.
+        [{ selector: "#one" }, { old: false, new: false }, ["old"]],
+        [{}, { old: false, new: true }, ["new", "held", "old"]],
+    ] as const) {
+        assert.deepEqual(
+            editsToRevert(edits, ref, new Map(Object.entries(inPage))),
+            found,
+            JSON.stringify(ref),
+        );
+    }
+});
