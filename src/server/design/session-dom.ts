@@ -671,20 +671,9 @@ ${DOM_HELPERS_SOURCE}
 
     const elementsOf = (node) => (isEl(node) ? [node, ...node.querySelectorAll("*")] : []);
 
-    // The page, or the revert of another edit, can have put the node in another place in the page, or in an element that
-    // another edit gives back. That place keeps it: this one gets a copy, without the names that must find the node
-    // itself. An edit inside it is then of both, until one of them is edited again.
-    const nodeFor = (el, node) => {
-        const isElsewhere = node.isConnected
-            ? !el.contains(node)
-            : [...edits.values()].some((each) =>
-                  each.nodes.some((other) => other !== node && other.contains(node)),
-              );
-
-        if (!isElsewhere) {
-            return node;
-        }
-
+    // A copy has nothing of the node itself: not the names that must find it, and for an edit inside it, copies of what
+    // that edit gives back. Such an edit is then of both, until one of them is edited again.
+    const copyOf = (node, within = []) => {
         const copy = node.cloneNode(true);
         const copies = elementsOf(copy);
 
@@ -695,12 +684,29 @@ ${DOM_HELPERS_SOURCE}
         }
 
         elementsOf(node).forEach((each, index) => {
-            if (edits.has(each)) {
-                edits.set(copies[index], edits.get(each));
+            const edit = edits.get(each);
+
+            // The page can put an element in what was in it.
+            if (edit && !within.includes(each)) {
+                const nodes = edit.nodes.map((saved) => copyOf(saved, [...within, each]));
+
+                edits.set(copies[index], { id: edit.id, nodes });
             }
         });
 
         return copy;
+    };
+
+    // The page, or the revert of another edit, can have put the node in another place in the page, or in an element that
+    // another edit gives back. That place keeps it, and this one gets a copy.
+    const nodeFor = (el, node) => {
+        const isElsewhere = node.isConnected
+            ? !el.contains(node)
+            : [...edits.values()].some((each) =>
+                  each.nodes.some((other) => other !== node && other.contains(node)),
+              );
+
+        return isElsewhere ? copyOf(node) : node;
     };
 
     const [el] = inPage[0];

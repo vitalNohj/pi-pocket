@@ -5784,6 +5784,65 @@ new MutationObserver((_, seen) => {
     });
 }
 
+for (const first of ["#a > a", "#b > a"]) {
+    test(
+        "a link keeps what was in it when it and its copy are reverted, first " + first,
+        { skip: findBrowser() === undefined, timeout: 30_000 },
+        async () => {
+            const id = "copied-link";
+            const path = "c/" + session + "/render/sessions";
+            const content = `<!doctype html><body><p id="a">Read <a href="#more">the <strong id="chapter">guide</strong></a></p><p id="b">See </p><script>
+const link = document.querySelector("a");
+new MutationObserver((_, seen) => {
+    seen.disconnect();
+    document.querySelector("#b").append(link);
+}).observe(document.querySelector("#a"), { childList: true });
+</script></body>`;
+
+            await publishDesign(app, session, { id, title: "Copied link", content });
+            const created = await call("owner", path, { id, viewport: "mobile" });
+
+            assert.equal(created.status, 200);
+            const sid = path + "/" + created.data!.sessionId;
+
+            const edit = async (body: Record<string, unknown>) => {
+                const answer = await call("owner", sid + "/commands", {
+                    type: "edit-text",
+                    ...body,
+                });
+
+                assert.equal(answer.status, 200, JSON.stringify(body));
+
+                return answer.data!.result;
+            };
+
+            const revert = async (selector: string) =>
+                (await edit({ selector, revert: true })).items.at(-1).target.html as string;
+
+            try {
+                await edit({ enabled: true });
+                await edit({ selector: "#a > a", text: "the book" });
+                await edit({ selector: "#a", text: "Plain" });
+                await edit({ selector: "#b", text: "Plain" });
+                await revert("#a");
+                await revert("#b");
+                await edit({ selector: "#b > a", text: "the film" });
+                const html: Record<string, string> = {};
+
+                for (const selector of [first, first === "#a > a" ? "#b > a" : "#a > a"]) {
+                    html[selector] = await revert(selector);
+                }
+
+                // The link itself is in the first paragraph, and the copy is in the second.
+                assert.match(html["#a > a"]!, /the <strong id="chapter">guide<\/strong>/);
+                assert.match(html["#b > a"]!, /the <strong>guide<\/strong>/);
+            } finally {
+                await call("owner", sid, undefined, "DELETE");
+            }
+        },
+    );
+}
+
 test(
     "a link and its paragraph with one pid both come back, whichever is reverted first",
     { skip: findBrowser() === undefined, timeout: 30_000 },
