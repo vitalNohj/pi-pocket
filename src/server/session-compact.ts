@@ -683,6 +683,10 @@ function joinedLength(parts: readonly { text: string }[]): number {
     return len;
 }
 
+function omissionMarker(count: number): string {
+    return `[... ${String(count)} ${count === 1 ? "turn" : "turns"} omitted to fit summarizer context budget ...]`;
+}
+
 /** Collapse contiguous dropped indices into structural omission markers on whole-turn boundaries. */
 function joinWithOmissions(parts: readonly SerializedPart[], dropped: ReadonlySet<number>): string {
     const out: string[] = [];
@@ -690,9 +694,7 @@ function joinWithOmissions(parts: readonly SerializedPart[], dropped: ReadonlySe
 
     const flushSkipped = () => {
         if (skipped > 0) {
-            out.push(
-                `[... ${String(skipped)} ${skipped === 1 ? "turn" : "turns"} omitted to fit summarizer context budget ...]`,
-            );
+            out.push(omissionMarker(skipped));
             skipped = 0;
         }
     };
@@ -710,6 +712,34 @@ function joinWithOmissions(parts: readonly SerializedPart[], dropped: ReadonlySe
     flushSkipped();
 
     return out.join("\n\n");
+}
+
+/** Track the length of `joinWithOmissions` without rebuilding the text after each drop. */
+function trackOmissionLength(parts: readonly SerializedPart[], dropped: Set<number>) {
+    const runLengthAtEdge = new Uint32Array(parts.length + 2);
+    let chars = joinedLength(parts);
+
+    return (index: number): number => {
+        // A part not yet dropped can only see the ends of adjacent runs. The outer slots are zero.
+        const at = index + 1;
+        const left = runLengthAtEdge[at - 1]!;
+        const right = runLengthAtEdge[at + 1]!;
+        const count = left + right + 1;
+
+        dropped.add(index);
+        runLengthAtEdge[at - left] = count;
+        runLengthAtEdge[at + right] = count;
+        chars += omissionMarker(count).length - parts[index]!.text.length;
+
+        // Each merged marker removes one output item and its two-character separator.
+        for (const old of [left, right]) {
+            if (old > 0) {
+                chars -= omissionMarker(old).length + 2;
+            }
+        }
+
+        return chars;
+    };
 }
 
 /**
@@ -797,6 +827,7 @@ function compressParts(
 
     // Pass 3a: drop middle non-human turns in priority order before touching human prose.
     const dropped = new Set<number>();
+    const drop = trackOmissionLength(parts, dropped);
     const tailStart = Math.max(1, parts.length - PROTECTED_TAIL_PARTS);
     const dropOrder: readonly PartKind[] = [
         "tool_ok",
@@ -812,9 +843,7 @@ function compressParts(
                 continue;
             }
 
-            dropped.add(i);
-
-            if (joinWithOmissions(parts, dropped).length <= max) {
+            if (drop(i) <= max) {
                 return { serialized: joinWithOmissions(parts, dropped), parts, dropped };
             }
         }
@@ -828,7 +857,7 @@ function compressParts(
         if (skippedRun > 0) {
             surviving.push({
                 kind: "assistant",
-                text: `[... ${String(skippedRun)} ${skippedRun === 1 ? "turn" : "turns"} omitted to fit summarizer context budget ...]`,
+                text: omissionMarker(skippedRun),
             });
             skippedRun = 0;
         }
@@ -859,11 +888,10 @@ function compressParts(
         firstUser >= 0 ? firstUser : 0,
     );
     const finalDropped = new Set<number>();
+    const dropTrimmed = trackOmissionLength(trimmed, finalDropped);
 
     for (let i = keepHeadUntil + 1; i < trimmed.length - 2; i++) {
-        finalDropped.add(i);
-
-        if (joinWithOmissions(trimmed, finalDropped).length <= max) {
+        if (dropTrimmed(i) <= max) {
             break;
         }
     }
