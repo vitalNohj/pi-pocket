@@ -262,19 +262,19 @@ function Options({ kind, pick, count, onCancel, children }) {
     );
 }
 
-function wordHits(line, query) {
+export function wordHits(line, query) {
     const lower = line.toLowerCase();
-    const hits = [];
+    const hits = new Set();
 
-    for (const word of query.toLowerCase().split(/\s+/).filter(Boolean)) {
+    for (const word of new Set(query.toLowerCase().split(/\s+/).filter(Boolean))) {
         for (let at = lower.indexOf(word); at !== -1; at = lower.indexOf(word, at + word.length)) {
             for (let index = at; index < at + word.length; index++) {
-                hits.push(index);
+                hits.add(index);
             }
         }
     }
 
-    return hits;
+    return [...hits];
 }
 
 /** Sent messages longer than this are not kept for ↑: a long paste would crowd out the rest. */

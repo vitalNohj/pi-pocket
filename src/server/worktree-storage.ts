@@ -1573,8 +1573,8 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
 
     const allowCreate = input.allowCreateExternalRoot ?? true;
 
-    if (input.overrideDir !== undefined && input.overrideDir.trim() !== "") {
-        const rawOverride = input.overrideDir.trim();
+    if (input.overrideDir !== undefined && input.overrideDir !== "") {
+        const rawOverride = input.overrideDir;
 
         if (
             rawOverride.includes("\0") ||

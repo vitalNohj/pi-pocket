@@ -52,7 +52,7 @@ export interface Options {
 
 export function parseArgs(argv: string[]): Options {
     const envAccess = process.env.PI_POCKET_ACCESS;
-    const envWorktrees = process.env.PI_POCKET_WORKTREES_DIR?.trim();
+    const envWorktrees = process.env.PI_POCKET_WORKTREES_DIR;
     const options: Options = {
         access: isAccessMode(envAccess) ? envAccess : undefined,
         yes: false,
@@ -115,7 +115,7 @@ export function parseArgs(argv: string[]): Options {
         } else if (arg === "--data") {
             options.data = resolve(value());
         } else if (arg === "--worktrees") {
-            const dir = value().trim();
+            const dir = value();
 
             if (dir === "") {
                 fail("--worktrees needs a folder path");

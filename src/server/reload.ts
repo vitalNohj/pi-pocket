@@ -1454,13 +1454,11 @@ export function watchTree(
             pending.add(name === null ? "" : normalize(name.toString()));
             clearTimeout(timer);
             timer = setTimeout(settle, 200);
-        });
+        }).on("error", (error) =>
+            warn(`Changes under ${directory} will not reload: ${describe(error)}`),
+        );
 
     watcher = start();
-
-    watcher.on("error", (error) =>
-        warn(`Changes under ${directory} will not reload: ${describe(error)}`),
-    );
 
     return () => {
         clearTimeout(timer);

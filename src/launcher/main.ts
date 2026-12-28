@@ -614,7 +614,6 @@ function startServer(first: boolean): void {
         options.cwd,
         "--data",
         options.data,
-        ...(options.worktreesDir === undefined ? [] : ["--worktrees", options.worktreesDir]),
     ];
 
     if (first && options.rotateToken) {
@@ -646,7 +645,8 @@ function startServer(first: boolean): void {
             PI_POCKET_USER_UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE,
             // The socket goes as `--socket` when it is used; `--desktop` drops the variable, so the server must too.
             PI_POCKET_SOCKET: undefined,
-            PI_POCKET_WORKTREES_DIR: undefined,
+            // A rollback server can ignore an unknown environment setting, but not an unknown flag.
+            PI_POCKET_WORKTREES_DIR: options.worktreesDir,
         },
     });
     /** This start said it was ready: a stop after that is not a new version that cannot start. */
