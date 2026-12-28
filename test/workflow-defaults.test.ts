@@ -141,6 +141,8 @@ test("an existing profile that explicitly enabled tool search keeps it on, with 
     const token = "isolated-tool-search-token";
     const saved = JSON.stringify({
         version: 1,
+        // The access rules of the fork, and what `openApp` gives the owner of a test: with these it writes nothing.
+        access: 1,
         ownerToken: token,
         users: [
             {
@@ -149,6 +151,8 @@ test("an existing profile that explicitly enabled tool search keeps it on, with 
                 role: "owner",
                 tokenHash: createHash("sha256").update(token).digest("hex"),
                 createdAt: 1,
+                approvalDays: 0,
+                setupDismissed: true,
             },
         ],
         enabledExtensions: ["tool-search.ts"],
@@ -177,6 +181,8 @@ test("an existing profile that explicitly disabled tool search keeps it off", as
     const token = "isolated-tool-search-off-token";
     const saved = JSON.stringify({
         version: 1,
+        // The access rules of the fork, and what `openApp` gives the owner of a test: with these it writes nothing.
+        access: 1,
         ownerToken: token,
         users: [
             {
@@ -185,6 +191,8 @@ test("an existing profile that explicitly disabled tool search keeps it off", as
                 role: "owner",
                 tokenHash: createHash("sha256").update(token).digest("hex"),
                 createdAt: 1,
+                approvalDays: 0,
+                setupDismissed: true,
             },
         ],
         disabledExtensions: ["tool-search.ts"],

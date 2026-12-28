@@ -106,6 +106,8 @@ const route: FauxResponseStep = (request) => {
 
 let app: App;
 let server: Server;
+/** The polls the server got (`GET /api/poll`). */
+let polls = 0;
 let browsers: Browsers;
 let page: BrowserPage;
 let base = "";
@@ -380,9 +382,19 @@ before(async () => {
         '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Viewport test</title><h1>Viewport test</h1>',
     );
     app = await openApp(scriptedModel(route));
-    server = createServer(
-        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-    );
+    const handle = createHandler({
+        app,
+        listen: { host: "127.0.0.1", port: 0 },
+        restart: () => {},
+    });
+
+    server = createServer((request, response) => {
+        if (request.url?.startsWith("/api/poll?")) {
+            polls++;
+        }
+
+        return handle(request, response);
+    });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     browsers = new Browsers({
@@ -1848,7 +1860,14 @@ test(
         `);
 
         assert.deepEqual(layout.nav, ["sessions", "activity", "tools", "account"]);
-        assert.deepEqual(layout.quick, ["files", "changes", "find"]);
+        assert.deepEqual(layout.quick, [
+            "files",
+            "changes",
+            "browser",
+            "artifacts",
+            "find",
+            "peeks",
+        ]);
         assert.equal(Math.round(layout.menu.width), 360, "a 360 px dropdown");
         assert.equal(
             Math.round(layout.menu.top),
@@ -1863,7 +1882,7 @@ test(
         assert.ok(layout.modal);
         assert.equal(await paneWidth(), closed, "the open menu takes no width from the chat");
         await clickNavigation(page, { selector: ".nav-menu .menu-all" });
-        assert.ok(await page.waitFor({ selector: '.place[data-place="artifacts"]' }));
+        assert.ok(await page.waitFor({ selector: '.place[data-place="branch"]' }));
         await page.press("Escape");
         await reach({ sheet: "menu" }, "one step back to the session menu");
         await until(
@@ -1933,23 +1952,23 @@ test(
                     }));
             `);
 
-        // 0.36's phone list: 44 px search and tabs under a 40 px head, and 44 px rows at the default density ("Keep a
-        // full tap"). The rail floats over the bottom edge, with 48 px places.
+        // 0.37's phone list: the pins' strip (65 px), then the head, search, and tabs, and 48 px rows. The rail lies along
+        // the bottom edge, with 48 px places.
         assert.deepEqual(
             (await boxes(".home-list .session-row > .session"))[0],
-            [12, 212, 366, 44],
+            [12, 275, 366, 48],
         );
         assert.deepEqual(await boxes(".mobile-rail .rail-place"), [
-            [15, 783, 70, 48],
-            [87, 783, 70, 48],
-            [160, 783, 70, 48],
-            [232, 783, 70, 48],
-            [305, 783, 70, 48],
+            [6, 794, 74, 48],
+            [82, 794, 74, 48],
+            [158, 794, 74, 48],
+            [234, 794, 74, 48],
+            [310, 794, 74, 48],
         ]);
         await goTo(first);
         await reach({ path: `/s/${first}` }, "the session");
         assert.ok(await page.waitFor({ selector: '.topbar [aria-label="Menu"]' }));
-        assert.deepEqual(await boxes('.topbar [aria-label="Menu"]'), [[338, 8, 44, 44]]);
+        assert.deepEqual(await boxes('.topbar [aria-label="Menu"]'), [[342, 2, 44, 44]]);
         assert.equal(
             await inPage<string>(
                 `return JSON.stringify(document.querySelector('.topbar [aria-label="Menu"]').innerText.trim())`,
@@ -3565,16 +3584,16 @@ test("a switch sent while the polling session starts again goes to the new one",
             20_000,
         );
         await polling.evaluate(`localStorage.setItem("pocket.transport", "poll:" + Date.now())`);
+        // Counted by the server: a page's own list of requests is full once the app has loaded its files.
+        polls = 0;
         await polling.navigate(`${host}/s/${first}`);
         await until(
             async () =>
+                polls > 0 &&
                 (await inPolling<boolean>(`
                 const { store } = await import("/store.js");
 
-                const polled = performance.getEntriesByType("resource")
-                    .some((each) => each.name.includes("/api/poll?"));
-
-                return JSON.stringify(store.state.connection === "open" && polled &&
+                return JSON.stringify(store.state.connection === "open" &&
                     store.state.view.conversation?.id === ${Number(first)});
             `)) === true,
             "the session, polled",
@@ -4739,7 +4758,15 @@ async function checkTops(
             const list = await top(run, ".home-list > .sessions", ".sessions-name");
 
             assert.equal(list.mark, homeScreen ? "ios" : null, `${where}: the page's mark`);
-            assert.equal(list.pad, inset + room + 14, `${where}: the list's room at the top`);
+            // The pins' strip is over the list, so the room is the strip's.
+            assert.equal(
+                await run<number>(
+                    `return parseFloat(getComputedStyle(document.querySelector(".home-list > .drawer-pins")).paddingTop)`,
+                ),
+                inset + room + 10,
+                `${where}: the strip's room at the top`,
+            );
+            assert.equal(list.pad, 12, `${where}: the list's room under the strip`);
             assert.ok(list.title >= inset + room, `${where}: the list's name is at ${list.title}`);
 
             await run(`(await import("/store.js")).navigate(${Number(first)})`);
