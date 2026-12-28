@@ -65,6 +65,8 @@ export interface EditTextDomResult {
 
 export interface RevertTextDomResult {
     reverted: boolean;
+    /** It is not in the page while an edit around it stands: it can be reverted after that one. */
+    held: boolean;
     target: DesignTarget | null;
     textBlock: DesignTextBlock | null;
     before: string;
@@ -580,21 +582,25 @@ ${DOM_HELPERS_SOURCE}
     const originalText = String(el.textContent ?? "");
     const before = squash(originalText);
 
-    // What a revert puts back. The page cannot see it: it is in this world's own globals, which go with the document.
-    const kept = (globalThis.pocketEdited ??= new WeakMap());
+    // What a revert puts back, and the selectors that the edits of it were known by. The page cannot see it: it is in
+    // this world's own globals, which go with the document.
+    const edits = (globalThis.pocketEdits ??= new Map());
 
-    if (!kept.has(el)) {
-        kept.set(el, [...el.childNodes]);
+    if (!edits.has(el)) {
+        edits.set(el, { nodes: [...el.childNodes], selectors: new Set() });
     }
 
     // Plain-text update only — never innerHTML.
     el.textContent = input.text;
 
     const after = squash(el.textContent);
+    const target = targetOf(el);
+
+    edits.get(el).selectors.add(target.selector);
 
     return {
         status: "ok",
-        target: targetOf(el),
+        target,
         textBlock: textBlockOf(el),
         before,
         after,
@@ -607,11 +613,23 @@ const REVERT_TEXT_SCRIPT = String.raw`((input) => {
     "use strict";
 ${DOM_HELPERS_SOURCE}
 
-    const el = findElement({ selector: input.selector, pid: input.pid });
+    // The element itself: another one can have its selector or its pid now.
+    const edits = globalThis.pocketEdits ?? new Map();
+    const [el, edit] = [...edits].find(([, each]) => each.selectors.has(input.selector)) ?? [];
+    // An edit around it took it out of the page, and gives it back when it is reverted itself.
+    const held =
+        el !== undefined &&
+        !el.isConnected &&
+        [...edits.values()].some((each) => each.nodes.some((node) => node.contains(el)));
 
-    if (!el) {
+    if (el && !held) {
+        edits.delete(el);
+    }
+
+    if (!el?.isConnected) {
         return {
             reverted: false,
+            held,
             target: null,
             textBlock: null,
             before: "",
@@ -622,14 +640,7 @@ ${DOM_HELPERS_SOURCE}
 
     const before = squash(el.textContent);
 
-    const nodes = globalThis.pocketEdited?.get(el);
-
-    if (nodes) {
-        el.replaceChildren(...nodes);
-        globalThis.pocketEdited.delete(el);
-    } else {
-        el.textContent = input.originalText;
-    }
+    el.replaceChildren(...edit.nodes);
 
     const after = squash(el.textContent);
 
@@ -1096,7 +1107,7 @@ export async function applyTextEditInPage(
 
 export async function revertTextEditInPage(
     page: DesignPage,
-    input: { selector?: string; pid?: string; originalText: string },
+    input: { selector: string },
 ): Promise<RevertTextDomResult> {
     const raw = (await page.evaluateIsolated(
         `(${REVERT_TEXT_SCRIPT})(${JSON.stringify(input)})`,
@@ -1105,6 +1116,7 @@ export async function revertTextEditInPage(
     if (typeof raw !== "object" || raw === null) {
         return {
             reverted: false,
+            held: false,
             target: null,
             textBlock: null,
             before: "",
@@ -1115,6 +1127,7 @@ export async function revertTextEditInPage(
 
     return {
         reverted: raw.reverted === true,
+        held: raw.held === true,
         target: sanitizeTarget(raw.target),
         textBlock: sanitizeTextBlock(raw.textBlock),
         before: typeof raw.before === "string" ? raw.before.slice(0, 2000) : "",

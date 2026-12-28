@@ -41,7 +41,7 @@ import {
 } from "./agent-frames.ts";
 import type { WaitingExecOptions } from "./deadline.ts";
 import { describe } from "./errors.ts";
-import { startOwnProcess } from "./own-process.ts";
+import { ownCommand, startOwnProcess } from "./own-process.ts";
 import { programs, run as runProgram, startedAt } from "./processes.ts";
 
 /** Times and counts; tests make them small. */
@@ -114,6 +114,7 @@ async function killCommand(pid: number): Promise<void> {
 
 /** How much later than the server heard of it a process may seem to have started: the times are in seconds. */
 const START_MS = 2000;
+const WORKER = new URL("./agent-worker.ts", import.meta.url);
 
 /**
  * End a command whose agent's process is gone: nobody holds its pid anymore, so another process can have it by now. That
@@ -152,7 +153,7 @@ class AgentProcess {
     constructor(all: AgentProcesses, name: string, dataDir: string) {
         this.#all = all;
         this.name = name;
-        this.#child = startOwnProcess(new URL("./agent-worker.ts", import.meta.url), [dataDir], {
+        this.#child = startOwnProcess(WORKER, [dataDir], {
             stdio: ["pipe", "pipe", "inherit"],
         });
         // Without a file handle to spare, a child has no pipes, only its error.
@@ -675,13 +676,13 @@ export class AgentProcesses {
             const at = Date.now();
             const rows = await programs();
             const mine = new Set(this.pids);
+            // All of it: a person's own program can have a file of that name, and any of the flags. What another Node
+            // or another place of Pi Pocket started is not known for sure, so it stays.
+            const own = ownCommand(WORKER, [this.#dataDir]);
             const left = rows.filter(
                 ({ pid, command }) =>
-                    // As `startOwnProcess` starts it: a person's own program can have a file of that name.
-                    command.includes(" --disable-warning=ExperimentalWarning ") &&
                     // Windows writes a path with a space in quotes.
-                    command.replaceAll('"', "").endsWith(`agent-worker.ts ${this.#dataDir}`) &&
-                    !mine.has(pid),
+                    command.replaceAll('"', "").trimEnd() === own && !mine.has(pid),
             );
 
             await Promise.all(

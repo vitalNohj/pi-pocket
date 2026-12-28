@@ -2582,9 +2582,11 @@ export class RenderSession {
                     }
                 }
             } else {
-                // The newest first: an edit of a block holds the edits before it of what is in the block.
-                keysToRevert.push(...[...this.#textOverrides.keys()].reverse());
+                keysToRevert.push(...this.#textOverrides.keys());
             }
+
+            // The newest first: an edit of a block holds the edits before it of what is in the block.
+            keysToRevert.reverse();
 
             const reverted: Array<{ target: DesignTarget; before: string; after: string }> = [];
 
@@ -2597,9 +2599,13 @@ export class RenderSession {
                     continue;
                 }
 
-                const outcome = await revertTextEditInPage(this.#handle.page, entry);
+                const outcome = await revertTextEditInPage(this.#handle.page, {
+                    selector: entry.selector,
+                });
 
-                this.#textOverrides.delete(key);
+                if (!outcome.held) {
+                    this.#textOverrides.delete(key);
+                }
 
                 if (outcome.reverted && outcome.target !== null) {
                     reverted.push({

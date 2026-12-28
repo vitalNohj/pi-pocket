@@ -15,20 +15,27 @@ const HOOK = APP_ROOT.split(sep).includes("node_modules")
  */
 export const WORK_FOLDER = dirname(process.execPath);
 
+/** What Node gets for one. Not the server's own flags, as its memory limit. */
+const argsOf = (file: URL, args: readonly string[]) => [
+    "--disable-warning=ExperimentalWarning",
+    ...HOOK,
+    fileURLToPath(file),
+    ...args,
+];
+
+/** The whole command line of a process that `startOwnProcess` starts, as a list of processes shows it, without quotes. */
+export const ownCommand = (file: URL, args: readonly string[]): string =>
+    [process.execPath, ...argsOf(file, args)].join(" ").replaceAll('"', "");
+
 /** Run a file of Pi Pocket's, `new URL("./helper.ts", import.meta.url)`, with the Node that runs the server. */
 export function startOwnProcess(
     file: URL,
     args: readonly string[],
     options: SpawnOptions,
 ): ChildProcess {
-    return spawn(
-        process.execPath,
-        // Not the server's own flags, as its memory limit.
-        ["--disable-warning=ExperimentalWarning", ...HOOK, fileURLToPath(file), ...args],
-        {
-            cwd: WORK_FOLDER,
-            windowsHide: true,
-            ...options,
-        },
-    );
+    return spawn(process.execPath, argsOf(file, args), {
+        cwd: WORK_FOLDER,
+        windowsHide: true,
+        ...options,
+    });
 }
