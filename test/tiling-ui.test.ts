@@ -117,10 +117,11 @@ test("tiled windows: off for a new person until they turn them on, as before for
         await page.navigate(`${base}/`);
     };
 
-    // As the app's Sign out ends it: the server's cookie goes, the browser's appearance stays.
+    // As the app's Sign out ends it: the server's cookie goes, the browser's appearance stays. Not waited for in the
+    // page: it ends with a new page load, which would take the answer with it.
     const signOut = () =>
         page
-            .evaluate(`(await import("/store.js")).signOut()`)
+            .evaluate(`void (await import("/store.js")).signOut()`)
             .then(() => ready(`!!document.querySelector(".signin")`));
 
     const reload = async () => {

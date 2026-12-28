@@ -174,8 +174,9 @@ test("the bar is one slim line of plain icons, in each theme", real, async () =>
 
 test("without room the folder goes, and the title has the line", real, async () => {
     await open(long, "Long");
-    await inStore(
+    await keep(
         `store.set({ view: { ...S.view, conversation: { ...S.view.conversation, title: ${JSON.stringify(LONG)} } } });`,
+        'document.querySelector(".title-main").textContent.startsWith("Why")',
     );
     await page.setViewport({ ...DESKTOP, width: 760 });
 
