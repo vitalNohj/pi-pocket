@@ -637,18 +637,22 @@ ${DOM_HELPERS_SOURCE}
 
     // The element itself: another one can have its selector or its pid now, and a long selector is cut on its way.
     const edits = globalThis.pocketEdits ?? new Map();
-    const [el, edit] = [...edits].find(([, each]) => each.id === input.editId) ?? [];
+    // More than one when a revert had to copy the element.
+    const mine = [...edits].filter(([, each]) => each.id === input.editId);
     // An edit around it took it out of the page, and gives it back when it is reverted itself.
-    const held =
-        el !== undefined &&
+    const isHeld = (el) =>
         !el.isConnected &&
         [...edits.values()].some((each) => each.nodes.some((node) => node.contains(el)));
+    const held = mine.some(([el]) => isHeld(el));
+    const inPage = mine.filter(([el]) => el.isConnected);
 
-    if (el && !held) {
-        edits.delete(el);
+    for (const [el] of mine) {
+        if (!isHeld(el)) {
+            edits.delete(el);
+        }
     }
 
-    if (!el?.isConnected) {
+    if (inPage.length === 0) {
         return {
             reverted: false,
             held,
@@ -660,14 +664,39 @@ ${DOM_HELPERS_SOURCE}
         };
     }
 
+    const elementsOf = (node) => (isEl(node) ? [node, ...node.querySelectorAll("*")] : []);
+
+    // The page, or the revert of another edit, can have put the node in another place, which keeps it: this one gets a
+    // copy. An edit inside it is then of both, so its revert finds both.
+    const nodeFor = (el, node) => {
+        if (!node.parentNode || el.contains(node)) {
+            return node;
+        }
+
+        const copy = node.cloneNode(true);
+        const copies = elementsOf(copy);
+
+        elementsOf(node).forEach((each, index) => {
+            if (edits.has(each)) {
+                edits.set(copies[index], edits.get(each));
+            }
+        });
+
+        return copy;
+    };
+
+    const [el] = inPage[0];
     const before = squash(el.textContent);
 
-    el.replaceChildren(...edit.nodes);
+    for (const [each, { nodes }] of inPage) {
+        each.replaceChildren(...nodes.map((node) => nodeFor(each, node)));
+    }
 
     const after = squash(el.textContent);
 
     return {
         reverted: true,
+        held,
         target: targetOf(el),
         textBlock: textBlockOf(el),
         before,
@@ -1155,7 +1184,10 @@ export async function editsInPage(
             ref.selector === undefined ||
             (onlyOne ? each.isOne === true : target?.selector === ref.selector);
 
-        edits.set(String(each.id), hasSelector && hasPid(target));
+        const id = String(each.id);
+
+        // An edit can be of an element and its copy.
+        edits.set(id, edits.get(id) === true || (hasSelector && hasPid(target)));
     }
 
     return edits;

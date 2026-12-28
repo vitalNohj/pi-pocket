@@ -5602,6 +5602,80 @@ test(
 );
 
 test(
+    "a link that the page moved between two edited paragraphs comes back in both",
+    { skip: findBrowser() === undefined, timeout: 60_000 },
+    async () => {
+        const id = "shared-link";
+        const path = "c/" + session + "/render/sessions";
+        // The page keeps the link, and puts it in the second paragraph when the first one is edited.
+        const content = `<!doctype html><body><p id="a">Read <a href="#more">the guide</a></p><p id="b">See </p><script>
+const link = document.querySelector("a");
+const seen = new MutationObserver(() => {
+    seen.disconnect();
+    document.querySelector("#b").append(link);
+});
+seen.observe(document.querySelector("#a"), { childList: true });
+</script></body>`;
+
+        await publishDesign(app, session, { id, title: "Shared link", content });
+
+        for (const linkToo of [false, true]) {
+            for (const order of [[undefined], ["#a", "#b"], ["#b", "#a"]]) {
+                const created = await call("owner", path, { id, viewport: "mobile" });
+
+                assert.equal(created.status, 200);
+                const sid = path + "/" + created.data!.sessionId;
+
+                const edit = async (body: Record<string, unknown>) => {
+                    const answer = await call("owner", sid + "/commands", {
+                        type: "edit-text",
+                        ...body,
+                    });
+
+                    assert.equal(answer.status, 200);
+
+                    return answer.data!.result;
+                };
+
+                // What an edit replaces is what was there.
+                const textOf = async (selector: string) =>
+                    (await edit({ selector, text: "Seen" })).before as string;
+
+                try {
+                    await edit({ enabled: true });
+
+                    if (linkToo) {
+                        await edit({ selector: "#a > a", text: "the book" });
+                    }
+
+                    await edit({ selector: "#a", text: "Plain" });
+                    assert.equal(
+                        await textOf("#b"),
+                        linkToo ? "See the book" : "See the guide",
+                        "the page moved the link",
+                    );
+
+                    for (const selector of order) {
+                        await edit({ ...(selector && { selector }), revert: true });
+                    }
+
+                    if (linkToo) {
+                        await edit({ revert: true });
+                    }
+
+                    const message = JSON.stringify({ linkToo, order });
+
+                    assert.equal(await textOf("#a"), "Read the guide", message);
+                    assert.equal(await textOf("#b"), "See the guide", message);
+                } finally {
+                    await call("owner", sid, undefined, "DELETE");
+                }
+            }
+        }
+    },
+);
+
+test(
     "a link and its paragraph with one pid both come back, whichever is reverted first",
     { skip: findBrowser() === undefined, timeout: 30_000 },
     async () => {
