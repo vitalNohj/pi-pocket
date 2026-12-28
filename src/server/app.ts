@@ -8867,9 +8867,19 @@ export class PocketApp {
         user: User,
         choice: TrustChoice,
     ): Promise<ProjectTrust> {
+        const runner = this.runnerOf(id);
+        const cwd = this.cwdOf(id);
         // Before anything is saved: only who is in charge may read it, or answer.
         const now = await this.projectTrust(id, user);
-        const runner = this.runnerOf(id);
+
+        // It can move during that read, also to another computer: the answer was for the folder it was in.
+        if (this.runnerOf(id) !== runner || this.cwdOf(id) !== cwd) {
+            throw new HttpError(
+                409,
+                "This session moved to another folder. Look again, then answer.",
+            );
+        }
+
         // On a runner, the folder as its scan names it; here, as the trust store does.
         const folder = runner === undefined ? now.folder : this.#knownFolder(id, user).folder;
 

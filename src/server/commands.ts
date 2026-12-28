@@ -1749,7 +1749,8 @@ export class Commands {
             undefined,
             tag,
             known,
-            context,
+            // The session's approval, the wheel, and the right to steer, again where it is saved, as for a message.
+            app.admission(id, user),
             undefined,
             checkPolicy,
         );

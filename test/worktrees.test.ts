@@ -39,6 +39,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SubagentsDoc } from "../src/server/docs.ts";
+import { folders } from "../src/server/folders.ts";
 import { git as runGit, GitError } from "../src/server/git.ts";
 import { copyWorktreeFile } from "../src/server/runner-worktree-copy.ts";
 import { checkWorktreeDestination, type WorktreeDestProbe } from "../src/server/worktree-copy.ts";
@@ -1189,6 +1190,105 @@ test("a linked session whose folder was removed while its start waited is refuse
         release();
         app.providers.problem = problem;
     }
+});
+
+test("a worktree stays while a new session checks that its folder is there", async (t) => {
+    const { id } = await app.commands.createSession(owner(app), { cwd: repo, worktree: true });
+    const { path } = app.sessionMeta(id)!.worktree!;
+    const read = folders.read.bind(folders) as (...all: unknown[]) => Promise<unknown>;
+    const looking = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+
+    t.mock.method(folders, "read", (async (folder: string, name: string, ...args: unknown[]) => {
+        const answer = await read(folder, name, ...args);
+
+        if (name === "exists" && args[0] === path) {
+            looking.resolve();
+            await held.promise;
+        }
+
+        return answer;
+    }) as typeof folders.read);
+
+    const made = app.commands.createSession(owner(app), { cwd: path });
+
+    try {
+        await Promise.race([looking.promise, made]);
+        await assert.rejects(app.commands.removeWorktree(id, owner(app), true), {
+            status: 409,
+            message: /being made in this worktree/,
+        });
+    } finally {
+        held.resolve();
+        await made;
+    }
+
+    assert.equal(app.cwdOf((await made).id), path);
+    assert.equal(existsSync(path), true);
+});
+
+test("a discarded worktree stays when it comes into use while its folder is looked at", async (t) => {
+    const { worktree } = await createWorktree(repo, join(root, "discard-race"), "discard-race");
+    const read = folders.read.bind(folders) as (...all: unknown[]) => Promise<unknown>;
+    let checks = 0;
+    let used = false;
+
+    t.mock.method(folders, "read", (async (folder: string, name: string, ...args: unknown[]) => {
+        const answer = await read(folder, name, ...args);
+
+        // The look right before the removal: both earlier checks passed.
+        if (name === "lstat" && args[0] === worktree.path && checks === 2) {
+            used = true;
+        }
+
+        return answer;
+    }) as typeof folders.read);
+
+    await assert.rejects(
+        discardWorktree(worktree, () => {
+            checks++;
+
+            if (used) {
+                throw new Error("a session works there now");
+            }
+        }),
+        /a session works there now/,
+    );
+    assert.equal(existsSync(worktree.path), true);
+
+    t.mock.restoreAll();
+    await discardWorktree(worktree);
+    assert.equal(existsSync(worktree.path), false);
+});
+
+test("a trust answer is refused when the session moved while its folder was read", async (t) => {
+    const { id } = await app.commands.createSession(owner(app), { cwd: repo });
+    const into = join(root, "moved-before-trust");
+
+    mkdirSync(into, { recursive: true });
+    const read = folders.read.bind(folders) as (...all: unknown[]) => Promise<unknown>;
+    const before = (await app.projectTrust(id, owner(app))).saved;
+    let moved = false;
+
+    t.mock.method(folders, "read", (async (folder: string, name: string, ...args: unknown[]) => {
+        const answer = await read(folder, name, ...args);
+
+        if (name === "projectTrust" && !moved) {
+            moved = true;
+            await app.commands.configure(id, owner(app), { cwd: into });
+        }
+
+        return answer;
+    }) as typeof folders.read);
+
+    await assert.rejects(app.setProjectTrust(id, owner(app), "trust"), {
+        status: 409,
+        message: /moved to another folder/,
+    });
+    assert.equal(app.cwdOf(id), into);
+    assert.equal((await app.projectTrust(id, owner(app))).saved, null);
+    await app.commands.configure(id, owner(app), { cwd: repo });
+    assert.deepEqual((await app.projectTrust(id, owner(app))).saved, before);
 });
 
 test("a removed worktree reached through a symbolic link still holds the folders inside it", async () => {

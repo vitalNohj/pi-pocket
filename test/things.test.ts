@@ -711,6 +711,44 @@ test("widget sends recheck the widget and person inside both admission paths", a
     await app.accessChanges.removeUser(me, guest.id);
 });
 
+test("a widget send is refused when the session's approval ends while it is made ready", async () => {
+    const me = owner(app);
+    const guest = (await addPerson(app, "Late sender", "guest")).user;
+    const conversationId = await session();
+    const { thing } = await app.things.create(me, { name: "late", html: "late" });
+
+    await app.things.setGrant(me, thing.id, guest.id, "viewer");
+    const steer = app.policy.steer.bind(app.policy);
+    let ended = false;
+
+    app.policy.steer = ((...args: Parameters<typeof steer>) =>
+        ended && args[0].id === guest.id ? "locked" : steer(...args)) as typeof steer;
+    const off = app.turnNotes.add("approval-race", () => {
+        ended = true;
+
+        return "note";
+    });
+
+    try {
+        await assert.rejects(
+            app.things.send(guest, thing.id, {
+                conversationId,
+                version: 1,
+                requestId: "late",
+                value: "late",
+            }),
+            /approval ended before this was saved/,
+        );
+        assert.equal(ended, true, "it was allowed until its note was made");
+    } finally {
+        off();
+        app.policy.steer = steer;
+    }
+
+    assert.equal((await app.transcripts.allEntries(conversationId, true)).length, 0);
+    await app.accessChanges.removeUser(me, guest.id);
+});
+
 test("hidden widget values never reach entries, annotations, the model or events; retries after restart stay silent", async () => {
     const dir = join(root, "widget-hidden");
     const first = await openApp(scriptedModel(), dir);

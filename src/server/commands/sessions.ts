@@ -1000,15 +1000,6 @@ export class SessionCommands {
             );
         }
 
-        // A folder taken before a wait (a linked start, a fork) may have gone since: a worktree removed meanwhile.
-        if (
-            runner === undefined &&
-            this.#app.workspaceScheme(cwd) === undefined &&
-            !(await folders.read(cwd, "exists", cwd))
-        ) {
-            throw new HttpError(409, `${cwd} is not there anymore. Try again in another folder.`);
-        }
-
         // A worktree made from a folder runs git there: a Remove worktree of the folder is refused from the start of
         // preflight (before any await) through creation, and the record goes on every error.
         const placing = { cwd, runner };
@@ -1016,6 +1007,18 @@ export class SessionCommands {
         this.#placing.push(placing);
 
         try {
+            // A folder taken before a wait (a linked start, a fork) may have gone since: a worktree removed meanwhile.
+            if (
+                runner === undefined &&
+                this.#app.workspaceScheme(cwd) === undefined &&
+                !(await folders.read(cwd, "exists", cwd))
+            ) {
+                throw new HttpError(
+                    409,
+                    `${cwd} is not there anymore. Try again in another folder.`,
+                );
+            }
+
             if (!isolated) {
                 return await create({ cwd, skipped: [] });
             }

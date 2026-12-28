@@ -372,15 +372,15 @@ describe("where a linked session starts", () => {
         assert.equal(app.cwdOf(source), work);
         await idle();
 
-        // Its final answer came back to the source by itself, across the computers.
-        const view = await (await app.harness.conversation(source, context))!.context(context);
+        // Its final answer comes back to the source by itself, across the computers, once its files were looked at.
+        await until(async () => {
+            const view = await (await app.harness.conversation(source, context))!.context(context);
 
-        assert.ok(
-            view.messages.some((message) =>
+            return view.messages.some((message) =>
                 JSON.stringify(message.content).includes("<linked-session-message>"),
-            ),
-            "the answer of the linked session reached its source",
-        );
+            );
+        }, "the answer of the linked session to reach its source");
+        await idle();
     });
 
     it("starts in the computer's home when the call names no folder there, and takes its name in other letters", async () => {

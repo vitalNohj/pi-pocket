@@ -1221,7 +1221,8 @@ export async function discardWorktree(
         await check?.();
 
         if (await isThere(worktree.path)) {
-            await removeWorktreeLocked(root, worktree, true);
+            // Again right before git removes it: the look above waits, and a session can start there meanwhile.
+            await removeWorktreeLocked(root, worktree, true, check);
         }
 
         if (tip !== undefined) {
