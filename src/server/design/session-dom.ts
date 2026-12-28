@@ -588,8 +588,13 @@ ${DOM_HELPERS_SOURCE}
     const originalText = String(el.textContent ?? "");
     const before = squash(originalText);
 
-    if (!edits.has(el)) {
+    const edit = edits.get(el);
+
+    if (!edit) {
         edits.set(el, { id: input.newId, nodes: [...el.childNodes] });
+    } else if ([...edits].some(([other, { id }]) => other !== el && id === edit.id)) {
+        // A revert copied the element with its edit: from here on each has its own.
+        edits.set(el, { id: input.newId, nodes: edit.nodes });
     }
 
     // Plain-text update only — never innerHTML.
@@ -666,15 +671,28 @@ ${DOM_HELPERS_SOURCE}
 
     const elementsOf = (node) => (isEl(node) ? [node, ...node.querySelectorAll("*")] : []);
 
-    // The page, or the revert of another edit, can have put the node in another place, which keeps it: this one gets a
-    // copy. An edit inside it is then of both, so its revert finds both.
+    // The page, or the revert of another edit, can have put the node in another place in the page, or in an element that
+    // another edit gives back. That place keeps it: this one gets a copy, without the names that must find the node
+    // itself. An edit inside it is then of both, until one of them is edited again.
     const nodeFor = (el, node) => {
-        if (!node.parentNode || el.contains(node)) {
+        const isElsewhere = node.isConnected
+            ? !el.contains(node)
+            : [...edits.values()].some((each) =>
+                  each.nodes.some((other) => other !== node && other.contains(node)),
+              );
+
+        if (!isElsewhere) {
             return node;
         }
 
         const copy = node.cloneNode(true);
         const copies = elementsOf(copy);
+
+        for (const each of copies) {
+            for (const name of ["id", "name", "data-pid"]) {
+                each.removeAttribute(name);
+            }
+        }
 
         elementsOf(node).forEach((each, index) => {
             if (edits.has(each)) {

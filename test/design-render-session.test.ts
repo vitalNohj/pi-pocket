@@ -5608,7 +5608,7 @@ test(
         const id = "shared-link";
         const path = "c/" + session + "/render/sessions";
         // The page keeps the link, and puts it in the second paragraph when the first one is edited.
-        const content = `<!doctype html><body><p id="a">Read <a href="#more">the guide</a></p><p id="b">See </p><script>
+        const content = `<!doctype html><body><p id="a">Read <a id="guide" name="guide" data-pid="p1" href="#more">the guide</a></p><p id="b">See </p><script>
 const link = document.querySelector("a");
 const seen = new MutationObserver(() => {
     seen.disconnect();
@@ -5655,15 +5655,30 @@ seen.observe(document.querySelector("#a"), { childList: true });
                         "the page moved the link",
                     );
 
+                    const message = JSON.stringify({ linkToo, order });
+                    let html = "";
+
                     for (const selector of order) {
-                        await edit({ ...(selector && { selector }), revert: true });
+                        const { items } = await edit({
+                            ...(selector && { selector }),
+                            revert: true,
+                        });
+
+                        for (const { target } of items) {
+                            html += target.html.startsWith("<p") ? target.html : "";
+                        }
+                    }
+
+                    // One of the two is a copy. The names stay of the link itself, so a jump to it still finds it.
+                    assert.equal(html.match(/<a /g)?.length, 2, message);
+
+                    for (const name of [' id="guide"', ' name="guide"', ' data-pid="p1"']) {
+                        assert.equal(html.split(name).length - 1, 1, message + name);
                     }
 
                     if (linkToo) {
                         await edit({ revert: true });
                     }
-
-                    const message = JSON.stringify({ linkToo, order });
 
                     assert.equal(await textOf("#a"), "Read the guide", message);
                     assert.equal(await textOf("#b"), "See the guide", message);
@@ -5674,6 +5689,100 @@ seen.observe(document.querySelector("#a"), { childList: true });
         }
     },
 );
+
+for (const { name, second, move, steps } of [
+    {
+        name: "a link that the page took to a fragment comes back itself, not as a copy",
+        second: "See ",
+        // The page still has the link, and writes in it when it is back.
+        move: `new DocumentFragment().append(link);
+    new MutationObserver((_, again) => {
+        again.disconnect();
+        link.textContent = "the real guide";
+    }).observe(document.querySelector("#a"), { childList: true });`,
+        steps: [
+            [{ selector: "#a", text: "Plain" }],
+            [{ selector: "#a", revert: true }],
+            [{ selector: "#a", text: "Seen" }, "Read the real guide"],
+        ],
+    },
+    {
+        name: "a link that the page took into an element of another edited text stays there too",
+        second: "See <b></b>",
+        move: `document.querySelector("#b b").append(link);`,
+        steps: [
+            [{ selector: "#a", text: "Plain" }],
+            [{ selector: "#b", text: "Plain" }, "See the guide"],
+            [{ selector: "#a", revert: true }],
+            [{ selector: "#b", revert: true }],
+            [{ selector: "#a", text: "Seen" }, "Read the guide"],
+            [{ selector: "#b", text: "Seen" }, "See the guide"],
+        ],
+    },
+    {
+        name: "a link that the page took to another edited text has its own later edits in each",
+        second: "See ",
+        move: `document.querySelector("#b").append(link);`,
+        steps: [
+            [{ selector: "#a > a", text: "the book" }],
+            [{ selector: "#a", text: "Plain" }],
+            [{ selector: "#b", text: "Plain" }, "See the book"],
+            [{ selector: "#a", revert: true }],
+            [{ selector: "#b", revert: true }],
+            [{ selector: "#a > a", text: "the map" }, "the book"],
+            [{ selector: "#b > a", text: "the film" }, "the book"],
+            [{ selector: "#a > a", revert: true }],
+            [{ selector: "#b > a", text: "the song" }, "the film"],
+            [{ selector: "#a > a", text: "the plan" }, "the guide"],
+            [{ selector: "#b > a", revert: true }],
+            [{ selector: "#a > a", text: "the end" }, "the plan"],
+            [{ revert: true }],
+            [{ selector: "#a", text: "Seen" }, "Read the guide"],
+            [{ selector: "#b", text: "Seen" }, "See the guide"],
+        ],
+    },
+] as {
+    name: string;
+    second: string;
+    move: string;
+    steps: [body: Record<string, unknown>, before?: string][];
+}[]) {
+    test(name, { skip: findBrowser() === undefined, timeout: 30_000 }, async () => {
+        const id = "taken-link";
+        const path = "c/" + session + "/render/sessions";
+        const content = `<!doctype html><body><p id="a">Read <a href="#more">the guide</a></p><p id="b">${second}</p><script>
+const link = document.querySelector("a");
+new MutationObserver((_, seen) => {
+    seen.disconnect();
+    ${move}
+}).observe(document.querySelector("#a"), { childList: true });
+</script></body>`;
+
+        await publishDesign(app, session, { id, title: "Taken link", content });
+        const created = await call("owner", path, { id, viewport: "mobile" });
+
+        assert.equal(created.status, 200);
+        const sid = path + "/" + created.data!.sessionId;
+
+        try {
+            for (const [body, before] of [[{ enabled: true }], ...steps] as typeof steps) {
+                const answer = await call("owner", sid + "/commands", {
+                    type: "edit-text",
+                    ...body,
+                });
+
+                assert.equal(answer.status, 200, JSON.stringify(body));
+
+                // What an edit replaces is what was there.
+                if (before !== undefined) {
+                    assert.equal(answer.data!.result.before, before, JSON.stringify(body));
+                }
+            }
+        } finally {
+            await call("owner", sid, undefined, "DELETE");
+        }
+    });
+}
 
 test(
     "a link and its paragraph with one pid both come back, whichever is reverted first",
