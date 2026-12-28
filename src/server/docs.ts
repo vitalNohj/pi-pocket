@@ -1602,6 +1602,8 @@ export type Hook = {
     /** Who made it: posts go as their work, with their checks and spend limit. */
     by: string;
     createdAt: number;
+    /** The owner changed automatically; the connected service must use the new secret or address. */
+    reconnectAfterHandover?: true;
     /** Posts that became messages, and when the last did. */
     count: number;
     lastAt?: number;

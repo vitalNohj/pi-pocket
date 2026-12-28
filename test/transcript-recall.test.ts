@@ -772,6 +772,36 @@ test("recall only returns inputs with a recorded provider when cross-provider re
     );
 });
 
+test("recall looks up a recent input without paging through all submissions", async (t) => {
+    const { app, id } = await recallSession(openApps, "recall-input-page");
+    const entry = await app.harness.commit(async (tx) => {
+        const inputs: EntryId[] = [];
+
+        for (let i = 0; i < 70; i++) {
+            inputs.push(
+                (await tx.appendEntry(id, userTurn(i === 69 ? "RECENT_INPUT" : "Older input"))).id,
+            );
+        }
+
+        const answer = await tx.appendEntry(id, assistantTurn("Completed on this provider"));
+
+        await recordAnswer(app, tx, id, answer.id, ...inputs);
+
+        return Number(inputs.at(-1));
+    }, context);
+    const storage = app.durableStorage()!;
+    const scan = t.mock.method(storage, "scanSubmissions");
+    const read = (turnKey: string) =>
+        app.transcriptRecall.read(id, { entryId: entry, before: 0, after: 0 }, { turnKey });
+
+    assert.match((await read("first-page-open")).text, /RECENT_INPUT/);
+    assert.equal(scan.mock.callCount(), 1, "a recorded answer on the first page is enough");
+    scan.mock.resetCalls();
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: false });
+    assert.match((await read("first-page-closed")).text, /RECENT_INPUT/);
+    assert.equal(scan.mock.callCount(), 1);
+});
+
 test("with crossProviderRecall turned off, a provider switch withholds earlier-provider turns until it is on again", async () => {
     const fauxA = fauxProvider({
         provider: "faux",

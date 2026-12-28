@@ -150,6 +150,10 @@ function HookRow({ hook, base, fresh, editable, onSaved, onRemove, onRotate }) {
                         </div>`
                 }`
         }
+        ${
+            hook.reconnectAfterHandover &&
+            html`<div class="muted small hook-reconnect">The owner changed, so this webhook has a new secret. ${replaceAtService(hook)}</div>`
+        }
         <div class="hook-actions">
             <span class="muted small grow hook-status">${status}</span>
             <button

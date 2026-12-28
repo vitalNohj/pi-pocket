@@ -141,6 +141,79 @@ function endTree(child: ChildProcess, giveUp: () => void): void {
     );
 }
 
+/** Read one path-valued result without stripping whitespace that belongs to the path. */
+export function gitLine(output: string): string {
+    return output.replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
+}
+
+const GIT_PATH_ESCAPES: Readonly<Record<string, number>> = {
+    a: 7,
+    b: 8,
+    t: 9,
+    n: 10,
+    v: 11,
+    f: 12,
+    r: 13,
+    '"': 34,
+    "\\": 92,
+};
+
+/** In plain porcelain Git may quote a path, with octal escapes for its UTF-8 bytes. */
+function unquoteWorktreePath(path: string): string {
+    if (!path.startsWith('"')) {
+        return path;
+    }
+
+    if (!/^"(?:[^"\\]|\\(?:[abtnvfr"\\]|[0-3][0-7]{2}))*"$/.test(path)) {
+        throw new Error("Git returned a malformed quoted worktree path.");
+    }
+
+    const parts = path.slice(1, -1).match(/\\(?:[0-3][0-7]{2}|.)|[^\\]+/g) ?? [];
+
+    return Buffer.concat(
+        parts.map((part) =>
+            !part.startsWith("\\")
+                ? Buffer.from(part)
+                : Buffer.of(
+                      part.length === 4
+                          ? Number.parseInt(part.slice(1), 8)
+                          : GIT_PATH_ESCAPES[part[1]!]!,
+                  ),
+        ),
+    ).toString("utf8");
+}
+
+/** Prefer unambiguous NUL framing. Git before 2.36 only has plain porcelain. */
+export async function listWorktreeFields(
+    cwd: string,
+    options: GitOptions,
+    prefix: string[] = [],
+): Promise<string[]> {
+    const args = [...prefix, "worktree", "list", "--porcelain"];
+
+    try {
+        return (await git(cwd, [...args, "-z"], options)).split("\0");
+    } catch (error) {
+        if (
+            !(error instanceof GitError) ||
+            error.exitCode !== 129 ||
+            !/unknown (?:switch|option) [`'"]-?z['"`]/.test(error.message)
+        ) {
+            throw error;
+        }
+    }
+
+    const output = await git(cwd, args, options);
+
+    return output
+        .split(process.platform === "win32" ? /\r?\n/ : "\n")
+        .map((line) =>
+            line.startsWith("worktree ")
+                ? `worktree ${unquoteWorktreePath(line.slice("worktree ".length))}`
+                : line,
+        );
+}
+
 /** Run git in `cwd` and return what it printed. */
 export function git(cwd: string, args: string[], options: GitOptions = {}): Promise<string> {
     const {

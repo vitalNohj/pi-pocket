@@ -768,6 +768,8 @@ export class Hooks {
                     if (current?.by !== hook.by || current.secret !== hook.secret) {
                         throw new HttpError(404, "Not found");
                     }
+
+                    delete current.reconnectAfterHandover;
                 },
             )
             .catch((error: unknown) => {

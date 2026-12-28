@@ -124,6 +124,23 @@ test("project and override paths keep significant trailing spaces", async (t) =>
     assert.equal(dirname(result.placement!.rootPath), overrideDir);
 });
 
+test("project discovery preserves line breaks in paths and prefixes", async (t) => {
+    if (process.platform === "win32") {
+        return t.skip("line breaks are not ordinary directory names on Windows");
+    }
+
+    const { sandbox } = makeStorageSandbox(t, "pp-wt-line-break-");
+    const repo = initRepo(join(sandbox, "first\nlast\r"), { "sub\nfolder/app.ts": "hello\n" });
+    const sub = join(repo, "sub\nfolder");
+    const result = await resolveWorktreeProject(sub);
+
+    assert.equal(result.ok, true);
+    assert.equal(result.project.sourceTop, repo);
+    assert.equal(result.project.mainCheckout, repo);
+    assert.equal(result.project.commonDir, join(repo, ".git"));
+    assert.equal(result.project.within, "sub\nfolder/");
+});
+
 test("a guest reuses an ancestor root without creating a closer root", async (t) => {
     const { sandbox, dataDir } = makeStorageSandbox(t, "pp-wt-ancestor-");
     const ancestor = join(sandbox, "project-volume");

@@ -7,7 +7,7 @@ import type { PocketApp } from "./app.ts";
 import { liveBackgroundTaskState } from "./background.ts";
 import { DeletedDoc, type RemovedSession, type SessionMeta, SessionsDoc } from "./docs.ts";
 import { describe } from "./errors.ts";
-import { git, gitWithoutRepoFilters } from "./git.ts";
+import { git, gitLine, gitWithoutRepoFilters, listWorktreeFields } from "./git.ts";
 import type { ManagedWorktreeRootStatus } from "./managed-storage.ts";
 import { openNoFollow } from "./no-follow.ts";
 import { workspaceScheme } from "./paths.ts";
@@ -792,7 +792,7 @@ export async function readPendingWorktreeRecords(
     return records;
 }
 
-async function parseWorktreeListPorcelain(output: string): Promise<PorcelainWorktree[]> {
+async function parseWorktreeListPorcelain(fields: readonly string[]): Promise<PorcelainWorktree[]> {
     const entries: PorcelainWorktree[] = [];
     let current: PorcelainWorktree | undefined;
 
@@ -803,7 +803,7 @@ async function parseWorktreeListPorcelain(output: string): Promise<PorcelainWork
         }
     };
 
-    for (const line of output.split("\0")) {
+    for (const line of fields) {
         if (line === "") {
             finish();
             continue;
@@ -881,41 +881,31 @@ async function resolveKnownRepo(
         return undefined;
     }
 
-    try {
-        const out = await git(candidate, ["rev-parse", "--git-common-dir", "--show-toplevel"], {
-            safeReadOnly: true,
-            timeoutMs: INVENTORY_LIMITS.gitTimeoutMs,
-            signal,
-        });
-        const [commonRaw = "", topRaw = ""] = out.replace(/\r\n/g, "\n").split("\n");
+    const options = { safeReadOnly: true, timeoutMs: INVENTORY_LIMITS.gitTimeoutMs, signal };
 
-        if (commonRaw.trim() === "") {
+    try {
+        const commonRaw = gitLine(await git(candidate, ["rev-parse", "--git-common-dir"], options));
+
+        if (commonRaw === "") {
             return undefined;
         }
 
-        const commonDir = await real(resolve(candidate, commonRaw.trim()));
-        const repoPath = topRaw.trim() !== "" ? await real(topRaw.trim()) : dirname(commonDir);
+        // A bare .git directory (worktree.gitDir) has no top-level checkout.
+        const topRaw = await git(candidate, ["rev-parse", "--show-toplevel"], options).then(
+            gitLine,
+            () => "",
+        );
+
+        if (signal?.aborted) {
+            return undefined;
+        }
+
+        const commonDir = await real(resolve(candidate, commonRaw));
+        const repoPath = topRaw !== "" ? await real(topRaw) : dirname(commonDir);
 
         return { commonDir, repoPath };
     } catch {
-        // Candidate might be a bare `.git` directory (`worktree.gitDir`) where `--show-toplevel` fails.
-        try {
-            const out = await git(candidate, ["rev-parse", "--git-common-dir"], {
-                safeReadOnly: true,
-                timeoutMs: INVENTORY_LIMITS.gitTimeoutMs,
-                signal,
-            });
-
-            if (out.trim() === "") {
-                return undefined;
-            }
-
-            const commonDir = await real(resolve(candidate, out.trim()));
-
-            return { commonDir, repoPath: dirname(commonDir) };
-        } catch {
-            return undefined;
-        }
+        return undefined;
     }
 }
 
@@ -928,11 +918,11 @@ async function inspectKnownRepo(
     const cwd = at?.kind === "folder" ? repoPath : commonDir;
     const gitPrefix = cwd === commonDir ? ["--git-dir=."] : [];
     const [wtOut, refOut] = await Promise.all([
-        git(cwd, [...gitPrefix, "worktree", "list", "--porcelain", "-z"], {
-            safeReadOnly: true,
-            timeoutMs: INVENTORY_LIMITS.gitTimeoutMs,
-            signal,
-        }),
+        listWorktreeFields(
+            cwd,
+            { safeReadOnly: true, timeoutMs: INVENTORY_LIMITS.gitTimeoutMs, signal },
+            gitPrefix,
+        ),
         git(
             cwd,
             [

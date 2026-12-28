@@ -1277,7 +1277,14 @@ export class TranscriptRecall {
         messages: readonly Message[],
         fallback: string | undefined,
     ) => Promise<string | undefined> {
-        const submissions = new Map<ConversationId, Map<EntryId, EntryId>>();
+        const submissions = new Map<
+            ConversationId,
+            {
+                answers: Map<EntryId, EntryId>;
+                cursor: Cursor | undefined;
+                complete: boolean;
+            }
+        >();
         const answerProviders = new Map<EntryId, string | undefined>();
         let remaining = MAX_INPUT_SUBMISSIONS;
 
@@ -1286,47 +1293,38 @@ export class TranscriptRecall {
                 return resolveEntryProvider(entry, messages, spans, editMap, tail, fallback);
             }
 
-            let answers = submissions.get(entry.conversationId);
+            let scan = submissions.get(entry.conversationId);
 
-            if (answers === undefined) {
-                answers = new Map();
-                const storage = this.#storage();
-                let cursor: Cursor | undefined;
+            if (scan === undefined) {
+                scan = { answers: new Map(), cursor: undefined, complete: false };
+                submissions.set(entry.conversationId, scan);
+            }
 
-                while (remaining > 0) {
-                    const page = await storage.scanSubmissions(
-                        {
-                            conversationId: entry.conversationId,
-                            status: "done",
-                            order: "descending",
-                        },
-                        Math.min(RECALL_SCAN_PAGE_SIZE, remaining),
-                        cursor,
-                        callContext,
-                    );
+            // One read can look up multiple inputs. Reuse both the answers and the scan position.
+            while (!scan.answers.has(entry.id) && !scan.complete && remaining > 0) {
+                const page = await this.#storage().scanSubmissions(
+                    { conversationId: entry.conversationId, status: "done", order: "descending" },
+                    Math.min(RECALL_SCAN_PAGE_SIZE, remaining),
+                    scan.cursor,
+                    callContext,
+                );
 
-                    for (const record of page.items) {
-                        if (
-                            record.type === "input" &&
-                            record.status === "done" &&
-                            Number(record.answer) <= tail
-                        ) {
-                            answers.set(record.entry, record.answer);
-                        }
-                    }
-
-                    remaining -= page.items.length;
-                    cursor = page.next;
-
-                    if (cursor === undefined) {
-                        break;
+                for (const record of page.items) {
+                    if (
+                        record.type === "input" &&
+                        record.status === "done" &&
+                        Number(record.answer) <= tail
+                    ) {
+                        scan.answers.set(record.entry, record.answer);
                     }
                 }
 
-                submissions.set(entry.conversationId, answers);
+                remaining -= page.items.length;
+                scan.cursor = page.next;
+                scan.complete = page.next === undefined;
             }
 
-            const answer = answers.get(entry.id);
+            const answer = scan.answers.get(entry.id);
 
             if (answer === undefined || editMap.get(Number(answer))?.action === "replace") {
                 return undefined;

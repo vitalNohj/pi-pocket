@@ -33,6 +33,7 @@ import { git as runGit } from "../src/server/git.ts";
 import { createHandler } from "../src/server/http.ts";
 import type { AutoCleanupStatus } from "../src/server/worktree-auto-cleanup.ts";
 import type { WorktreeInventory } from "../src/server/worktree-inventory.ts";
+import { resolveWorktreeProject } from "../src/server/worktree-storage.ts";
 import { setWorktreeGitForTest } from "../src/server/worktrees.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -228,6 +229,55 @@ test("worktree inventory finds Git records for quoted names with trailing spaces
 
     assert.equal(response.status, 200);
     assert.equal(inventory.folders.find((entry) => entry.path === folder)?.branch, branch);
+});
+
+test("worktree listing falls back when Git has no NUL-delimited porcelain", async (t) => {
+    if (process.platform === "win32") {
+        return t.skip("uses a POSIX Git shim");
+    }
+
+    await createWorktreeSession("Legacy Git repository");
+    const branch = "pocket/legacy-porcelain";
+    const folder = join(app.managedStorage.root("worktrees"), 'café "legacy" ');
+    const shim = join(root, "git-without-nul-porcelain");
+    const previousPath = process.env.PATH;
+
+    gitIn(repo, "worktree", "add", "-q", "-b", branch, folder);
+    mkdirSync(shim);
+    writeFileSync(
+        join(shim, "git"),
+        [
+            "#!/bin/sh",
+            'previous=""; for arg do',
+            '    if [ "$previous" = --porcelain ] && [ "$arg" = -z ]; then',
+            `        printf "%s\\n" "error: unknown switch 'z'" >&2; exit 129`,
+            "    fi",
+            "    previous=$arg",
+            "done",
+            'export PATH="${PATH#*:}"',
+            'exec git "$@"',
+        ].join("\n"),
+        { mode: 0o700 },
+    );
+    process.env.PATH = [shim, previousPath].join(":");
+    t.after(() => {
+        if (previousPath === undefined) {
+            delete process.env.PATH;
+        } else {
+            process.env.PATH = previousPath;
+        }
+    });
+
+    assert.match(gitIn(repo, "rev-parse", "HEAD"), /^[a-f0-9]+$/);
+    const response = await call("/api/x/session-cleanup/worktree-inventory", {});
+    const inventory = response.data.inventory as WorktreeInventory;
+
+    assert.equal(response.status, 200);
+    assert.equal(inventory.folders.find((entry) => entry.path === folder)?.branch, branch);
+    const resolved = await resolveWorktreeProject(folder);
+
+    assert.equal(resolved.ok, true);
+    assert.equal(resolved.project.mainCheckout, repo);
 });
 
 test("worktree inventory reconciles folders, orphans without invoking untrusted git, symlinks, stale Git records, and Pocket branches", async () => {

@@ -23,7 +23,7 @@ import { lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { describe } from "./errors.ts";
 import { folders } from "./folders.ts";
-import { git, GitError, gitWithoutRepoFilters } from "./git.ts";
+import { git, GitError, gitLine, gitWithoutRepoFilters, listWorktreeFields } from "./git.ts";
 import { openNoFollow, openNoFollowSync } from "./no-follow.ts";
 import { workspaceScheme } from "./paths.ts";
 import { MAX_COPIED_BYTES, MAX_INCLUDE_BYTES } from "./worktree-copy.ts";
@@ -1051,11 +1051,13 @@ function realStrict(target: string, realpathFn: (p: string) => string): string |
     }
 }
 
-function parseFirstMainWorktree(porcelain: string): { path: string; bare: boolean } | undefined {
+function parseFirstMainWorktree(
+    fields: readonly string[],
+): { path: string; bare: boolean } | undefined {
     let path: string | undefined;
     let bare = false;
 
-    for (const line of porcelain.split("\0")) {
+    for (const line of fields) {
         if (line === "") {
             if (path !== undefined) {
                 return { path, bare };
@@ -1115,89 +1117,77 @@ export async function resolveWorktreeProject(
         };
     }
 
-    let sourceTop: string | undefined;
-    let within = "";
-    let gitDir: string | undefined;
-    let commonDir: string | undefined;
-    let head: string | undefined;
+    const readOptions = { safeReadOnly: true, timeoutMs, signal };
+    // Each path may contain line breaks. Do not combine path-valued arguments into one output.
+    const readPath = async (arg: string) =>
+        gitLine(await git(sourceCwd, ["rev-parse", arg], readOptions));
+    const blocked = (reason: string): ProjectResolution => ({
+        ok: false,
+        status: "blocked",
+        code: "git-error",
+        reason,
+    });
+    let top: string;
 
     try {
-        const out = await git(
-            sourceCwd,
-            [
-                "rev-parse",
-                "--show-toplevel",
-                "--show-prefix",
-                "--git-dir",
-                "--git-common-dir",
-                "--verify",
-                "HEAD",
-            ],
-            { safeReadOnly: true, timeoutMs, signal },
-        );
-        const lines = out.replace(/\r\n/g, "\n").split("\n");
-
-        if (lines.length >= 5 && lines[0] !== "" && lines[4]!.trim() !== "") {
-            sourceTop = await realOf(lines[0]!);
-            within = lines[1]!;
-            gitDir = await realOf(resolve(sourceCwd, lines[2]!));
-            commonDir = await realOf(resolve(sourceCwd, lines[3]!));
-            head = lines[4]!.trim();
-        }
-    } catch {
-        // Fall through to distinguish "not a git repository" from "no commits yet".
-    }
-
-    if (
-        sourceTop === undefined ||
-        gitDir === undefined ||
-        commonDir === undefined ||
-        head === undefined
-    ) {
+        top = await readPath("--show-toplevel");
+    } catch (error) {
         if (signal?.aborted) {
             return cancelled();
         }
 
-        try {
-            const top = await git(sourceCwd, ["rev-parse", "--show-toplevel"], {
-                safeReadOnly: true,
-                timeoutMs,
-                signal,
-            });
-
-            if (top.trim() !== "") {
-                return {
-                    ok: false,
-                    status: "no-commits",
-                    code: "no-commits",
-                    reason: "The repository has no commits yet: commit once, then try again.",
-                };
-            }
-        } catch (error) {
-            // Git that did not get to answer (a busy disk) says nothing of the folder.
-            if (error instanceof GitError && error.exitCode === undefined) {
-                return {
-                    ok: false,
-                    status: "blocked",
-                    code: "git-error",
-                    reason: error.message,
-                };
-            }
-
-            return {
-                ok: false,
-                status: "not-repo",
-                code: "not-git-repo",
-                reason: "This folder is not in a git repository, so it cannot have a worktree.",
-            };
+        // Git that did not get to answer (a busy disk) says nothing of the folder.
+        if (error instanceof GitError && error.exitCode === undefined) {
+            return blocked(error.message);
         }
 
         return {
             ok: false,
-            status: "blocked",
-            code: "git-error",
-            reason: "Could not inspect this git repository.",
+            status: "not-repo",
+            code: "not-git-repo",
+            reason: "This folder is not in a git repository, so it cannot have a worktree.",
         };
+    }
+
+    let head: string;
+    let within: string;
+    let dir: string;
+    let common: string;
+
+    try {
+        head = gitLine(
+            await git(sourceCwd, ["rev-parse", "--verify", "--quiet", "HEAD"], {
+                ...readOptions,
+                allowExit: [1],
+            }),
+        );
+
+        if (head === "") {
+            return {
+                ok: false,
+                status: "no-commits",
+                code: "no-commits",
+                reason: "The repository has no commits yet: commit once, then try again.",
+            };
+        }
+
+        [within, dir, common] = await Promise.all([
+            readPath("--show-prefix"),
+            readPath("--git-dir"),
+            readPath("--git-common-dir"),
+        ]);
+    } catch (error) {
+        return signal?.aborted ? cancelled() : blocked(describe(error));
+    }
+
+    const [sourceTop, gitDir, commonDir] = await Promise.all([
+        top === "" ? undefined : realOf(top),
+        dir === "" ? undefined : realOf(resolve(sourceCwd, dir)),
+        common === "" ? undefined : realOf(resolve(sourceCwd, common)),
+    ]);
+
+    if (sourceTop === undefined || gitDir === undefined || commonDir === undefined) {
+        return blocked("Could not inspect this git repository.");
     }
 
     // In the main checkout (including `--separate-git-dir`), `--git-dir` equals `--git-common-dir`.
@@ -1220,13 +1210,9 @@ export async function resolveWorktreeProject(
             }
 
             try {
-                const candidateCommon = (
-                    await git(candidate, ["rev-parse", "--git-common-dir"], {
-                        safeReadOnly: true,
-                        timeoutMs,
-                        signal,
-                    })
-                ).replace(/\r?\n$/, "");
+                const candidateCommon = gitLine(
+                    await git(candidate, ["rev-parse", "--git-common-dir"], readOptions),
+                );
 
                 return candidateCommon !== "" &&
                     (await realOf(resolve(candidate, candidateCommon))) === commonDir
@@ -1240,13 +1226,7 @@ export async function resolveWorktreeProject(
         let resolvedMain: string | undefined;
 
         try {
-            const first = parseFirstMainWorktree(
-                await git(sourceTop, ["worktree", "list", "--porcelain", "-z"], {
-                    safeReadOnly: true,
-                    timeoutMs,
-                    signal,
-                }),
-            );
+            const first = parseFirstMainWorktree(await listWorktreeFields(sourceTop, readOptions));
 
             if (first !== undefined && !first.bare) {
                 resolvedMain = await validateMainCandidate(first.path);

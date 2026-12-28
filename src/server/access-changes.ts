@@ -841,6 +841,7 @@ export class AccessChanges {
 
             if (hook.by !== previousOwner) {
                 rotateHookSecret(hook);
+                hook.reconnectAfterHandover = true;
             }
         }
 

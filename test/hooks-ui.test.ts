@@ -16,6 +16,7 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { THIS_SERVER } from "../src/server/access.ts";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
@@ -365,6 +366,50 @@ test("webhook prompt updates enforce ownership and validate the request over HTT
     assert.equal((await ping(originalSecret!)).status, 404);
     assert.equal((await ping(newSecret)).status, 200);
     assert.equal((await request(`hooks/${hook.id}/remove`, {})).status, 200);
+});
+
+test("an automatic webhook handover shows which connections need new details", real, async () => {
+    const id = await newSession(app);
+    const guest = await addPerson(app, "Transfers hooks", "guest");
+
+    const make = async (name: string, signed: boolean): Promise<HookView> => {
+        const added = await request("hooks", { target: Number(id), name, signed }, guest.token);
+
+        assert.equal(added.status, 200);
+
+        return (await added.json()) as HookView;
+    };
+
+    const signed = await make("Transferred GitHub hook", true);
+    const unsigned = await make("Transferred service hook", false);
+
+    await app.accessChanges.choosePeople(
+        THIS_SERVER,
+        (app.config.server.users ?? []).filter((id) => id !== guest.user.id),
+    );
+    await page.setViewport(VIEWPORTS.mobile);
+    await openHooks(id);
+    const notice = (name: string) =>
+        inPage<string>(`return JSON.stringify([...document.querySelectorAll('.hook')]
+            .find(row => row.querySelector('strong')?.textContent === ${JSON.stringify(name)})
+            ?.querySelector('.hook-reconnect')?.textContent ?? "")`);
+
+    assert.match(await notice(signed.name), /Paste the new one into GitHub's Secret for it/);
+    assert.match(await notice(unsigned.name), /Give the new address to whatever posts to it/);
+    const transferred = (await hooks()).find((hook) => hook.id === unsigned.id)!;
+
+    assert.ok(transferred.path !== unsigned.path, "an automatic handover replaces the address");
+    await delivered(
+        transferred,
+        id,
+        "Something happened that you were set up to hear about. Say in a line what it is, and whether anything needs doing.",
+    );
+    assert.equal(
+        (await hooks()).find((hook) => hook.id === transferred.id)?.reconnectAfterHandover,
+        undefined,
+    );
+    assert.equal((await request(`hooks/${signed.id}/remove`, {})).status, 200);
+    assert.equal((await request(`hooks/${unsigned.id}/remove`, {})).status, 200);
 });
 
 test(
