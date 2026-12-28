@@ -2962,7 +2962,7 @@ document.getElementById("arm-a").addEventListener("click", () => {
 document.getElementById("delay-a").addEventListener("click", () => {
     setTimeout(() => {
         parent.postMessage({ type: "pocket-follow-up", text: "delayed-old-a" }, "*");
-    }, 180);
+    }, 3000);
 });
 addEventListener("pocket:tweak", () => {
     parent.postMessage({ type: "pocket-follow-up", text: "stale-after-failed-goto" }, "*");
@@ -3055,7 +3055,40 @@ document.getElementById("ask-b").addEventListener("click", () => {
             const armA = (created.geometry as any[]).find((g) => g.pid === "ga-arm");
             const delayA = (created.geometry as any[]).find((g) => g.pid === "ga-delay");
 
-            assert.ok(askA && armA && delayA);
+            const logBox = (created.geometry as any[]).find((g) => g.pid === "ga-log");
+
+            assert.ok(askA && armA && delayA && logBox);
+
+            /** Wait until page A has recorded `count` refusals, and give its log. A pick reads it, and is no gesture. */
+            const refusals = async (count: number) => {
+                let log = "";
+
+                await until(
+                    async () => {
+                        const picked = (await mgr.sendCommand(
+                            makeReq({
+                                type: "pick",
+                                point: {
+                                    x: Math.round(logBox.rect.x + 4),
+                                    y: Math.round(logBox.rect.y + 8),
+                                },
+                            }),
+                            sid,
+                        )) as Record<string, any>;
+
+                        log = picked.result.textBlock?.text ?? "";
+
+                        return (
+                            (log.match(/ERR:Only after the person taps the page/g) ?? []).length >=
+                            count
+                        );
+                    },
+                    `${count} refused follow-ups on page A`,
+                    20_000,
+                );
+
+                return log;
+            };
 
             // (d) Ordinary same-page server input -> page handler follow-up accepted.
             await mgr.sendCommand(
@@ -3096,7 +3129,7 @@ document.getElementById("ask-b").addEventListener("click", () => {
                 (err: any) => err?.status === 404,
             );
             await mgr.sendCommand(makeReq({ type: "tweak-set", values: { "--probe": "1" } }), sid);
-            await new Promise((r) => setTimeout(r, 60));
+            await refusals(1);
 
             // (c) Delayed old-page follow-up timer started before a navigation attempt -> MUST be rejected!
             await mgr.sendCommand(
@@ -3119,10 +3152,8 @@ document.getElementById("ask-b").addEventListener("click", () => {
                 ),
                 (err: any) => err?.status === 404,
             );
-            await new Promise((r) => setTimeout(r, 260));
 
-            const pollA = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
-            const logA = (pollA.textBlocks as any[]).find((b) => b.pid === "ga-log")?.text ?? "";
+            const logA = await refusals(2);
 
             assert.ok(
                 logA.includes("ERR:Only after the person taps the page"),
@@ -3160,11 +3191,8 @@ document.getElementById("ask-b").addEventListener("click", () => {
                     makeReq({ type: "tweak-set", values: { [`--invalid-${index}`]: "1" } }),
                     sid,
                 );
-                await new Promise((r) => setTimeout(r, 60));
 
-                const pollInvalid = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
-                const logInvalid =
-                    (pollInvalid.textBlocks as any[]).find((b) => b.pid === "ga-log")?.text ?? "";
+                const logInvalid = await refusals(errorCount + 1);
                 const nextErrorCount = (
                     logInvalid.match(/ERR:Only after the person taps the page/g) ?? []
                 ).length;
