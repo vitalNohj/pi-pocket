@@ -5901,3 +5901,62 @@ test("a revert asks for the names in the page first, then for those of the last 
         );
     }
 });
+
+for (const edited of [true, false]) {
+    test(
+        `a revert by the selector of one ${edited ? "edited" : "unedited"} element leaves an edit whose cut selector is the same now`,
+        { skip: findBrowser() === undefined, timeout: 60_000 },
+        async () => {
+            const path = "c/" + session + "/render/sessions";
+            const id = "one-found";
+            // The whole selector of the first one is what is left of the one that the page gives the other.
+            const selector = `#${cutId}`.slice(0, 500);
+            const content = `<!doctype html><body><p id="${selector.slice(1)}" data-pid="p1">First</p><p id="other" data-pid="p2">Other</p><script>
+                const other = document.getElementById("other");
+                new MutationObserver((_, observer) => {
+                    observer.disconnect();
+                    other.id = "${cutId}";
+                }).observe(other, { childList: true });
+            </script></body>`;
+
+            await publishDesign(app, session, { id, title: "One found", content });
+
+            for (const ref of [{ selector }, { selector, pid: "p1" }]) {
+                const created = await call("owner", path, { id, viewport: "mobile" });
+
+                assert.equal(created.status, 200);
+                const sid = path + "/" + created.data!.sessionId;
+
+                const edit = async (body: Record<string, unknown>) => {
+                    const answer = await call("owner", sid + "/commands", {
+                        type: "edit-text",
+                        ...body,
+                    });
+
+                    assert.equal(answer.status, 200);
+
+                    return answer.data!.result;
+                };
+
+                const texts = (result: any) => result.items.map((item: any) => item.after);
+
+                try {
+                    await edit({ enabled: true });
+
+                    if (edited) {
+                        await edit({ pid: "p1", text: "Changed" });
+                    }
+
+                    await edit({ pid: "p2", text: "Changed too" });
+                    assert.deepEqual(
+                        texts(await edit({ ...ref, revert: true })),
+                        edited ? ["First"] : [],
+                    );
+                    assert.deepEqual(texts(await edit({ revert: true })), ["Other"]);
+                } finally {
+                    await call("owner", sid, undefined, "DELETE");
+                }
+            }
+        },
+    );
+}

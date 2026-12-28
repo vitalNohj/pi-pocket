@@ -613,14 +613,14 @@ const EDITS_IN_PAGE_SCRIPT = String.raw`((input) => {
     "use strict";
 ${DOM_HELPERS_SOURCE}
 
-    const found =
+    const one =
         typeof input.selector === "string" && unique(input.selector)
             ? doc.querySelector(input.selector)
             : null;
 
     return [...(globalThis.pocketEdits ?? [])]
         .filter(([el]) => el.isConnected)
-        .map(([el, { id }]) => ({ id, found: el === found, target: targetOf(el) }));
+        .map(([el, { id }]) => ({ id, found: one && el === one, target: targetOf(el) }));
 })`;
 
 const REVERT_TEXT_SCRIPT = String.raw`((input) => {
@@ -1124,8 +1124,8 @@ export async function applyTextEditInPage(
 }
 
 /**
- * The ids of the edits whose elements are in the page, each with whether the element has all the names of `ref` now: it
- * is the only one that the selector finds, or the selector is the one that a target of it gives, which can be cut.
+ * The ids of the edits whose elements are in the page, each with whether the element has all the names of `ref` now. A
+ * selector that finds one element is of that one only. Else it is of each element whose target gives it: it can be cut.
  */
 export async function editsInPage(
     page: DesignPage,
@@ -1140,8 +1140,7 @@ export async function editsInPage(
         edits.set(
             String(each.id),
             (ref.selector === undefined ||
-                each.found === true ||
-                target?.selector === ref.selector) &&
+                (each.found ?? target?.selector === ref.selector) === true) &&
                 (ref.pid === undefined || target?.pid === ref.pid),
         );
     }
