@@ -5,7 +5,8 @@
  * are: the last commit, uncommitted changes, and new files. Ignored files, such as node_modules, are not copied.
  */
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readdir, rename, rm, rmdir } from "node:fs/promises";
+import { constants } from "node:fs";
+import { chmod, lchmod, mkdir, open, readdir, rename, rm, rmdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { describe, HttpError } from "./errors.ts";
 import {
@@ -1015,20 +1016,53 @@ async function moveWorktreeLocked(root: string, from: string, to: string): Promi
     }
 }
 
-/** Delete `folder`, also where a folder in it allows no writes. A link goes; what it points to stays. */
-async function removeLeftFolder(folder: string): Promise<void> {
-    const open = async (dir: string): Promise<void> => {
-        await chmod(dir, 0o700);
+/** Linux's flag for a handle that only names a file: it opens a folder that allows no reads too. Node does not name it. */
+const O_PATH = 0o10000000;
+
+/** Let this user write in `dir` and each folder in it. A link that takes the place of a folder meanwhile is not followed. */
+async function allowWrites(dir: string): Promise<void> {
+    if (process.platform !== "linux") {
+        // Only macOS has `lchmod`; on Windows, a mode says nothing about who may write in a folder.
+        await (process.platform === "darwin" ? lchmod : chmod)(dir, 0o700);
 
         for (const entry of await readdir(dir, { withFileTypes: true })) {
             if (entry.isDirectory()) {
-                await open(join(dir, entry.name));
+                await allowWrites(join(dir, entry.name));
             }
         }
-    };
 
+        return;
+    }
+
+    try {
+        const handle = await open(dir, O_PATH | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+
+        try {
+            // The folder that is open, whatever has its path now.
+            const opened = `/proc/self/fd/${handle.fd}`;
+
+            await chmod(opened, 0o700);
+
+            for (const entry of await readdir(opened, { withFileTypes: true })) {
+                if (entry.isDirectory()) {
+                    await allowWrites(join(opened, entry.name));
+                }
+            }
+        } finally {
+            await handle.close();
+        }
+    } catch (error) {
+        // It is gone, or no folder anymore: the removal sees what is there.
+        if (!["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+            throw error;
+        }
+    }
+}
+
+/** Delete `folder`, also where a folder in it allows no writes. A link goes; what it points to stays. */
+async function removeLeftFolder(folder: string): Promise<void> {
     if ((await folders.read(folder, "lstat", folder))?.kind === "folder") {
-        await open(folder);
+        await allowWrites(folder);
         await rm(folder, { recursive: true, force: true });
     }
 }
