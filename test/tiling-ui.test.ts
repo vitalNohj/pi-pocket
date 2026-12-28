@@ -117,12 +117,23 @@ test("tiled windows: off for a new person until they turn them on, as before for
         await page.navigate(`${base}/`);
     };
 
-    // As the app's Sign out ends it: the server's cookie goes, the browser's appearance stays. Not waited for in the
-    // page: it ends with a new page load, which would take the answer with it.
-    const signOut = () =>
-        page
-            .evaluate(`void (await import("/store.js")).signOut()`)
-            .then(() => ready(`!!document.querySelector(".signin")`));
+    // As the app's Sign out ends it: the server's cookie goes, the browser's appearance stays. It ends with a new page
+    // load, which takes the answer of whatever the page is asked meanwhile: not waited for, and the look asks again.
+    const signOut = async () => {
+        await page.evaluate(`void (await import("/store.js")).signOut()`);
+        await until(async () => {
+            try {
+                return (
+                    (await page.evaluate(`return String(!!document.querySelector(".signin"))`)) ===
+                    "true"
+                );
+            } catch (error) {
+                assert.match((error as Error).message, /navigated or closed/);
+
+                return false;
+            }
+        }, "the sign-in page");
+    };
 
     const reload = async () => {
         await page.evaluate(`window.beforeReload = true`);
