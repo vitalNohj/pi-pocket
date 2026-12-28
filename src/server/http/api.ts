@@ -2,7 +2,7 @@
  * `/api`: the routes the web app calls. Each needs a signed-in person, and each but a GET needs the `X-Pocket` header,
  * which a form on another site cannot send. A conversation's routes are in `conversation-routes.ts`.
  */
-import { type Dirent, readdirSync, realpathSync } from "node:fs";
+import type { Dirent } from "node:fs";
 import { stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, networkInterfaces } from "node:os";
@@ -28,7 +28,8 @@ import { inFolder, THIS_SERVER } from "../access.ts";
 import type { ComputerSettings, User } from "../config.ts";
 import { MAX_AVATAR, readAvatar } from "../avatars.ts";
 import { HttpError, optionalText } from "../errors.ts";
-import { isPrivateManagedWorktreePath } from "../file-policy.ts";
+import { arePrivateManagedWorktreePaths, isPrivateManagedWorktreePath } from "../file-policy.ts";
+import { folders } from "../folders.ts";
 import { isOwner, STARTS_AS } from "../roles.ts";
 import { isLocalRequest, withReveal } from "../local-browser.ts";
 import { expandFolder, expandHome, machineRoots, parentFolder } from "../paths.ts";
@@ -49,6 +50,10 @@ import {
     readJson,
 } from "./io.ts";
 import { pushRoutes } from "./push-routes.ts";
+import { isThingId } from "../things.ts";
+import { checkedTopics, type LiveWish } from "../widget-live.ts";
+import { previewStyle } from "./thing-kit.ts";
+import { thingsRoutes } from "./things.ts";
 
 /** The most sessions one invite to chosen sessions gives. */
 const MAX_CHOSEN = 200;
@@ -166,6 +171,8 @@ function createLinkQueue(statLink: SymlinkStat) {
 
 const linkQueues = new WeakMap<SymlinkStat, ReturnType<typeof createLinkQueue>>();
 
+type FolderEntry = Pick<Dirent, "name" | "isDirectory" | "isSymbolicLink">;
+
 /**
  * The folders inside `path`, with symlinks to folders too. A symlink's target may hang (a stale automount), which
  * stopped the whole server when this was a synchronous stat; a target that takes too long is left out instead.
@@ -176,15 +183,20 @@ export async function listSubfolders(
     showHidden: boolean,
     {
         statLink = defaultStatLink,
-        readDir = () => readdirSync(path, { withFileTypes: true }),
+        readDir = async () =>
+            (await folders.read(path, "entries", path)).map(({ name, folder, link }) => ({
+                name,
+                isDirectory: () => folder,
+                isSymbolicLink: () => link,
+            })),
         timeoutMs = SYMLINK_STAT_MS,
     }: {
         statLink?: SymlinkStat;
-        readDir?: () => Dirent[];
+        readDir?: () => FolderEntry[] | Promise<FolderEntry[]>;
         timeoutMs?: number;
     } = {},
 ): Promise<{ name: string; path: string }[]> {
-    const visible = readDir().filter((entry) => showHidden || !entry.name.startsWith("."));
+    const visible = (await readDir()).filter((entry) => showHidden || !entry.name.startsWith("."));
     const linkTargets = visible
         .filter((entry) => entry.isSymbolicLink())
         .map((entry) => join(path, entry.name));
@@ -219,12 +231,8 @@ function lanAddresses(): string[] {
 
 /** A 6-digit code from a request body, or a 400 that says what to enter. */
 /** A folder's real path here, or the path as given when it cannot be read. */
-function realpathOrSelf(path: string): string {
-    try {
-        return realpathSync(path);
-    } catch {
-        return path;
-    }
+function realpathOrSelf(path: string): Promise<string> {
+    return folders.read(path, "realOr", path);
 }
 
 /** A folder listing as the picker reads it (`GET /api/fs`, `/api/runners/:id/fs`). */
@@ -355,6 +363,29 @@ async function authenticatorRoute(
     }
 
     throw new HttpError(404, "Not found");
+}
+
+/** What the open pages of a tab ask to read live (`pi.live`), by widget. */
+function liveWishes(value: unknown): Record<string, LiveWish> {
+    const wishes: Record<string, LiveWish> = {};
+
+    for (const [id, wish] of Object.entries(value ?? {})) {
+        const { version, page, topics: raw } = (wish ?? {}) as Record<string, unknown>;
+        const topics = checkedTopics(raw);
+
+        if (
+            !isThingId(id) ||
+            !Number.isSafeInteger(version) ||
+            !Number.isSafeInteger(page) ||
+            topics === undefined
+        ) {
+            throw new HttpError(400, "live must be { version, page, topics } by widget id");
+        }
+
+        wishes[id] = { version: version as number, page: page as number, topics };
+    }
+
+    return wishes;
 }
 
 /** The `/api` routes. Each HTTP handler makes its own, and its event streams live as long as it does. */
@@ -913,6 +944,25 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, { ok: true });
         }
 
+        // The person's own workspaces (`workspace-names.ts`): one saved, one deleted, or one put back.
+        if (first === "workspaces" && method === "POST") {
+            const body = (await readJson(request)) as Record<string, unknown>;
+
+            if (second === undefined) {
+                return json(response, 200, {
+                    workspaces: await app.workspaceNames.save(user, body),
+                });
+            } else if (second === "delete") {
+                return json(response, 200, await app.workspaceNames.remove(user, body.id));
+            } else if (second === "restore") {
+                await app.workspaceNames.restore(user, body);
+            } else {
+                throw new HttpError(404, "Not found");
+            }
+
+            return json(response, 200, { ok: true });
+        }
+
         if (first === "logout" && method === "POST") {
             // First: when this fails, they stay signed in and can try again.
             auth.endBrowserPush(user, request);
@@ -1042,6 +1092,67 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 body.ids.slice(0, MAX_PEEKS).map((id) => conversationId(String(id))),
                 body.seq as number | undefined,
             );
+
+            return json(response, 200, { ok: true });
+        }
+
+        // The widgets a connection has open: it gets `widget` events of them until it sends another list.
+        if (first === "widgets" && second === "open" && method === "POST") {
+            const body = await readJson<{
+                connection?: unknown;
+                ids?: unknown;
+                fresh?: unknown;
+                live?: unknown;
+                seq?: unknown;
+            }>(request);
+            const isList = (value: unknown): value is string[] =>
+                Array.isArray(value) && value.length <= 200 && value.every(isThingId);
+
+            if (!isList(body.ids) || !isList(body.fresh ?? [])) {
+                throw new HttpError(400, "ids and fresh must be lists of widget ids");
+            }
+
+            if (!Number.isSafeInteger(body.seq)) {
+                throw new HttpError(400, "seq must be a whole number");
+            }
+
+            app.setWidgets(
+                user,
+                String(body.connection ?? ""),
+                body.ids,
+                body.seq as number,
+                (body.fresh ?? []) as string[],
+                liveWishes(body.live),
+            );
+
+            return json(response, 200, { ok: true });
+        }
+
+        // The look of the widget kit, for previews that run no script.
+        if (first === "widgets" && second === "kit.css" && method === "GET") {
+            response
+                .writeHead(200, {
+                    "content-type": "text/css; charset=utf-8",
+                    "cache-control": "no-cache",
+                })
+                .end(previewStyle());
+
+            return;
+        }
+
+        // Where this person's widgets are, on each of their devices (`widget-layouts.ts`).
+        if (first === "widget-layouts") {
+            if (second === undefined && method === "GET") {
+                return json(response, 200, { devices: await app.widgetLayouts.list(user) });
+            }
+
+            if (second !== undefined && method === "PUT") {
+                await app.widgetLayouts.save(user, second, await readJson(request));
+            } else if (second !== undefined && method === "DELETE") {
+                await app.widgetLayouts.forgetDevice(user, second);
+            } else {
+                throw new HttpError(405, "That route takes GET, PUT, or DELETE");
+            }
 
             return json(response, 200, { ok: true });
         }
@@ -1375,6 +1486,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
         // Usage left of each provider: for whoever may open the Providers sheet, the owner.
         if (first === "usage" && second === undefined && method === "GET") {
             requireOwner(user);
+            await app.syncUsageEligibility();
 
             return json(response, 200, app.usageSnapshot());
         }
@@ -1870,7 +1982,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 throw new HttpError(400, "choice must be trust, trust-parent, or distrust");
             }
 
-            app.setFolderTrust(user, second, folders, choice);
+            await app.setFolderTrust(user, second, folders, choice);
 
             return json(response, 200, await app.projectsOn(user, second));
         }
@@ -2023,17 +2135,34 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 runner?: unknown;
                 extraFolders?: unknown;
                 otherComputers?: unknown;
+                start?: unknown;
             }>(request);
+            const { extraFolders, otherComputers } = body;
 
             return json(
                 response,
                 200,
-                await app.commands.createSession(user, body, {
-                    extraFolders: body.extraFolders,
-                    otherComputers: body.otherComputers,
-                    signal: controller.signal,
-                }),
+                typeof body.start === "string" && body.worktree === true
+                    ? await app.commands.createCancellable(user, body, body.start, {
+                          extraFolders,
+                          otherComputers,
+                          // On another computer it can wait for that computer's approval, which ends with the page.
+                          ...(typeof body.runner === "string" ? { signal: controller.signal } : {}),
+                      })
+                    : await app.commands.createSession(user, body, {
+                          extraFolders,
+                          otherComputers,
+                          signal: controller.signal,
+                      }),
             );
+        }
+
+        if (first === "sessions" && second === "cancel" && method === "POST") {
+            const body = await readJson<{ start?: unknown }>(request);
+
+            return json(response, 200, {
+                cancelled: app.commands.cancelStart(user, String(body.start)),
+            });
         }
 
         // Whom a session is shared with, and whom it can be: its starter's and the owner's to see (`access.ts` `mayShare`).
@@ -2094,6 +2223,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
             const { repeating } = await app.commands.updateSession(id, user, body);
 
             return json(response, 200, { ok: true, repeating });
+        }
+
+        if (first === "things") {
+            return thingsRoutes(route, parts.slice(1));
         }
 
         if (
@@ -2159,10 +2292,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
             const given = app.policy.givenFolders(user, THIS_SERVER);
             const asked = url.searchParams.get("path") || "~";
+            const home = await realpathOrSelf(homedir());
             // With no folder asked for, the picker opens in the home folder when that is theirs (someone given `/`),
             // else in the first folder given to them.
-            const homeIsTheirs =
-                given?.some((each) => inFolder(realpathOrSelf(homedir()), each)) === true;
+            const homeIsTheirs = given !== undefined && given.some((each) => inFolder(home, each));
             const requested =
                 given !== undefined && asked === "~" && !homeIsTheirs ? (given[0] ?? asked) : asked;
             // Someone given folders browses inside them only: anywhere else, the picker lists the folders given.
@@ -2181,7 +2314,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
             // answer: nothing is learned of what is outside.
             if (
                 outside(
-                    realpathOrSelf(
+                    await realpathOrSelf(
                         resolve(expandFolder(requested.trim() === "" ? "~" : requested.trim())),
                     ),
                 )
@@ -2190,7 +2323,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
             }
 
             // Its real path, links followed: what the folders given are compared with, and what a session is saved by.
-            const path = app.workspace.checkDirectory(requested);
+            const path = await app.workspace.checkDirectory(requested);
 
             // Inside a given folder by its path, but not once read (a link in it changed meanwhile): the same answer.
             if (outside(path)) {
@@ -2206,7 +2339,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
                       worktreesDir: app.worktreesDir,
                   };
 
-            if (privateCheck !== undefined && isPrivateManagedWorktreePath(path, privateCheck)) {
+            if (
+                privateCheck !== undefined &&
+                (await isPrivateManagedWorktreePath(path, privateCheck))
+            ) {
                 throw new HttpError(403, "That folder is private to the owner.");
             }
 
@@ -2225,7 +2361,13 @@ export function createApi(options: HttpOptions, auth: Auth) {
             }
 
             if (privateCheck !== undefined) {
-                dirs = dirs.filter((dir) => !isPrivateManagedWorktreePath(dir.path, privateCheck));
+                const hidden = await arePrivateManagedWorktreePaths(
+                    path,
+                    dirs.map((dir) => dir.path),
+                    privateCheck,
+                );
+
+                dirs = dirs.filter((_, index) => !hidden[index]);
             }
 
             // The folders of this person's newest sessions here: another computer's folders are not on this one.
@@ -2243,7 +2385,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                         roots: await machineRoots(),
                         dirs: dirs.slice(0, 1000),
                     },
-                    given === undefined ? undefined : given.map(realpathOrSelf),
+                    given === undefined ? undefined : await Promise.all(given.map(realpathOrSelf)),
                 ),
                 recent,
             });
@@ -2259,16 +2401,37 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
             if (
                 !isOwner(user) &&
-                isPrivateManagedWorktreePath(expandHome(body.path.trim()), {
+                (await isPrivateManagedWorktreePath(expandHome(body.path.trim()), {
                     canonicalDataDir: app.canonicalDataDir,
                     managedStorage: app.managedStorage,
                     worktreesDir: app.worktreesDir,
-                })
+                }))
             ) {
                 throw new HttpError(403, "That folder is private to the owner.");
             }
 
-            return json(response, 200, { path: app.workspace.makeFolder(user, body.path) });
+            return json(response, 200, { path: await app.workspace.makeFolder(user, body.path) });
+        }
+
+        // The bar about old worktrees that go after an update: also with the session-cleanup module off.
+        if (first === "old-worktrees" && second === undefined && method === "GET") {
+            return json(response, 200, {
+                notice: await app.sessionCleanup.oldReleasesNotice(user.id),
+            });
+        }
+
+        if (first === "old-worktrees" && second === "ok" && method === "POST") {
+            await app.sessionCleanup.startOldReleases(user.id);
+
+            return json(response, 200, {
+                notice: await app.sessionCleanup.oldReleasesNotice(user.id),
+            });
+        }
+
+        if (first === "old-worktrees" && second === "closed" && method === "POST") {
+            app.sessionCleanup.closeOldReleasesNotice(user.id);
+
+            return json(response, 200, {});
         }
 
         if (first === "settings" && method === "POST") {
@@ -2435,6 +2598,16 @@ export function createApi(options: HttpOptions, auth: Auth) {
             app.setExtensionExtraFolders(user, second, body?.enabled);
 
             return json(response, 200, { ok: true });
+        }
+
+        // The first-run walkthrough is finished: it closes in every tab of the owner's.
+        if (first === "onboarding" && second === undefined && method === "POST") {
+            requireOwner(user);
+            const body = await readJson<{ status?: unknown } | null>(request);
+
+            await app.setOnboarding(user, body?.status);
+
+            return json(response, 200, { onboarding: app.config.onboarding });
         }
 
         if (first === "extensions" && second === undefined && method === "GET") {

@@ -5,8 +5,7 @@
  * operations people call directly check who may do them; `conversationPath` and `uploadDirectory` leave seeing the
  * conversation to their callers.
  */
-import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, posix, resolve, sep, win32 } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { ConversationId } from "@earendil-works/pi-durable";
@@ -16,10 +15,8 @@ import type { PocketApp } from "./app.ts";
 import {
     type Branches,
     branchesIn,
-    gitDirOf,
     type Head,
     headIn,
-    headOf,
     isRemoteBranch,
     localName,
     switchBranch,
@@ -42,8 +39,19 @@ import type { User } from "./config.ts";
 import { describe, HttpError } from "./errors.ts";
 import { matchesUpload, type ReadableFile, type UploadContent } from "./upload-content.ts";
 import { uploadDirectory } from "./upload-references.ts";
-import { filePolicy } from "./file-policy.ts";
+import { filePolicy, type FilePolicy } from "./file-policy.ts";
 import { FileLists, type FileListing, type FileView, viewFile } from "./files.ts";
+import {
+    ENTRIES_READ,
+    isAnchored,
+    joinPlaces,
+    MATCHES_CHECKED,
+    MATCHES_SHOWN,
+    PATH_LONGEST,
+    sameEnding,
+    type ToolPlaces,
+    toolPlaces,
+} from "./find-file.ts";
 import {
     type FolderAccess,
     localAccess,
@@ -51,10 +59,11 @@ import {
     remoteAccess,
     Unreachable,
 } from "./folder-access.ts";
+import { folders, FolderSilent } from "./folders.ts";
 import { GitError } from "./git.ts";
 import { displayPath, expandFolder, expandHome } from "./paths.ts";
 import { reveal, revealOn } from "./reveal.ts";
-import { type ClientEntry, projectEntry } from "./projection.ts";
+import { type ClientEntry, projectEntry, sharedEntry } from "./projection.ts";
 import { isImagePath } from "./http/assets.ts";
 import { RunnerImages, type ImageSource } from "./runner-images.ts";
 
@@ -66,30 +75,6 @@ const REMOTE_HEAD_TIMEOUT_MS = 10_000;
 const REMOTE_HEADS_KEPT = 256;
 
 /** A failure to reach a session's computer, as people read it; anything else as it is. */
-/**
- * The real path of `path`, a folder that may not exist yet: its nearest existing parent resolved (a link there leads
- * where it leads), with the rest kept as written.
- */
-function realInside(path: string): string {
-    let existing = path;
-    const rest: string[] = [];
-
-    for (;;) {
-        try {
-            return join(realpathSync(existing), ...rest);
-        } catch {
-            const parent = resolve(existing, "..");
-
-            if (parent === existing) {
-                return path;
-            }
-
-            rest.unshift(existing.slice(parent.length).replace(/^[\\/]+/, ""));
-            existing = parent;
-        }
-    }
-}
-
 function unreachable(error: unknown): never {
     throw error instanceof Unreachable ? new HttpError(409, describe(error)) : error;
 }
@@ -134,6 +119,34 @@ function remotePath(paths: PathKit, cwd: string, home: string | undefined, path:
     }
 
     return paths.resolve(cwd, path);
+}
+
+/** A path as the viewer names it: whole, and as people read it in the session. */
+export type ShownPath = { path: string; display: string };
+
+/**
+ * What a path in a message leads to when it names no file: the files that end the same way (`whole`: with all of what
+ * was written; `more`: how many are not listed), or nothing, with the nearest folder there is.
+ */
+export type NotFound =
+    | { kind: "matches"; whole: boolean; matches: ShownPath[]; more: number }
+    | { kind: "missing"; folder?: ShownPath };
+
+/** What a session's tool calls named: `all` for the owner, `shared` from what everyone else sees of the calls. */
+type SessionPlaces = { last: number; all: ToolPlaces; shared: ToolPlaces };
+
+/** The whole path a file is at when a link led to it, or undefined. Links above `cwd`, or its folder, do not count. */
+async function linkTarget(path: string, cwd: string): Promise<string | undefined> {
+    const inside = relative(cwd, path);
+    const base = inside.startsWith("..") || isAbsolute(inside) ? dirname(path) : cwd;
+    const [target, top] = await Promise.all([
+        folders.read(cwd, "realNative", path),
+        folders.read(cwd, "realNative", base),
+    ]);
+    // A disk that ignores case, or how an accent is written, gives a name back as it is stored.
+    const same = (each: string) => each.normalize("NFC").toLowerCase();
+
+    return same(target) === same(join(top, relative(base, path))) ? undefined : target;
 }
 
 export class Workspace {
@@ -183,32 +196,42 @@ export class Workspace {
      */
     readonly #edits = new Map<ConversationId, { last: number; entries: ClientEntry[] }>();
 
+    /** The lists `locate` searches. A person's own is kept for a short time too, as each name in it is checked again. */
+    readonly #searched = new FileLists();
+
+    /** The files and folders each session's tool calls named, and the newest entry read for them (`#toolPlaces`). */
+    readonly #places = new Map<ConversationId, SessionPlaces>();
+
+    /** Reads for `#places` under way: looks at the same time share one. */
+    readonly #placesUnderWay = new Map<ConversationId, Promise<SessionPlaces>>();
+
     /**
-     * Where each folder's repository keeps its files, for a minute: views ask on every update. A folder in none is
-     * asked about again after a few seconds, so one Pi has just run `git init` in shows its branch soon.
+     * What each folder has checked out, as last read. Views ask on every update and cannot wait for a folder, so they
+     * get this and `refreshHead` reads it again.
      */
-    readonly #gitDirs = new Map<string, { gitDir: string | undefined; at: number }>();
+    readonly #heads = new Map<string, { inRepository: boolean; head?: Head; json: string }>();
 
-    #gitDir(cwd: string): string | undefined {
+    /**
+     * Read again what a folder has checked out. Says whether it changed, which a folder that does not answer never does.
+     */
+    async refreshHead(cwd: string): Promise<boolean> {
+        // View metadata has no local repository; explicit local Git actions stay guarded.
         if (this.#app.workspaceScheme(cwd) !== undefined) {
-            // View metadata has no local repository; explicit local Git actions stay guarded.
-            return undefined;
+            return false;
         }
 
-        const known = this.#gitDirs.get(cwd);
+        const known = this.#heads.get(cwd)?.json;
 
-        if (
-            known !== undefined &&
-            Date.now() - known.at < (known.gitDir === undefined ? 5000 : 60_000)
-        ) {
-            return known.gitDir;
+        try {
+            const read = await folders.read(cwd, "headIn", cwd);
+            const json = JSON.stringify(read);
+
+            this.#heads.set(cwd, { ...read, json });
+
+            return json !== known;
+        } catch {
+            return false;
         }
-
-        const gitDir = gitDirOf(cwd);
-
-        this.#gitDirs.set(cwd, { gitDir, at: Date.now() });
-
-        return gitDir;
     }
 
     /**
@@ -219,6 +242,11 @@ export class Workspace {
         ConversationId,
         { head: Head | undefined; at: number; asking: boolean }
     >();
+
+    /** `refreshHead` for a session's folder. One on another computer is never read here: `head` asks that computer. */
+    async refreshHeadOf(id: ConversationId): Promise<boolean> {
+        return this.#app.runnerOf(id) === undefined && this.refreshHead(this.#app.cwdOf(id));
+    }
 
     /** Refuse when the session moved to another folder (or computer) since `cwd` was read: git would act on the old one. */
     #sameFolder(id: ConversationId, cwd: string, runner: string | undefined, doing: string): void {
@@ -266,24 +294,22 @@ export class Workspace {
         );
     }
 
-    /** Whether a folder is in a git repository. */
+    /** Whether a folder is in a git repository, as last read. */
     inRepository(cwd: string): boolean {
-        return this.#gitDir(cwd) !== undefined;
+        return this.#heads.get(cwd)?.inRepository === true;
     }
 
     /**
-     * What a conversation's folder has checked out, for its view: its repository's HEAD file, read as it is now. For a
-     * session on another computer, what it said last, asked again at most every few seconds; `changed` is told when
-     * the answer differs. Nothing while that computer is offline.
+     * What a conversation's folder has checked out, for its view, as last read (`refreshHead`). For a session on
+     * another computer, what it said last, asked again at most every few seconds; `changed` is told when the answer
+     * differs. Nothing while that computer is offline.
      */
     head(id: ConversationId, changed?: () => void): Head | undefined {
         if (this.#app.runnerOf(id) !== undefined) {
             return this.#remoteHead(id, changed);
         }
 
-        const gitDir = this.#gitDir(this.#app.cwdOf(id));
-
-        return gitDir === undefined ? undefined : headOf(gitDir);
+        return this.#heads.get(this.#app.cwdOf(id))?.head;
     }
 
     #remoteHead(id: ConversationId, changed?: () => void): Head | undefined {
@@ -339,7 +365,7 @@ export class Workspace {
             new HttpError(404, "This session's folder is not in a git repository.");
 
         // Here the repository is found on disk; on another computer git says, in the same round trip.
-        if (access === localAccess && this.#gitDir(cwd) === undefined) {
+        if (access === localAccess && !(await folders.read(cwd, "headIn", cwd)).inRepository) {
             throw notInRepository();
         }
 
@@ -409,7 +435,8 @@ export class Workspace {
 
         idle();
 
-        const before = this.head(id);
+        const before =
+            runner === undefined ? (await folders.read(cwd, "headIn", cwd)).head : this.head(id);
 
         // The checks above read the repository, there on a runner: the branch switches only for who still drives it,
         // with Pi still not working and the session still in the folder that was read, checked again right before git
@@ -444,6 +471,10 @@ export class Workspace {
             known.at = Date.now();
         }
 
+        if (runner === undefined) {
+            await this.refreshHead(cwd);
+        }
+
         const from = before !== undefined && "branch" in before ? ` from ${before.branch}` : "";
         const what =
             request.create === true || track !== undefined
@@ -462,7 +493,7 @@ export class Workspace {
      * to make it. A session is saved by this path, and judged by it (`access.ts` `inFolder`), as a runner's is
      * (`runners.ts` `checkFolder`): one started through a link counts as in the folder it works in, not in the link's.
      */
-    checkDirectory(path: string): string {
+    async checkDirectory(path: string): Promise<string> {
         if (this.#app.workspaceScheme(path.trim()) !== undefined) {
             throw new HttpError(
                 400,
@@ -471,41 +502,11 @@ export class Workspace {
         }
 
         const absolute = resolve(expandFolder(path.trim() === "" ? "~" : path.trim()));
-        let found;
 
-        try {
-            found = statSync(absolute);
-        } catch (error) {
-            const code = (error as NodeJS.ErrnoException).code;
-
-            if (code === "ENOTDIR") {
-                throw new HttpError(400, `${absolute} is inside a file, not a folder.`);
-            }
-
-            if (code === "ELOOP") {
-                throw new HttpError(400, `${absolute} is a link to nothing.`);
-            }
-
-            if (code !== "ENOENT") {
-                throw new HttpError(400, `Could not open ${absolute}: ${describe(error)}`);
-            }
-
-            // Not there, unless it is a link to nowhere: that cannot be made a folder either.
-            throw lstatSync(absolute, { throwIfNoEntry: false }) === undefined
-                ? new HttpError(404, `${absolute} isn't there.`)
-                : new HttpError(400, `${absolute} is a link to nothing.`);
-        }
-
-        if (!found.isDirectory()) {
-            throw new HttpError(400, `${absolute} is a file, not a folder.`);
-        }
+        await folders.read(absolute, "checkFolder", absolute);
 
         // The resolver the folders given are saved with (`access-changes.ts` `giveFolders`), so the two compare.
-        try {
-            return realpathSync.native(absolute);
-        } catch {
-            return absolute;
-        }
+        return folders.read(absolute, "realOr", absolute);
     }
 
     /**
@@ -513,7 +514,7 @@ export class Workspace {
      * folders (`/api/fs`): who can steer, and was not invited to one session. A folder already there is fine: it is the
      * one asked for. Returns its path.
      */
-    makeFolder(user: User, path: string): string {
+    async makeFolder(user: User, path: string): Promise<string> {
         // Making a folder is part of choosing one: whoever may browse this server's folders.
         this.#app.requireBrowse(user);
 
@@ -535,28 +536,16 @@ export class Workspace {
         const absolute = resolve(expanded);
 
         // Someone given folders makes new ones inside them only (`access.ts` `mayUseFolder`).
-        if (!this.#app.policy.mayUseFolder(user, THIS_SERVER, realInside(absolute))) {
+        const inside = await folders.read(absolute, "realInside", absolute);
+
+        if (!this.#app.policy.mayUseFolder(user, THIS_SERVER, inside)) {
             throw new HttpError(
                 403,
                 "You were not given this folder. Make new folders inside the ones you were given.",
             );
         }
 
-        try {
-            mkdirSync(absolute, { recursive: true });
-        } catch (error) {
-            const code = (error as NodeJS.ErrnoException).code;
-
-            // A file in the way, or a link that leads nowhere (or in a loop): the path cannot be a folder.
-            throw new HttpError(
-                409,
-                code === "EEXIST" || code === "ENOTDIR"
-                    ? `${absolute} is a file, or inside one.`
-                    : code === "ENOENT" || code === "ELOOP"
-                      ? `${absolute} is a broken link, or inside one.`
-                      : `Could not make ${absolute}: ${describe(error)}`,
-            );
-        }
+        await folders.read(absolute, "makeFolder", absolute);
 
         // Made, or a folder already: either way it must be a folder now.
         return this.checkDirectory(absolute);
@@ -573,7 +562,13 @@ export class Workspace {
         if (runner === undefined) {
             // The same bound as every file read through a session (`conversationFile`): today only the owner comes
             // here, who reads what Pi can, so it refuses nothing; it is asked so that this path has no rule of its own.
-            const file = this.conversationFile(user, id, path);
+            // What the viewer opens for the same path; one it does not find is told as written.
+            const found = await this.locate(id, user, path);
+            const file = await this.conversationFile(
+                user,
+                id,
+                typeof found === "string" ? found : path,
+            );
 
             if (typeof file !== "string" && !(await matchesUpload(file))) {
                 throw new HttpError(404, "File not found");
@@ -656,9 +651,13 @@ export class Workspace {
     uploadGrant(
         id: ConversationId,
     ): (ref: string, issued?: UploadContent) => Promise<UploadContent | undefined> {
-        return this.#app.sessionMeta(id) === undefined
-            ? async () => undefined
-            : this.#policy(id, false).grant;
+        if (this.#app.sessionMeta(id) === undefined) {
+            return async () => undefined;
+        }
+
+        const policy = this.#policy(id, false);
+
+        return async (ref, issued) => (await policy).grant(ref, issued);
     }
 
     #requireFileSession(user: User, id: ConversationId): void {
@@ -672,7 +671,8 @@ export class Workspace {
         }
     }
 
-    #requestPolicy(user: User, id: ConversationId) {
+    async #requestPolicy(user: User, id: ConversationId): Promise<FilePolicy | undefined> {
+        this.#requireFileSession(user, id);
         const policy = this.#app.policy;
 
         if (policy.isOwner(user) && user.sessions === undefined) {
@@ -688,7 +688,7 @@ export class Workspace {
     }
 
     /** The same server path boundary applies to previews, downloads, the viewer and file mentions. */
-    conversationFile(user: User, id: ConversationId, path: string): ReadableFile {
+    async conversationFile(user: User, id: ConversationId, path: string): Promise<ReadableFile> {
         this.#requireFileSession(user, id);
 
         if (this.#app.runnerOf(id) !== undefined) {
@@ -699,10 +699,10 @@ export class Workspace {
                 throw new HttpError(404, "Image not found");
             }
 
-            return this.#file(upload, this.#policy(id, false));
+            return this.#file(upload, await this.#policy(id, false));
         }
 
-        return this.#file(this.#localFilePath(id, path), this.#requestPolicy(user, id));
+        return this.#file(this.#localFilePath(id, path), await this.#requestPolicy(user, id));
     }
 
     #localFilePath(id: ConversationId, path: string): string {
@@ -710,8 +710,8 @@ export class Workspace {
         return resolve(this.#app.cwdOf(id), expandHome(path));
     }
 
-    #file(file: string, policy: ReturnType<typeof filePolicy> | undefined): ReadableFile {
-        const result = policy === undefined ? file : policy.file(file);
+    async #file(file: string, policy: FilePolicy | undefined): Promise<ReadableFile> {
+        const result = policy === undefined ? file : await policy.file(file);
 
         if (result === undefined) {
             throw new HttpError(404, "Image not found");
@@ -720,7 +720,7 @@ export class Workspace {
         return result;
     }
 
-    readableFile(user: User, id: ConversationId, path: string): ReadableFile {
+    readableFile(user: User, id: ConversationId, path: string): Promise<ReadableFile> {
         return this.conversationFile(user, id, path);
     }
 
@@ -858,7 +858,7 @@ export class Workspace {
         uploaded = false,
     ): Promise<{ file: ReadableFile }> {
         if (uploaded || this.#app.runnerOf(id) === undefined) {
-            return { file: this.conversationFile(user, id, path) };
+            return { file: await this.conversationFile(user, id, path) };
         }
 
         // The session's paths belong to its computer. Only attachment callers request a server upload.
@@ -945,7 +945,7 @@ export class Workspace {
         const cwd = this.#app.cwdOf(id);
 
         return runner === undefined
-            ? this.#files.get(cwd, localAccess, this.#requestPolicy(user, id))
+            ? this.#files.get(cwd, localAccess, await this.#requestPolicy(user, id))
             : this.#files.get(cwd, this.#accessOn(id, runner, platform.value!)).catch(unreachable);
     }
 
@@ -998,8 +998,10 @@ export class Workspace {
             }
 
             const policy =
-                runner === undefined ? this.#requestPolicy(user, id) : this.#policy(id, false);
-            const file = this.#file(upload ?? this.#localFilePath(id, path), policy);
+                runner === undefined
+                    ? await this.#requestPolicy(user, id)
+                    : await this.#policy(id, false);
+            const file = await this.#file(upload ?? this.#localFilePath(id, path), policy);
             const name = typeof file === "string" ? file : file.path;
 
             return {
@@ -1023,6 +1025,240 @@ export class Workspace {
 
             throw new HttpError(409, describe(error));
         }
+    }
+
+    /**
+     * What a path in a message means, for the viewer: the first of `directPlaces` that is there, else the only one
+     * among `usedPlaces` and the files in the project that end with the whole path. With several, or only a part of
+     * the path the same, it says which, and with none the nearest folder. A file is opened by `viewFile`, so its own
+     * checks hold for the path it comes to. `target`: where a link led, for the owner.
+     */
+    async findFile(
+        id: ConversationId,
+        user: User,
+        path: string,
+    ): Promise<(ShownPath & FileView & { target?: string }) | NotFound> {
+        // A computer's own files are there: only a whole path, or one from the session's folder, is looked at.
+        if (this.#app.runnerOf(id) !== undefined) {
+            return this.viewFile(id, user, path);
+        }
+
+        const found = await this.locate(id, user, path);
+
+        if (typeof found !== "string") {
+            return found;
+        }
+
+        const file = await this.viewFile(id, user, found);
+
+        if ((await this.#requestPolicy(user, id)) !== undefined) {
+            return file;
+        }
+
+        const cwd = this.#app.cwdOf(id);
+        const target = await linkTarget(found, cwd).catch(() => undefined);
+
+        return target === undefined ? file : { ...file, target: displayPath(target, cwd) };
+    }
+
+    /** `findFile`, without reading the file: its whole path. Each place is one this person may open, or none at all. */
+    async locate(id: ConversationId, user: User, path: string): Promise<string | NotFound> {
+        this.#app.requireSee(user, id);
+        this.#app.requireSteer(user);
+        await this.#app.conversation(id);
+
+        const policy = await this.#requestPolicy(user, id);
+        const cwd = this.#app.cwdOf(id);
+        const shown = (each: string) => ({ path: each, display: displayPath(each, cwd) });
+
+        /** What is at a whole path for this person; a place they may not open is as one that is not there. */
+        const at = async (place: string): Promise<"file" | "folder" | undefined> => {
+            const file = policy === undefined ? place : await policy.file(place);
+
+            if (file === undefined) {
+                return undefined;
+            }
+
+            try {
+                const info = await folders.read(
+                    cwd,
+                    "stat",
+                    typeof file === "string" ? file : file.path,
+                );
+
+                return info === undefined ? undefined : info.kind === "folder" ? "folder" : "file";
+            } catch (error) {
+                // Not "not there": nobody could look.
+                if (error instanceof FolderSilent) {
+                    throw error;
+                }
+
+                return undefined;
+            }
+        };
+
+        // A long path is only looked at as it is.
+        const direct =
+            path.length > PATH_LONGEST
+                ? [resolve(cwd, expandHome(path))]
+                : await folders.read(cwd, "directPlaces", path, cwd);
+
+        for (const place of direct) {
+            if ((await at(place)) !== undefined) {
+                return place;
+            }
+        }
+
+        // The rest looks in many places for each part of the path: a long one would hold up the server.
+        if (path.length > PATH_LONGEST) {
+            throw new HttpError(400, "That path is too long to look for.");
+        }
+
+        // By the real path: one file can be named through a link and without it.
+        const there = new Map<string, string>();
+
+        const look = async (place: string) => {
+            if ((await at(place)) !== undefined) {
+                const real = await folders.read(cwd, "realOr", place).catch(() => place);
+
+                there.set(real, there.get(real) ?? place);
+            }
+        };
+
+        // Only now what the session used. Anyone but the owner gets what follows from the calls they see.
+        if (!isAnchored(path)) {
+            const used = await this.#toolPlaces(id);
+            const places = await folders.read(
+                cwd,
+                "usedPlaces",
+                path,
+                policy === undefined ? used.all : used.shared,
+                this.#familyFolders(id, user),
+            );
+
+            for (const place of places) {
+                await look(place);
+            }
+        }
+
+        // Someone invited to this session only reaches its folder: there is nothing to list above it.
+        const top =
+            user.sessions === undefined
+                ? ((await folders.read(cwd, "repositoryRoot", cwd)) ?? cwd)
+                : cwd;
+        // The policy knows only of `cwd` that nothing private is in it: above it, git's own list is not used.
+        const filter = policy && top !== cwd ? { ...policy, ordinaryTree: false } : policy;
+        const listing = await this.#searched.get(
+            top,
+            localAccess,
+            filter,
+            [id, user.id, user.role, user.sessions === undefined, top].join("\0"),
+        );
+        const { whole, paths } = sameEnding(listing.files, path);
+        // Files with only a part of the path the same are for when there is no better one.
+        const names = whole || there.size === 0 ? paths : [];
+        // `/a.ts`, `./a.ts`, and `../a.ts` name one place: another file is only ever offered for them.
+        const certain = (whole || there.size > 0) && !isAnchored(path);
+
+        // Git still lists a tracked file that was deleted, and a list can be a moment old.
+        for (const each of names.slice(0, MATCHES_CHECKED)) {
+            await look(join(top, each));
+        }
+
+        const found = [...there.values()];
+        const unchecked = Math.max(0, names.length - MATCHES_CHECKED);
+
+        // The only one in a list that was cut short may have others beyond it.
+        if (certain && found.length === 1 && unchecked === 0 && !listing.truncated) {
+            return found[0]!;
+        }
+
+        if (found.length > 0) {
+            return {
+                kind: "matches",
+                whole: certain,
+                matches: found.slice(0, MATCHES_SHOWN).map(shown),
+                more: unchecked + Math.max(0, found.length - MATCHES_SHOWN),
+            };
+        }
+
+        let nearest: { folder: string; missing: number } | undefined;
+
+        for (const place of direct) {
+            let missing = 1;
+
+            for (
+                let folder = dirname(place);
+                dirname(folder) !== folder;
+                folder = dirname(folder)
+            ) {
+                if (nearest !== undefined && missing >= nearest.missing) {
+                    break;
+                }
+
+                if ((await at(folder)) === "folder") {
+                    nearest = { folder, missing };
+                    break;
+                }
+
+                missing++;
+            }
+        }
+
+        const folder = nearest?.folder ?? ((await at(cwd)) === "folder" ? cwd : undefined);
+
+        return { kind: "missing", ...(folder === undefined ? {} : { folder: shown(folder) }) };
+    }
+
+    /** The files and folders this session's newest tool calls named, read from storage since the last look. */
+    #toolPlaces(id: ConversationId): Promise<SessionPlaces> {
+        const underWay = this.#placesUnderWay.get(id);
+
+        if (underWay !== undefined) {
+            return underWay;
+        }
+
+        const pending = this.#readToolPlaces(id).finally(() => this.#placesUnderWay.delete(id));
+
+        this.#placesUnderWay.set(id, pending);
+
+        return pending;
+    }
+
+    async #readToolPlaces(id: ConversationId): Promise<SessionPlaces> {
+        const none = { files: [], folders: [] };
+        const known = this.#places.get(id) ?? { last: 0, all: none, shared: none };
+        const cwd = this.#app.cwdOf(id);
+        const { entries, last } = await this.#app.transcripts.entriesAfter(
+            id,
+            known.last,
+            false,
+            ENTRIES_READ,
+        );
+        const next = {
+            last,
+            all: joinPlaces(known.all, toolPlaces(entries, cwd)),
+            shared: joinPlaces(known.shared, toolPlaces(entries.map(sharedEntry), cwd, false)),
+        };
+
+        this.#places.delete(id);
+        this.#places.set(id, next);
+
+        if (this.#places.size > EDITS_KEPT) {
+            this.#places.delete(this.#places.keys().next().value!);
+        }
+
+        return next;
+    }
+
+    /** The local folders of the sessions linked with this one that this person sees: a worker's worktree, say. */
+    #familyFolders(id: ConversationId, user: User): string[] {
+        return this.#app
+            .linkedFamilyIds(id, user)
+            .map((each) => each as unknown as ConversationId)
+            .filter((each) => each !== id && this.#app.canSee(user, each))
+            .map((each) => this.#app.cwdOf(each))
+            .filter((cwd) => this.#app.workspaceScheme(cwd) === undefined);
     }
 
     /**
@@ -1104,7 +1340,10 @@ export class Workspace {
                 this.#editEntries(id),
             ]);
 
-            return attachPiEdits(snapshot, cwd, entries, access, onlyHere);
+            // Here in a helper, as it resolves each path; a linked computer resolves its own.
+            return access === localAccess
+                ? folders.read(cwd, "attachPiEdits", snapshot, cwd, entries, undefined, onlyHere)
+                : attachPiEdits(snapshot, cwd, entries, access, onlyHere);
         })()
             .catch(unreachable)
             .finally(() => {

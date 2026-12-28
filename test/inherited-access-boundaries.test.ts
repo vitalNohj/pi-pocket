@@ -40,6 +40,7 @@ for (const [name, path, parts] of [
     test(`checks visibility at the response boundary for the ${name}`, async () => {
         const steps: string[] = [];
         const app = {
+            policy: { isOwner: () => false },
             requireSee(person: User, session: ConversationId) {
                 assert.equal(person, user);
                 assert.equal(session, id);
@@ -134,7 +135,7 @@ test("model discovery with saved custom headers forbids automatic redirects", as
     assert.equal(options?.redirect, "error");
 });
 
-test("an approved checkout does not grant other checkouts under a managed root", (t) => {
+test("an approved checkout does not grant other checkouts under a managed root", async (t) => {
     const folder = realpathSync.native(mkdtempSync(join(tmpdir(), "pp-file-scope-")));
 
     t.after(() => rmSync(folder, { recursive: true, force: true }));
@@ -150,7 +151,7 @@ test("an approved checkout does not grant other checkouts under a managed root",
 
     writeFileSync(allowed, "sample");
     writeFileSync(adjacent, "sample");
-    const policy = filePolicy({
+    const policy = await filePolicy({
         dataDir,
         canonicalDataDir: dataDir,
         managedStorage: {
@@ -166,6 +167,6 @@ test("an approved checkout does not grant other checkouts under a managed root",
         inherited: undefined,
     });
 
-    assert.equal(policy.file(allowed), allowed);
-    assert.equal(policy.file(adjacent), undefined);
+    assert.equal(await policy.file(allowed), allowed);
+    assert.equal(await policy.file(adjacent), undefined);
 });

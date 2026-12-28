@@ -709,6 +709,7 @@ start(
         assignment?: JsonValue;
     },
     key: string,
+    signal?: AbortSignal,
 ): Promise<{
     session: ConversationId;
     address: string;
@@ -731,6 +732,7 @@ Makes a session linked to `source` and sends it `message` as its first message. 
 - `worktree` (since 0.33.0): the session works in a git worktree of its own, made from its folder, and the result names its `path` and `branch`. A folder outside a git repository, a remote workspace, or a sandbox is refused.
 - `assignment` (since next, experimental) is the session's role from this extension: any JSON value, up to 4096 bytes (else 413). It is saved in the same commit that makes the session, so it is in place before the session takes any input, and it stays across restarts and reloads. Read it with [`linkedSessions.assignment`](#linkedsessionsassignment). Only the extension module that gave it reads it back. An older Pi Pocket ignores it: check for `assignment`.
 - `computer`, from a drop-in module, names another computer than the source's only when whoever is in charge of that computer turned on "Let sessions start helpers here" (off by default), and the source's owner may start sessions there. Each refusal (403) names its rule. Built-in modules keep only the person's "Other computers" switch.
+- `signal` (since 0.37.0): stops the making of that worktree, and what was made of it goes. Pass `context.abortSignal` of a tool. An older Pi Pocket ignores it.
 
 #### `linkedSessions.send`
 
@@ -769,12 +771,12 @@ archive(
     source: ConversationId,
     request: { to: string; archived?: boolean },
     key: string,
-): Promise<{ archived: boolean; repeating: number }>;
+): Promise<{ archived: boolean; repeating: number; delayHours?: number }>;
 ```
 
 Since 0.28.0 · Experimental
 
-Archives the linked session at the address `to`. With `archived: false`, it brings the session back. Without `archived`, it archives. `archived` in the result says whether the session is archived now. `repeating` is how many of its repeating schedules keep running: an archive does not stop them. It needs the same access as `send`, and since 0.33.0 only the session that started it may. An older Pi Pocket has no `archive`.
+Archives the linked session at the address `to`. With `archived: false`, it brings the session back. Without `archived`, it archives. `archived` in the result says whether the session is archived now. `repeating` is how many of its repeating schedules keep running: an archive does not stop them. It needs the same access as `send`, and since 0.33.0 only the session that started it may. Since 0.37.0 it also releases the worktree of a worker, as `accept` does; `delayHours` then says after how many hours it goes. An older Pi Pocket has no `archive`.
 
 #### `linkedSessions.accept`
 
@@ -788,7 +790,7 @@ accept?(
 
 Since 0.36.0 · Experimental
 
-Explicitly accepts an eligible direct worktree worker's result without archiving or hiding it, scheduling clean worktree release after the owner's configured inactivity delay (`delayHours`, default 2). Only its current lead may call it, and it requires the owner's authority plus the same access as `archive`. Returns `{ accepted: false, scheduled: false }` when the owner disabled finished-worker worktree cleanup. Follow-up activity cancels the pending release and requires a new acceptance. An older Pi Pocket has no `accept`: check for it.
+Explicitly accepts an eligible direct worktree worker's result, and removes its worktree and archives it after the owner's delay (`delayHours`, default 2), or once nothing uses it. Its branch goes too when a local branch that Pi Pocket did not make has all of its commits ([Release of a worktree](../linked-sessions.md#release-of-a-worktree)). Only its current lead may call it, and it requires the owner's authority plus the same access as `archive`. Returns `{ accepted: false, scheduled: false }` when the owner disabled finished-worker worktree cleanup. New work for the worker cancels the release. An older Pi Pocket has no `accept`: check for it.
 
 #### `linkedSessions.adopt`
 
@@ -973,7 +975,7 @@ A linked session, as `list` gives it.
 - `title`, `cwd` (its folder), `busy` (Pi works in it now), `archived`, `failed`, and `worktree`: these are there only when all the people who see the asking session see this session too.
 - `computer` (since next): the name of a computer other than the source's. It follows the same visibility rule as `title`, and everyone who sees the source must also be allowed to know that computer's name.
 - `failed` (since 0.28.0): why its last run gave up, the same short line the session list shows. It is there only while that failure stands. A later run clears it, and a run that was stopped leaves none.
-- `worktree` (since 0.36.0): the worker's Pocket branch and worktree lifecycle state (`active`, `accepted`, `releasing`, or `released`), when it has or had a Pocket worktree. `history` is `true` only for an authorized direct lead of a genuinely released, previously lead-accepted worker whose bounded history can be paged.
+- `worktree` (since 0.36.0): the worker's Pocket branch and worktree lifecycle state (`active`, `accepted`, `releasing`, or `released`), when it has or had a Pocket worktree. `history` is `true` only for an authorized direct lead of a genuinely released, previously lead-accepted worker whose bounded history can be paged. Since 0.37.0, `accepted` also means archived by the lead, `stays` says why such a worktree is still there after its time, and `saved` names the refs of uncommitted work that was saved before the worktree went.
 
 ## Types for events
 

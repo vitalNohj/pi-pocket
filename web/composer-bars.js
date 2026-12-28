@@ -3,11 +3,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Avatar } from "./avatar.js";
 import { useBack } from "./back.js";
-import { planAvailable } from "./commands.js";
+import { freehandOn, planAvailable } from "./commands.js";
 import { WaitingQuoteText } from "./quote-box.js";
-import { actions, attempt, canSteer, navigateUp, store } from "./store.js";
+import { actions, attempt, canSteer, navigateUp, openSheet, store } from "./store.js";
 import { says } from "./turns.js";
-import { html, Icon, usePresence } from "./ui.js";
+import { html, Icon, shortPath, usePresence } from "./ui.js";
 import { overridesTurns } from "./store.js";
 import { isViewer } from "./roles.js";
 
@@ -375,18 +375,9 @@ export function HeldBar({ blocked, onEdit, quoteStyle }) {
     </div>`;
 }
 
-/** Plan mode: Pi proposes and changes nothing until someone here approves its plan. */
-export function PlanBar({ blocked }) {
-    const { view } = store.state;
-
-    if (!view.plan?.on || !planAvailable()) {
-        return null;
-    }
-
-    // A subagent follows its session's plan mode; it is approved there.
-    const subagent = view.conversation?.kind === "subagent";
-    // There is a plan to approve once Pi has answered since plan mode went on.
-    const proposed =
+/** There is a plan to approve once Pi has answered since plan mode went on. */
+export function planProposed(view) {
+    return (
         view.plan.at === undefined ||
         [...view.entries.values()].some(
             (entry) =>
@@ -394,7 +385,36 @@ export function PlanBar({ blocked }) {
                 entry.at > view.plan.at &&
                 entry.stopReason !== "toolUse" &&
                 entry.blocks.some(says),
-        );
+        )
+    );
+}
+
+/** A subagent follows its session's plan mode; it is approved there. */
+export function PlanBar({ blocked }) {
+    const { view, conversationId: id } = store.state;
+    const { draft, on, at } = view.plan ?? {};
+    const active = on && planAvailable();
+
+    if (!active && !draft) {
+        return null;
+    }
+
+    const review =
+        draft &&
+        html`<button
+            class="button small plan-review"
+            aria-haspopup="dialog"
+            onClick=${() => openSheet({ type: "plan-draft", id, draft, on, at })}
+        >
+            <${Icon} name="plan" size=${16} /> Plan · v${draft.rev}
+        </button>`;
+
+    if (!active) {
+        return review;
+    }
+
+    const subagent = view.conversation?.kind === "subagent";
+    const proposed = planProposed(view);
 
     return html`<div class="plan-bar">
         <span class="grow">
@@ -413,12 +433,18 @@ export function PlanBar({ blocked }) {
             !subagent &&
             html`<button class="link small" onClick=${() => attempt(() => actions.setPlan(false))}>
                 Turn off
-            </button>
-            <button
+            </button>`
+        }
+        ${review}
+        ${
+            !draft &&
+            !blocked &&
+            !subagent &&
+            html`<button
                 class="button small primary"
                 disabled=${view.live.busy || !proposed}
                 title=${proposed ? undefined : "Pi has not proposed a plan yet."}
-                onClick=${() => attempt(actions.approvePlan)}
+                onClick=${() => attempt(() => actions.approvePlan(id))}
             >
                 Approve plan
             </button>`
@@ -440,7 +466,9 @@ export function GoalBar() {
             ? html`<strong>Done:</strong> ${command} passes (check ${goal.tries} of ${goal.max}).`
             : goal.status === "gave-up"
               ? html`<strong>Stopped:</strong> ${command} still fails after ${goal.max} checks.`
-              : html`<strong>Until</strong> ${command} passes${goal.tries > 0 ? ` · check ${goal.tries} of ${goal.max} failed` : ""}.`;
+              : freehandOn()
+                ? html`<strong>Paused:</strong> ${command} waits while Freehand (experimental) is on.`
+                : html`<strong>Until</strong> ${command} passes${goal.tries > 0 ? ` · check ${goal.tries} of ${goal.max} failed` : ""}.`;
 
     return html`<div class=${`goal-bar ${goal.status}`}>
         <span class="grow">${text}</span>
@@ -450,6 +478,23 @@ export function GoalBar() {
                 ${goal.status === "working" ? "Drop" : "Dismiss"}
             </button>`
         }
+    </div>`;
+}
+
+/** The session's folder does not answer: Pi waits for its instructions, and goes on by itself when they come. */
+export function FolderWaitBar() {
+    const { view, server } = store.state;
+    const wait = view.folderWait;
+
+    if (!wait) {
+        return null;
+    }
+
+    return html`<div class="goal-bar" role="status" data-part="folder-wait">
+        <span class="grow">
+            <strong>This folder does not answer:</strong>${" "}
+            <span class="mono">${shortPath(wait.path, server?.home)}</span>. Pi waits for it.
+        </span>
     </div>`;
 }
 

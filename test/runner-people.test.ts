@@ -958,19 +958,19 @@ describe("review drill fixes for people on a computer", () => {
             /^Only Folder host, who is in charge of Folder laptop, decides which projects Pi trusts there\.$/;
 
         for (const user of [owner(app), fellow]) {
-            assert.throws(
+            await assert.rejects(
                 () => app.projectTrust(inside, user),
                 (error: Error) => whose.test(error.message),
                 user.name,
             );
-            assert.throws(
+            await assert.rejects(
                 () => app.setProjectTrust(inside, user, "trust"),
                 (error: Error) => whose.test(error.message),
                 user.name,
             );
         }
 
-        assert.throws(
+        await assert.rejects(
             () => app.projectTrust(inside, host),
             /Pi Pocket is still reading this folder on Folder laptop/,
         );

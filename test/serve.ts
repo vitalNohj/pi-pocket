@@ -6,7 +6,10 @@
  * runners (`pi-pocket runner`) as the real server does. Web files and extension modules reload as they do in the real server; other server changes
  * need this process restarted.
  *
- *   node test/serve.ts [port] [host]     (defaults: 8899 and 127.0.0.2)
+ *   node test/serve.ts [port] [host] [--fresh]     (defaults: 8899 and 127.0.0.2)
+ *
+ * It opens a profile as Pi Pocket made them before 0.37.0, with most features on and one session. `--fresh` opens what a
+ * new install gets instead: every feature off, no session, and the first-run walkthrough waiting for the owner.
  *
  * The default host is its own loopback address: browsers keep cookies per host, not per port, so signing in here
  * does not sign a browser out of a Pi Pocket on 127.0.0.1 or localhost.
@@ -34,8 +37,10 @@ import { APP_ROOT } from "../src/server/config.ts";
 import { createHandler } from "../src/server/http.ts";
 import { watchTree } from "../src/server/reload.ts";
 
-const port = Number(process.argv[2] ?? 8899);
-const host = process.argv[3] ?? "127.0.0.2";
+const fresh = process.argv.includes("--fresh");
+const positional = process.argv.slice(2).filter((each) => each !== "--fresh");
+const port = Number(positional[0] ?? 8899);
+const host = positional[1] ?? "127.0.0.2";
 const app = await openApp(
     scriptedModel((context) => {
         const { role, text } = lastText(context as never);
@@ -56,6 +61,10 @@ const app = await openApp(
             ? fauxAssistantMessage([fauxToolCall("bash", { command })], { stopReason: "toolUse" })
             : fauxAssistantMessage([fauxText(`echo: ${text}`)]);
     }),
+    undefined,
+    undefined,
+    undefined,
+    { newProfile: fresh },
 );
 
 // PI_POCKET_TEST_LINK_BAN=<address>: start with that address banned from linking, as its third lockout leaves it, to
@@ -83,17 +92,21 @@ app.loader.watch();
 app.themes.watch();
 
 await new Promise<void>((resolve) => server.listen(port, host, resolve));
-// Something to look at: a session with one exchange in it.
-const session = await newSession(app);
 
-await say(app, session, "Hello from the copy");
+// Something to look at: a session with one exchange in it.
+const session = fresh ? undefined : await newSession(app);
+
+if (session !== undefined) {
+    await say(app, session, "Hello from the copy");
+}
+
 const guest = await addPerson(app, "Guest", "guest");
 const base = `http://${host}:${port}`;
 
 // PI_POCKET_TEST_PEOPLE=1: more people, as invites leave them, and a linked computer that is not connected, to look at
 // the People sheet and the Runners sheet: a viewer nobody chose yet, someone invited to that one session, and a
 // computer the guest linked, which the owner only reads.
-if (process.env.PI_POCKET_TEST_PEOPLE) {
+if (process.env.PI_POCKET_TEST_PEOPLE && session !== undefined) {
     const viewer = app.config.addUser("Vera", "viewer");
     const one = app.config.addUser("Sam", "viewer", [String(session)]);
     const first = app.config.users.find((each) => each.role === "owner");

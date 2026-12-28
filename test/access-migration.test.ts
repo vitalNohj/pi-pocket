@@ -259,20 +259,23 @@ test("what comes after the upgrade follows the rules: a new session is its start
     assert.equal(app.canSee(owner(app), id), true);
 });
 
-test("every folder is a guest's to read through a session, but never this app's own data", () => {
+test("every folder is a guest's to read through a session, but never this app's own data", async () => {
     const outside = join(root, "outside-the-session.txt");
 
     writeFileSync(outside, "hello\n");
-    assert.equal(app.workspace.readableFile(person(guest), guestsSession, outside), outside);
+    assert.equal(await app.workspace.readableFile(person(guest), guestsSession, outside), outside);
     // The viewer was given no folder: the session's own only.
-    assert.throws(
+    await assert.rejects(
         () => app.workspace.readableFile(person(viewer), guestsSession, outside),
         /not found/i,
     );
     // People, tokens, and the database stay the owner's.
-    assert.throws(() => app.workspace.readableFile(person(guest), guestsSession, app.config.file), {
-        status: 404,
-    });
+    await assert.rejects(
+        () => app.workspace.readableFile(person(guest), guestsSession, app.config.file),
+        {
+            status: 404,
+        },
+    );
 });
 
 test("it happens once: what the owner takes back afterwards stays taken back at the next start", async () => {

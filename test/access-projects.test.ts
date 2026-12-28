@@ -254,7 +254,7 @@ test("a folder in no project has a trust control only with a decision of its own
         );
 
         // Decided for a folder above that has no row: the row under it says it, "through" that folder.
-        app.setFolderTrust(owner(app), THIS_SERVER, [join(root, "nest")], "trust");
+        await app.setFolderTrust(owner(app), THIS_SERVER, [join(root, "nest")], "trust");
         assert.deepEqual(await folders(), [
             [deep, { path: join(root, "nest"), trusted: true }],
             [plain, { path: plain, trusted: false }],
@@ -262,7 +262,7 @@ test("a folder in no project has a trust control only with a decision of its own
 
         // Decided for a folder with a row (the test folder, given to each person here): that row says it once, and
         // the rows under it that go by it say nothing. The two with a nearer decision keep their own.
-        app.setFolderTrust(owner(app), THIS_SERVER, [root], "trust");
+        await app.setFolderTrust(owner(app), THIS_SERVER, [root], "trust");
         assert.deepEqual(await folders(), [
             [root, { path: root, trusted: true }],
             [deep, { path: join(root, "nest"), trusted: true }],
@@ -539,7 +539,7 @@ test("trust set from the grid ends the request of a session that waits in a fold
 
     try {
         // Alex prompts in beta's session; the owner hears of it once.
-        assert.deepEqual(app.askProjectTrust(id, alex), {
+        assert.deepEqual(await app.askProjectTrust(id, alex), {
             waiting: true,
             by: "Owner",
             asked: true,
@@ -569,7 +569,11 @@ test("trust set from the grid ends the request of a session that waits in a fold
             200,
         );
         assert.deepEqual(app.trustRequests.list(owner(app)), []);
-        assert.deepEqual(app.trustFor(id, alex), { waiting: false, by: "Owner", asked: false });
+        assert.deepEqual(await app.trustFor(id, alex), {
+            waiting: false,
+            by: "Owner",
+            asked: false,
+        });
     } finally {
         trustStore().setMany([{ path: projects, decision: null }]);
     }
@@ -627,7 +631,7 @@ test("someone who loses charge while the projects are read gets 404, and no proj
 test("Don't trust on a project row also ends the trust of a folder inside it that a session trusted", async () => {
     try {
         // A session in alpha/src was trusted from its own trust sheet: the same store.
-        app.setFolderTrust(owner(app), THIS_SERVER, [alphaSub], "trust");
+        await app.setFolderTrust(owner(app), THIS_SERVER, [alphaSub], "trust");
         assert.equal(trustStore().get(alphaSub), true);
 
         // The project's row lists that folder after its root and the worktree outside it: with nothing decided for the

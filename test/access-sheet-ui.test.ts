@@ -97,11 +97,13 @@ before(async () => {
     }
 
     // This server's check of git and GitHub answers at once, and runs no program.
-    app = await openApp(scriptedModel(), undefined, undefined, undefined, async () => ({
-        git: true,
-        gh: true,
-        github: false,
-    }));
+    app = await openApp(scriptedModel(), undefined, undefined, undefined, {
+        checkTools: async () => ({
+            git: true,
+            gh: true,
+            github: false,
+        }),
+    });
 
     // Three projects, one with two worktrees, each with sessions; eight people chosen for this server.
     for (const name of ["shop", "docs", "tools"]) {
@@ -3019,7 +3021,7 @@ test(
 
             // A decision saved for a folder given there (as a session's Project trust saves it): its row says it, and
             // the other folder's row says nothing.
-            app.setFolderTrust(owner(app), laptop, [given], "trust");
+            await app.setFolderTrust(owner(app), laptop, [given], "trust");
             await readProjects();
             await until(async () => (await trustColumn()).head, "the column");
             assert.deepEqual(await trustColumn(), {

@@ -89,6 +89,7 @@ before(async () => {
         dataDir: app.dataDir,
         runnerOf: app.runnerOf.bind(app),
         envFor: app.envFor.bind(app),
+        folderRead: app.folderWaits.run.bind(app.folderWaits),
         fetchPublic: createPublicFetch(),
         notice: () => {},
     } as unknown as PocketHost;

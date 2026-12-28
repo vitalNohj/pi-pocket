@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { BrowserError, Chromium, type Connection } from "./browser/cdp.ts";
 import { findBrowser, profileFolder } from "./browser/discovery.ts";
 import { type Computer, copyToComputer, Downloads, placeHere } from "./browser/downloads.ts";
-import { BrowserPage, type BrowserState, type Saved, wait } from "./browser/page.ts";
+import { BrowserPage, type BrowserState, type Saved } from "./browser/page.ts";
 import { BrowserProxy, type Connect, PRIME_HOST } from "./browser/proxy.ts";
 import { type Viewport, VIEWPORTS, viewportFrom } from "./browser/viewport.ts";
 import { describe } from "./errors.ts";
@@ -687,7 +687,15 @@ export class Browsers {
         }
 
         chromium.kill();
-        await Promise.race([chromium.exited, wait(4000)]);
+        let timer: NodeJS.Timeout | undefined;
+
+        await Promise.race([
+            chromium.exited,
+            new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, 4000);
+            }),
+        ]);
+        clearTimeout(timer);
     }
 
     /** Close every page and stop the browser, as the server stops or the browser is turned off. */

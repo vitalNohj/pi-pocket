@@ -18,6 +18,7 @@ import {
     runnersOffered,
     serverTitle,
     store,
+    uid,
     worktreeReleasedOf,
 } from "../store.js";
 import { sessionStarted } from "../extension-ui.js";
@@ -40,7 +41,7 @@ import { computerStarts, folderListings, HIDDEN_KEY } from "../folder-listings.j
 import { FolderRows } from "../folder-rows.js";
 import { isOwner } from "../roles.js";
 import { prefs } from "../theme.js";
-/** Whether new sessions always open in the server's default workspace: kept per browser. */
+/** Whether new sessions always open in the server's default folder: kept per browser. */
 const ALWAYS_DEFAULT_KEY = "pocket.folderAlwaysDefault";
 /** Touch screens go into a folder on a tap; a mouse selects on a click and goes in on a double click. */
 const touch = matchMedia("(pointer: coarse)").matches;
@@ -138,8 +139,8 @@ function RunsOn({ runner, runners, onPick }) {
 
 /**
  * The folder picker. `mode`: "new" starts a session in the folder; "change" moves this session there; "pick" returns
- * the folder to the copy sheet under it (`copy.js`) and goes back to it, changing no session, with `start` the folder
- * it opens in and `title` its caller's title.
+ * the folder, changing no session: to `workspace`'s sheet when it is given (`workspaces.js`), else to the copy sheet
+ * under it (`copy.js`), with `title` its caller's title. `start`: the folder it opens in.
  */
 export function CwdSheet({
     mode,
@@ -147,14 +148,25 @@ export function CwdSheet({
     runner: given = null,
     start = null,
     title = null,
+    workspace = null,
     onPick = null,
     onCancel = null,
 }) {
     const { view, server, runners } = store.state;
     const changing = mode === "change";
     const picking = mode === "pick";
+    /** The workspace again, with what the person did there. */
+    const backToWorkspace = (more = {}) =>
+        openSheet({
+            type: "workspace",
+            id: workspace.id,
+            draft: { ...workspace.draft, ...more },
+        });
+    const close =
+        onCancel ??
+        (picking ? (workspace === null ? goBack : () => backToWorkspace()) : closeSheet);
     // The computer whose folders these are (`runners.ts`): the one asked for, or the session's when moving it. Its
-    // folders are not this server's: no default workspace; its favorites and recent folders are its own.
+    // folders are not this server's: no default folder; its favorites and recent folders are its own.
     // A new session can switch computer under the places (Runs on); moving one keeps its computer, and so does a
     // pick, whose computer the copy sheet chose.
     const [picked, setPicked] = useState(given);
@@ -172,24 +184,24 @@ export function CwdSheet({
     const [alwaysDefault, setAlwaysDefault] = useState(
         () => localStorage.getItem(ALWAYS_DEFAULT_KEY) === "1",
     );
-    // Where it opens: default workspace if pinned, else the folder of the session you are in (Issue #96), when that
-    // session is on the computer whose folders show. A session whose worktree was released opens at the default
-    // workspace (home, on another computer): its folder is gone.
+    // Where it opens: the folder it was given; else the default folder if pinned, else the folder of the session you
+    // are in (Issue #96), when that session is on the computer whose folders show. A session whose worktree was
+    // released opens at the default folder (home, on another computer): its folder is gone.
     const initial =
-        !picking && worktreeReleasedOf(store.state.conversationId)
+        start ??
+        (!picking && worktreeReleasedOf(store.state.conversationId)
             ? runner
                 ? "~"
                 : (server?.defaultCwd ?? "~")
             : startFolder({
                   picking,
                   changing,
-                  start,
                   runner,
                   sessionRunner: view.conversation?.runner ?? null,
                   sessionCwd: view.agent?.cwd ?? null,
                   alwaysDefault,
                   defaultCwd: server?.defaultCwd ?? null,
-              });
+              }));
     const [listing, setListing] = useState(null);
     const [failed, setFailed] = useState(null);
     // The folder a click selected (mouse only): Open takes it over the one you are in.
@@ -209,6 +221,8 @@ export function CwdSheet({
     const [busy, setBusy] = useState(false);
     // Set at once, unlike busy: a second shortcut in the same moment does not start a second session.
     const starting = useRef(false);
+    // The key of a worktree start while it can be cancelled: a slow disk can take minutes. Closing the picker does not.
+    const [making, setMaking] = useState(null);
     const [saving, setSaving] = useState(false);
     const list = useRef(null);
     const crumbsBox = useRef(null);
@@ -456,6 +470,13 @@ export function CwdSheet({
         if (picking) {
             if (onPick !== null) {
                 onPick(chosen);
+            } else if (workspace !== null) {
+                const { add, remove } = workspace.draft;
+
+                backToWorkspace({
+                    add: [...new Set([...add, chosen])],
+                    remove: remove.filter((each) => each !== chosen),
+                });
             } else {
                 chooseFolder(chosen);
                 goBack();
@@ -472,11 +493,15 @@ export function CwdSheet({
                 await actions.configure({ cwd: chosen });
                 closeSheet();
             } else {
+                const start = current.worktree ? uid() : undefined;
+
+                setMaking(start ?? null);
                 // A new folder waits for its approval in Pi Pocket (`folder-requests.js`), here as on a runner.
                 // With Appearance's Extra folders off, the list does not show, so none go with the session.
                 const created = await actions.createSession(chosen, {
                     runner,
                     worktree: current.worktree,
+                    start,
                     extraFolders: prefs().pickerExtraFolders === true ? extraFolders : [],
                     otherComputers: elsewhere,
                 });
@@ -493,12 +518,19 @@ export function CwdSheet({
                 }
             }
         } catch (error) {
-            notify("error", error.message);
+            // 499: cancelled, with nothing left of it.
+            if (error.status !== 499) {
+                notify("error", error.message);
+            }
         } finally {
             starting.current = false;
             setBusy(false);
+            setMaking(null);
         }
     };
+
+    /** Cancel closes the picker, or first stops the worktree that is being made. */
+    const cancel = () => (making === null ? close() : attempt(() => actions.cancelStart(making)));
 
     live.current = {
         favorites,
@@ -710,7 +742,7 @@ export function CwdSheet({
             ? [
                   {
                       path: server.defaultCwd,
-                      name: "Default workspace",
+                      name: "Default folder",
                       icon: "folder",
                       pin: !changing && !picking,
                   },
@@ -840,15 +872,16 @@ export function CwdSheet({
         />`;
     }
 
-    const cancel = onCancel ?? (picking ? goBack : closeSheet);
-
     return html`<${Sheet}
         title=${
             title ??
-            (changing ? "Move this session: pick a folder" : "New session: pick a folder") +
-                (computer ? ` on ${computer}` : "")
+            (picking
+                ? "Add a folder"
+                : (changing ? "Move this session: pick a folder" : "New session: pick a folder") +
+                  (computer ? ` on ${computer}` : ""))
         }
-        onClose=${cancel}
+        onClose=${close}
+        wide=${true}
         size="wide"
         className="folder-sheet"
     >
@@ -1148,7 +1181,17 @@ export function CwdSheet({
                     disabled=${target === null || busy || here || worktreeBlocked}
                     onClick=${() => use()}
                 >
-                    ${here ? "Already here" : changing ? "Move here" : "Open"}
+                    ${
+                        here
+                            ? "Already here"
+                            : picking
+                              ? "Add"
+                              : changing
+                                ? "Move here"
+                                : making
+                                  ? "Starting…"
+                                  : "Open"
+                    }
                 </button>
             </div>
         </div>

@@ -6,7 +6,7 @@
  * never desynchronize Pi Durable's in-memory caches.
  */
 import { randomUUID } from "node:crypto";
-import { type BigIntStats, lstatSync } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { lstat, opendir, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -31,6 +31,7 @@ import {
 } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
 import { type FolderAccess, localAccess, Unreachable } from "./folder-access.ts";
+import { folders } from "./folders.ts";
 import { gitWithoutRepoFilters } from "./git.ts";
 import type { ManagedFolderProof } from "./managed-storage.ts";
 import { sessionKey } from "./memory.ts";
@@ -195,15 +196,12 @@ function exists(path: string, access: FolderAccess): Promise<boolean> {
 }
 
 /** Whether anything is at `path`: a folder, a file, or a link, even a broken one. */
-function present(path: string): boolean {
-    try {
-        lstatSync(path);
-
-        return true;
-    } catch (error) {
-        // Only a path that is not there is gone; one that cannot be read may still hold something.
-        return (error as NodeJS.ErrnoException).code !== "ENOENT";
-    }
+async function present(path: string): Promise<boolean> {
+    // Only a path that is not there is gone; one that cannot be read may still hold something.
+    return folders.read(path, "lstat", path).then(
+        (found) => found !== undefined,
+        () => true,
+    );
 }
 
 /** On this machine. Links not followed; 0 when it is not there. */
@@ -438,7 +436,27 @@ export class SessionCleanup {
         this.#requireOwner(userId);
         await this.#resuming?.catch(() => undefined);
 
+        await this.#app.lookAtFolders();
+
         return scanWorktreeInventory(this.#app, { signal });
+    }
+
+    oldReleasesNotice(
+        ...args: Parameters<WorktreeAutoCleanup["oldReleasesNotice"]>
+    ): ReturnType<WorktreeAutoCleanup["oldReleasesNotice"]> {
+        return this.autoWorktreeCleanup.oldReleasesNotice(...args);
+    }
+
+    startOldReleases(userId: string): Promise<void> {
+        return this.autoWorktreeCleanup.startOldReleases(userId);
+    }
+
+    closeOldReleasesNotice(userId: string): void {
+        this.autoWorktreeCleanup.closeOldReleasesNotice(userId);
+    }
+
+    deleteKeptBranch(userId: string, sessionId: unknown, commit: unknown): Promise<void> {
+        return this.autoWorktreeCleanup.deleteKeptBranch(userId, sessionId, commit);
     }
 
     autoWorktreeCleanupStatus(userId: string): AutoCleanupStatus {
@@ -458,6 +476,8 @@ export class SessionCleanup {
         signal?: AbortSignal,
     ): Promise<AutoCleanupPreview> {
         await this.#resuming?.catch(() => undefined);
+
+        await this.#app.lookAtFolders();
 
         return this.autoWorktreeCleanup.preview(userId, idleDays, signal);
     }
@@ -774,7 +794,9 @@ export class SessionCleanup {
             .sort(([a, x], [b, y]) => x.createdAt - y.createdAt || Number(a) - Number(b));
     }
 
-    #worktreeFolder(worktree: Worktree): string | undefined {
+    async #worktreeFolder(worktree: Worktree): Promise<string | undefined> {
+        await this.#app.managedStorage.look(worktree.path);
+
         return this.#app.managedStorage.worktreeFolder(worktree.path);
     }
 
@@ -792,7 +814,7 @@ export class SessionCleanup {
         // Here, only a worktree in the managed folder; one on a session's computer is in that computer's own folder.
         if (
             (place.at !== "here" && place.at !== "there") ||
-            (place.at === "here" && this.#worktreeFolder(worktree) === undefined)
+            (place.at === "here" && (await this.#worktreeFolder(worktree)) === undefined)
         ) {
             return undefined;
         }
@@ -1152,7 +1174,7 @@ export class SessionCleanup {
 
                     if (place.at === "here") {
                         // Only a worktree in the managed folder; the same folder when it goes.
-                        const folder = this.#worktreeFolder(meta.worktree);
+                        const folder = await this.#worktreeFolder(meta.worktree);
 
                         if (
                             folder !== undefined &&
@@ -1164,7 +1186,7 @@ export class SessionCleanup {
 
                         bytes = folder === undefined ? 0 : await sizeOf(folder);
 
-                        if (this.#worktreeFolder(meta.worktree) !== folder) {
+                        if ((await this.#worktreeFolder(meta.worktree)) !== folder) {
                             throw new Error("The worktree changed during cleanup.");
                         }
                     } else if (
@@ -1565,6 +1587,9 @@ export class SessionCleanup {
             return { id: Number(id), done: false, why: plan.blocked };
         }
 
+        // For its proof, which the commit takes at once.
+        await app.managedStorage.look(...(seen === undefined ? [] : [seen]));
+
         const conversations = app.conversationsOf(id);
         const tree = conversations.map(Number);
         const numbers = new Set(tree);
@@ -1686,7 +1711,6 @@ export class SessionCleanup {
                 }
 
                 heir[1].worktree = { ...own };
-                delete heir[1].worktreeAutoRelease;
                 delete heir[1].worktreeReleaseHandoff;
                 heirs.push({ id: Number(heir[0]), worktree: { ...own } });
             }
@@ -1860,9 +1884,16 @@ export class SessionCleanup {
 
         if (tree !== undefined) {
             await step(`its worktree ${tree.path}`, async () => {
-                const checkedFolder = () =>
-                    app.managedStorage.verifiedWorktreeFolder(tree.path, record.folders?.worktree);
-                const folder = checkedFolder();
+                const checkedFolder = async () => {
+                    await app.managedStorage.look(tree.path);
+
+                    return app.managedStorage.verifiedWorktreeFolder(
+                        tree.path,
+                        record.folders?.worktree,
+                    );
+                };
+
+                const folder = await checkedFolder();
 
                 if (folder === undefined) {
                     return;
@@ -1882,20 +1913,20 @@ export class SessionCleanup {
                 await app.commands.whileRemoving(
                     tree,
                     async () => {
-                        const check = () => {
-                            if (checkedFolder() !== folder) {
+                        const check = async () => {
+                            if ((await checkedFolder()) !== folder) {
                                 throw new Error("The worktree changed during cleanup.");
                             }
                         };
 
                         // Another removal took it while this one waited. There is no folder to hand over.
-                        if (!present(tree.path)) {
+                        if (!(await present(tree.path))) {
                             gone = true;
 
                             return;
                         }
 
-                        check();
+                        await check();
                         handed = await this.#handOver(id, tree, check);
 
                         if (handed) {
@@ -1906,12 +1937,12 @@ export class SessionCleanup {
                             tree,
                             false,
                             localAccess,
-                            () => {
-                                if (checkedFolder() === folder) {
+                            async () => {
+                                if ((await checkedFolder()) === folder) {
                                     return;
                                 }
 
-                                if (!present(tree.path)) {
+                                if (!(await present(tree.path))) {
                                     gone = true;
 
                                     return;
@@ -1934,6 +1965,8 @@ export class SessionCleanup {
                 }
             });
         }
+
+        await step("its scratch folder", () => app.workerSpace.remove(id));
 
         const retention = await this.#retention(new Set());
         const kept: number[] = [];
@@ -1997,7 +2030,11 @@ export class SessionCleanup {
      * with the removal record, which then no longer holds it. True when it was handed over; a worktree that sessions work
      * in but none can take stays with a note.
      */
-    async #handOver(id: ConversationId, tree: Worktree, check: () => void): Promise<boolean> {
+    async #handOver(
+        id: ConversationId,
+        tree: Worktree,
+        check: () => Promise<void>,
+    ): Promise<boolean> {
         const app = this.#app;
         let heir: number | undefined;
 
@@ -2026,12 +2063,12 @@ export class SessionCleanup {
                 );
             }
 
-            check();
+            const item = (await tx.doc(DeletedDoc)).items[String(id)];
+
+            await check();
             next[1].worktree = { ...tree };
-            delete next[1].worktreeAutoRelease;
             delete next[1].worktreeReleaseHandoff;
             heir = Number(next[0]);
-            const item = (await tx.doc(DeletedDoc)).items[String(id)];
 
             if (item !== undefined) {
                 delete item.worktree;

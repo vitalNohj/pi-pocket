@@ -714,12 +714,12 @@ test("the folder picker makes a new folder, nested ones too, for people who may 
     const { root } = await import("./helpers.ts");
     const made = join(root, "picked", "new app");
 
-    assert.equal(app.workspace.makeFolder(owner(app), made), made);
+    assert.equal(await app.workspace.makeFolder(owner(app), made), made);
     assert.ok(statSync(made).isDirectory());
     const vic = (await addPerson(app, "Vic", "viewer")).user;
 
-    assert.throws(() => app.workspace.makeFolder(vic, join(root, "v")), { status: 403 });
-    assert.throws(() => app.workspace.makeFolder(guest("Scoped Sam", ["1"]), join(root, "s")), {
+    await assert.rejects(app.workspace.makeFolder(vic, join(root, "v")), { status: 403 });
+    await assert.rejects(app.workspace.makeFolder(guest("Scoped Sam", ["1"]), join(root, "s")), {
         status: 403,
     });
     assert.ok(!existsSync(join(root, "v")) && !existsSync(join(root, "s")));

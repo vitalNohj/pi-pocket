@@ -208,9 +208,9 @@ export default (_host, web) => {
         );
 
         assert.deepEqual(buttons, {
-            "Server URL": ["Clear", "Clear the saved value"],
-            Caption: ["Default", "Put its default back"],
-            Token: ["Clear", "Put its default back"],
+            "Server URL": ["", "Clear Server URL on save"],
+            Caption: ["", "Reset Caption to default on save"],
+            Token: ["", "Clear Token on save"],
         });
     },
 );

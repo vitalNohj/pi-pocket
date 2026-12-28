@@ -8,14 +8,14 @@
     color: var(--muted);
 }
 
-.topbar .navigation-trigger,
 .splash .navigation-trigger {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 8px;
     width: auto;
-    min-height: 44px;
+    height: var(--scale-button, 40px);
+    min-height: var(--scale-button, 44px);
     padding: 0 12px;
     border: 1px solid var(--line);
     border-radius: var(--r-control);
@@ -24,44 +24,10 @@
     font-size: 13px;
 }
 
-.navigation-trigger[aria-expanded="true"] {
+.splash .navigation-trigger[aria-expanded="true"] {
     border-color: var(--accent-line);
     background: var(--accent-soft);
     color: var(--accent);
-}
-
-@container topbar (max-width: 477px) {
-    .topbar .navigation-trigger {
-        width: 44px;
-        padding: 0;
-        border-color: transparent;
-        background: none;
-    }
-    .topbar .navigation-trigger span {
-        display: none;
-    }
-}
-
-/* A desktop's top bar keeps the menu button a 36 px icon, as its other buttons are. A phone keeps the labeled one. */
-@media (min-width: 960px) {
-    .topbar .navigation-trigger {
-        width: 36px;
-        min-height: 36px;
-        padding: 0;
-        border-color: transparent;
-        color: var(--muted);
-        background: none;
-    }
-    .topbar .navigation-trigger span {
-        display: none;
-    }
-}
-
-@media (min-width: 960px) and (pointer: coarse) {
-    .topbar .navigation-trigger {
-        width: 44px;
-        min-height: 44px;
-    }
 }
 
 @media (min-width: 700px) {
@@ -134,7 +100,8 @@
 }
 
 /* Keep the desktop rail uncovered when a left-side navigation drawer floats over the workspace. */
-@media (min-width: 960px) {
+@media (min-width: 960px),
+    (min-width: 600px) and (pointer: coarse) and ((min-height: 501px) or ((min-device-width: 600px) and (min-device-height: 600px))) {
     .sheet-host[data-navigation="over"][data-navigation-side="left"] .overlay {
         left: calc(var(--place-rail-width) + env(safe-area-inset-left));
     }

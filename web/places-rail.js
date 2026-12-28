@@ -2,7 +2,9 @@
 import { schedulesAvailable } from "./commands.js";
 import { useChanges } from "./diff.js";
 import { extensionRailItems } from "./extension-ui.js";
+import { backgroundAvailable, subagentsAvailable, widgetsAvailable } from "./features.js";
 import { filesAvailable } from "./files-panel.js";
+import { openWalkthrough } from "./onboarding.js";
 import { PeeksRailButton } from "./peeks.js";
 import { pipAvailable, PipRailButton } from "./pip.js";
 import { PinButton } from "./rail-pins.js";
@@ -21,6 +23,7 @@ import {
     store,
 } from "./store.js";
 import { html } from "./ui.js";
+import { isOwner } from "./roles.js";
 
 // Boards and extension pages replace the conversation but leave its view in the store.
 const sessionShown = () => !sessionReplaced() && Boolean(store.state.view.conversation);
@@ -92,19 +95,20 @@ function Activity() {
                 }),
                 () => board !== "running" && prefetchRunning().catch(() => undefined),
             ),
-            pinnable(
-                "core:subagents",
-                "Subagents",
-                menuRow("Subagents", () => select("subagents"), {
-                    icon: "fork",
-                    hint: summary,
-                    next: true,
-                }),
-            ),
+            subagentsAvailable() &&
+                pinnable(
+                    "core:subagents",
+                    "Subagents",
+                    menuRow("Subagents", () => select("subagents"), {
+                        icon: "fork",
+                        hint: summary,
+                        next: true,
+                    }),
+                ),
         ]),
         sessionShown() &&
             group("This session", [
-                sheetRow("Background", "terminal", "background"),
+                backgroundAvailable() && sheetRow("Background", "terminal", "background"),
                 schedulesAvailable() && sheetRow("Scheduled messages", "clock", "schedules"),
             ]),
     ];
@@ -156,8 +160,12 @@ function ToolGroups({ changes = null }) {
                     "Memory",
                     menuRow("Memory", openMemory, { icon: "sparkle", next: true }),
                 ),
+            isOwner(store.state.me) &&
+                menuRow("Set up features", openWalkthrough, { icon: "sparkle" }),
         ]),
         group("Across sessions", [
+            widgetsAvailable() &&
+                pinnable("core:widgets", "Widgets", sheetRow("Widgets", "widget", "widgets")),
             showPip && pinnable("core:pip", "PiP", html`<${PipRailButton} />`),
             showPeeks && pinnable("core:peeks", "Peek tiles", html`<${PeeksRailButton} />`),
             rail

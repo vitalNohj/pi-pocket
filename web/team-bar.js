@@ -133,6 +133,11 @@ function workerState(session, jobs) {
         return "failed";
     }
 
+    // Not finished while a job of it, or what it left, runs.
+    if (!session.stopped && (session.background > 0 || session.stillRuns)) {
+        return "working";
+    }
+
     return session.stopped ? "stopped" : "done";
 }
 
@@ -158,7 +163,7 @@ const COUNTS = {
 function stepOf(session, state) {
     const step = session.step;
 
-    if (!step?.text || !LIVE.has(state)) {
+    if (!step?.text || !LIVE.has(state) || (state === "working" && !session.busy)) {
         return undefined;
     }
 
@@ -257,7 +262,8 @@ function stopWords(stop) {
     }
 }
 
-const doing = (session) => nowDoing(session, store.state.peeks?.[session.id]);
+const doing = (session) =>
+    session.busy ? nowDoing(session, store.state.peeks?.[session.id]) : "still running";
 
 function waitWords(session) {
     if (session.approval) {

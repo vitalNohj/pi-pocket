@@ -14,7 +14,7 @@ import { dirname, sep } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, Cursor, EntryId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
-import { gitDirOf } from "./branches.ts";
+import { gitDirOf } from "./repo-files.ts";
 import { APP_ROOT } from "./config.ts";
 import type { SessionMeta } from "./docs.ts";
 import { git, GitError, gitWithoutRepoFilters } from "./git.ts";
