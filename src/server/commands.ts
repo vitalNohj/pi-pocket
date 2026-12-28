@@ -1619,45 +1619,59 @@ export class Commands {
             app.spend.check(requester, id);
         };
 
+        // A wait behind Stop must not let this request continue a different failure.
+        const failedTask = (await app.harness.snapshot(LiveDoc, id, context))?.runFailure?.taskId;
         // A failed subagent's failure as the person continues it: what the Continue comes to settles it, as a message would.
         const failure = await this.#failures.failureOf(id);
         const saving = app.admission(id, user, { also: check });
-        const submissionId = await app.harness.commit(async (tx) => {
-            const known = await tx.submissionByRequest(id, requestId);
+        const submissionId = await afterStops(
+            () =>
+                app.harness.commit(async (tx) => {
+                    const known = await tx.submissionByRequest(id, requestId);
 
-            if (known !== undefined) {
-                return known.id;
-            }
+                    if (known !== undefined) {
+                        return known.id;
+                    }
 
-            const live = await tx.doc(LiveDoc, id);
+                    await this.#queue.gate(tx, id);
+                    await app.requireWorktreeNotReleasedInTx(tx, id);
 
-            if (live.run !== undefined || live.compactions?.length) {
-                throw new HttpError(409, "Wait for Pi to finish before continuing.");
-            }
+                    const live = await tx.doc(LiveDoc, id);
 
-            if (
-                live.runFailure === undefined ||
-                live.runFailure.reason === "nothing_to_answer" ||
-                live.runFailure.reason === "reset"
-            ) {
-                throw new HttpError(409, "There is no unfinished turn to continue.");
-            }
+                    if (live.run !== undefined || live.compactions?.length) {
+                        throw new HttpError(409, "Wait for Pi to finish before continuing.");
+                    }
 
-            await app.requireUnfenced(tx, id);
+                    if (
+                        live.runFailure === undefined ||
+                        live.runFailure.reason === "nothing_to_answer" ||
+                        live.runFailure.reason === "reset"
+                    ) {
+                        throw new HttpError(409, "There is no unfinished turn to continue.");
+                    }
 
-            // Native continue would place Durable's inbox first. Check it and the held queue on the same commit.
-            if (
-                (await tx.doc(InboxDoc, id)).items.length > 0 ||
-                (await tx.doc(HeldDoc, id)).items.length > 0
-            ) {
-                throw new HttpError(
-                    409,
-                    "Send or withdraw the waiting messages before continuing.",
-                );
-            }
+                    if (live.runFailure.taskId !== failedTask) {
+                        throw new HttpError(
+                            409,
+                            "The unfinished turn changed. Try Continue again.",
+                        );
+                    }
 
-            return conversation.admit(tx, { type: "continue", requestId });
-        }, saving);
+                    // Native continue would place Durable's inbox first. Check it and the held queue on the same commit.
+                    if (
+                        (await tx.doc(InboxDoc, id)).items.length > 0 ||
+                        (await tx.doc(HeldDoc, id)).items.length > 0
+                    ) {
+                        throw new HttpError(
+                            409,
+                            "Send or withdraw the waiting messages before continuing.",
+                        );
+                    }
+
+                    return conversation.admit(tx, { type: "continue", requestId });
+                }, saving),
+            saving,
+        );
         const submission = (await app.harness.submission(submissionId, context))!;
 
         // As a message does: the person used the session now, a run that gives no answer says so, and a failed

@@ -2775,11 +2775,10 @@ export class LinkedSessions implements LinkedSessionsApi {
             };
         }
 
-        const [conversation, authorsDoc, targetAgent, initialSourceAgent] = await Promise.all([
+        const [conversation, authorsDoc, targetAgent] = await Promise.all([
             app.conversation(id),
             app.harness.snapshot(AuthorsDoc, id, context),
             app.agentState(id),
-            app.agentState(source),
         ]);
 
         this.#requireHistoryReadAccess(source, target, requesterId);
@@ -2787,7 +2786,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const authorsEntries = authorsDoc?.entries ?? {};
         const targetProvider = targetAgent?.model?.provider;
-        const initialRecipientProvider = initialSourceAgent?.model?.provider;
+        const initialRecipientProvider = app.currentProvider(source);
         const initialCrossProvider = recall.crossProviderSettingEnabled();
         const redact = (value: string) => app.hidden.replaceMany(value, [id, source]);
 
@@ -2968,18 +2967,33 @@ export class LinkedSessions implements LinkedSessionsApi {
             } while (cursor !== undefined);
         }
 
-        // Final async read for recipient provider, followed immediately by synchronous
-        // authorization, audience, state, secrets, and provider enforcement before returning.
-        const finalSourceAgent = await app.agentState(source);
+        // A new entry can omit an old excerpt or reset history. Check the tail, then read the
+        // committed recipient provider without another await. Retry when either input changed.
+        const tail = await conversation.entries({}, 1, undefined, context);
         const finalAccess = this.#requireHistoryReadAccess(source, target, requesterId);
 
         if (finalAccess.ceilingEntryId !== ceilingEntryId || finalAccess.branch !== branch) {
             throw new HttpError(409, "Worker release state changed during history read.");
         }
 
+        const finalRecipientProvider = app.currentProvider(source);
+
+        if (
+            Number(tail.items[0]?.id ?? 0) !== controls.liveTail ||
+            finalRecipientProvider !== initialRecipientProvider
+        ) {
+            return {
+                status: "incomplete",
+                branch,
+                ceilingEntryId,
+                items: [],
+                more: false,
+                retryable: true,
+            };
+        }
+
         app.secrets?.sync?.();
         const finalCrossProvider = recall.crossProviderSettingEnabled();
-        const finalRecipientProvider = finalSourceAgent?.model?.provider;
         const items: LinkedHistoryItem[] = [];
 
         const fallbackAfterClipped = () => {

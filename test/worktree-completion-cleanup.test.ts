@@ -14,7 +14,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import type { ConversationId, EntryId } from "@earendil-works/pi-durable";
+import { AgentDoc, type ConversationId, type EntryId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
 import { RESTORED_LINE } from "../src/server/collab.ts";
 import { ChatDoc, LinkedSessionCallsDoc, RecallIndexDoc, SessionsDoc } from "../src/server/docs.ts";
@@ -2876,25 +2876,12 @@ test("Released worker history filters non-visible content, enforces reset/omit/r
     await app.setExtensionSettings(owner(app), "transcript-recall", {
         crossProviderRecall: false,
     });
-    const origAgentState = app.agentState.bind(app);
-    let overrideLeadProvider: string | undefined = "other-provider";
+    const setProvider = (provider: string) =>
+        app.harness.commit(async (tx) => {
+            (await tx.doc(AgentDoc, lead.id)).model = { provider, modelId: `${provider}-1` };
+        }, context);
 
-    app.agentState = async (id: ConversationId) => {
-        const state = await origAgentState(id);
-
-        if (
-            Number(id) === Number(lead.id) &&
-            overrideLeadProvider !== undefined &&
-            state !== undefined
-        ) {
-            return {
-                ...state,
-                model: { provider: overrideLeadProvider, modelId: "other-1" },
-            };
-        }
-
-        return state;
-    };
+    await setProvider("other-provider");
 
     const withheldPage = await app.linkedSessions.readHistory(lead.id, { to: worker.address });
 
@@ -2902,7 +2889,7 @@ test("Released worker history filters non-visible content, enforces reset/omit/r
     assert.deepEqual(withheldPage.items, []);
     assert.equal(withheldPage.providerWithheld, true);
 
-    overrideLeadProvider = "faux";
+    await setProvider("faux");
     const matchingPage = await app.linkedSessions.readHistory(lead.id, { to: worker.address });
 
     assert.equal(matchingPage.status, "ok");

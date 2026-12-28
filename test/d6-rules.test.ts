@@ -335,7 +335,7 @@ describe("Q3: a viewer acts on no card", () => {
 });
 
 describe("Q4: who steers pins and writes notes; a viewer reads them", () => {
-    it("lets the guest pin and save notes, and refuses the viewer both", async () => {
+    it("lets the guest pin and save notes, and refuses the viewer both", async (t) => {
         const message = await app.collab.postChat(shared, guest, {
             text: "Pin me",
             requestId: "d6-pin",
@@ -344,14 +344,19 @@ describe("Q4: who steers pins and writes notes; a viewer reads them", () => {
         await assert.rejects(app.collab.pin(shared, viewer, { chatId: message.id }), {
             status: 403,
         });
+        const check = t.mock.method(app, "requireSteer");
+
         assert.deepEqual(await app.collab.pin(shared, guest, { chatId: message.id }), {
             pinned: true,
         });
+        assert.ok(check.mock.callCount() >= 2, "pin checks at entry and when saving");
 
         await assert.rejects(app.collab.saveNotes(shared, viewer, "The viewer's plan", 0), {
             status: 403,
         });
+        check.mock.resetCalls();
         assert.equal((await app.collab.saveNotes(shared, guest, "The plan", 0)).text, "The plan");
+        assert.ok(check.mock.callCount() >= 2, "notes check at entry and when saving");
     });
 });
 

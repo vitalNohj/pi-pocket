@@ -851,17 +851,18 @@ export class Workspace {
     }
 
     /** The image route always serves this disk: a local file, an upload, or a checked copy from the session's computer. */
-    async imageFile(user: User, id: ConversationId, path: string): Promise<{ file: ReadableFile }> {
-        if (this.#app.runnerOf(id) === undefined) {
+    async imageFile(
+        user: User,
+        id: ConversationId,
+        path: string,
+        uploaded = false,
+    ): Promise<{ file: ReadableFile }> {
+        if (uploaded || this.#app.runnerOf(id) === undefined) {
             return { file: await this.conversationFile(user, id, path) };
         }
 
+        // The session's paths belong to its computer. Only attachment callers request a server upload.
         this.#requireFileSession(user, id);
-        const upload = this.#uploadPath(path);
-
-        if (upload !== undefined) {
-            return { file: await this.#file(upload, await this.#policy(id, false)) };
-        }
 
         const source = this.#imageSource(id, path);
 
@@ -956,7 +957,7 @@ export class Workspace {
         id: ConversationId,
         user: User,
         path: string,
-    ): Promise<{ path: string; display: string } & FileView> {
+    ): Promise<{ path: string; display: string; uploaded?: true } & FileView> {
         this.#app.requireSteer(user, id);
         await this.#app.conversation(id);
 
@@ -1006,6 +1007,7 @@ export class Workspace {
             return {
                 path: name,
                 display: displayPath(name, this.#app.cwdOf(id)),
+                ...(upload === undefined ? {} : { uploaded: true }),
                 ...(await viewFile(file, localAccess, policy?.allow)),
             };
         } catch (error) {

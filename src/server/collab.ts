@@ -19,6 +19,7 @@ import {
     ReactionsDoc,
 } from "./docs.ts";
 import { THIS_SERVER } from "./access.ts";
+import { checkedContext } from "./admission.ts";
 import { describe, HttpError } from "./errors.ts";
 import { entryText, snippet } from "./projection.ts";
 import { clientKey } from "./requests.ts";
@@ -394,6 +395,7 @@ export class Collab {
             throw new HttpError(400, "entryId or chatId is required");
         }
 
+        const saving = checkedContext(context, () => app.requireSteer(user, id));
         const pinned = await app.harness.commit(async (tx) => {
             const doc = await tx.doc(PinsDoc, id);
             const at = doc.items.findIndex((each) => each.id === pin.id);
@@ -411,7 +413,7 @@ export class Collab {
             }
 
             return true;
-        }, context);
+        }, saving);
 
         if (pinned) {
             await this.activity(id, user, `pinned “${snippet(pin.text, 60)}”`, false);
@@ -434,6 +436,7 @@ export class Collab {
         }
 
         await app.conversation(id);
+        const saving = checkedContext(context, () => app.requireSteer(user, id));
         const saved = await app.harness.commit(async (tx) => {
             const doc = await tx.doc(NotesDoc, id);
 
@@ -452,7 +455,7 @@ export class Collab {
             doc.at = Date.now();
 
             return { text: doc.text, rev: doc.rev, by: doc.by, at: doc.at };
-        }, context);
+        }, saving);
 
         await this.activity(id, user, "updated the notes", false);
 

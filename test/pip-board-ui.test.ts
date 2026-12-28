@@ -1074,6 +1074,47 @@ test(
     },
 );
 
+test("PiP does not reuse a failed send's ID after removing its quote", real, async () => {
+    const words = ".pip-panel .pip-composer textarea";
+
+    await fresh("floating");
+    await page.evaluate(`${PIP}.quotePip('a fixture quote', ${Number(background)})`);
+    await floating("with a quote");
+    await page.evaluate(`const original = window.fetch;
+        window.ids = [];
+        window.fetch = (url, init) => {
+            if (!String(url).endsWith('/submit')) return original(url, init);
+            window.ids.push(JSON.parse(init.body).requestId);
+            return window.ids.length > 1 ? original(url, init) : new Promise((_resolve, reject) =>
+                init.signal.addEventListener('abort', () => reject(new DOMException('stopped', 'AbortError'))));
+        };
+        window.restoreFetch = () => { window.fetch = original; };`);
+
+    try {
+        await type(words, "same words");
+        await page.press("Enter");
+        await see(
+            `window.ids.length === 1 && document.querySelector('.pip-panel .pip-cancel') !== null`,
+            "the first send",
+        );
+        await page.click({ selector: ".pip-panel .pip-cancel" });
+        await see(
+            `document.querySelector('${words}').value === 'same words' && !document.querySelector('${words}').readOnly`,
+            "the words returned",
+        );
+        await page.evaluate(
+            `${STORE}.store.set({ pipQuote: null }); document.querySelector('${words}').focus();`,
+        );
+        await page.press("Enter");
+        await see(`window.ids.length === 2`, "the changed send");
+        const [first, second] = await inPage<string[]>(`window.ids`);
+
+        assert.notEqual(first, second);
+    } finally {
+        await page.evaluate(`window.restoreFetch?.(); ${PIP}.closePip();`);
+    }
+});
+
 test("Sending… ends on its own message, and no try goes after its 90 seconds", real, async () => {
     const OUTBOX = "(await import('/outbox.js'))";
     const line = () =>

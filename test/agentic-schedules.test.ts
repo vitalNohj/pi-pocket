@@ -311,6 +311,38 @@ test("each sending writes anew from the latest state, and its writer gets the me
     await app.commands.cancelSchedule(id, owner(app), schedule.id);
 });
 
+test("the schedule writer checks live approval again just before provider use", async () => {
+    const id = await newSession(app, folder);
+    const original = PocketApp.prototype.requireLiveApproval;
+    const requester = owner(app);
+    let checked = 0;
+
+    await app.commands.schedule(id, requester, {
+        when: "in 10m look at the logs",
+        zone: "UTC",
+        agentic: true,
+    });
+    behave = "write";
+    writerCalls = 0;
+
+    PocketApp.prototype.requireLiveApproval = function (session, user) {
+        if (session === id && user.id === requester.id && ++checked > 1) {
+            throw new Error("Approval ended");
+        }
+
+        return original.call(this, session, user);
+    };
+
+    try {
+        await restartLater(11);
+        await until(async () => (await scheduled(id)).length === 1, "the plain schedule");
+        assert.ok(checked >= 2);
+        assert.equal(writerCalls, 0);
+    } finally {
+        PocketApp.prototype.requireLiveApproval = original;
+    }
+});
+
 test("with the module off, an agentic schedule sends its own text, as any schedule does", async () => {
     behave = "write";
     writerCalls = 0;

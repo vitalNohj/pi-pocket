@@ -36,7 +36,7 @@ export interface AppEvents {
         via?: string;
     };
     /** Pi started to work in a conversation: a session's or a subagent's (`session` is its session). */
-    "run.started": { conversationId: number; session: number };
+    "run.started": { conversationId: number; session: number; runId?: number };
     /**
      * Pi stopped working. `outcome` is `done` when the run finished, `failed` when it gave up (a model error, no model,
      * or a broken run), or `aborted` when it was stopped. `failure` is why, the same short line the session list shows,

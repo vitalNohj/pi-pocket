@@ -18,8 +18,8 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import type { ConversationId } from "@earendil-works/pi-durable";
-import { SurfacesDoc } from "../src/server/docs.ts";
+import { LiveDoc, type ConversationId, type TaskId } from "@earendil-works/pi-durable";
+import { SubagentsDoc, SurfacesDoc } from "../src/server/docs.ts";
 import { runningBoard, runningNow } from "../src/server/running.ts";
 
 /** Asked to wait, the model runs a slow command; then it answers. */
@@ -154,6 +154,81 @@ test("the running board lists every schedule a person may see, with its next tim
     await app.commands.cancelSchedule(hidden, owner(app), once.id);
 });
 
+function boardWithRuns(rootActive: boolean, onPromptRead = () => {}) {
+    const root = 9001 as unknown as ConversationId;
+    const child = 9002 as unknown as ConversationId;
+    const current = new Map([[child, 21]]);
+    const generation = (id: number, conversationId: ConversationId) => ({
+        id,
+        kind: "pi.generation",
+        conversationId,
+        state: { status: "running" },
+    });
+    const tasks = {
+        ...(rootActive ? { 11: generation(11, root) } : {}),
+        21: generation(21, child),
+        22: { ...generation(22, child), kind: "pi.tool", owner: 21 },
+    };
+
+    if (rootActive) {
+        current.set(root, 11);
+    }
+
+    const fixture = {
+        canSee: () => true,
+        conversationTitle: async () => "Fixture",
+        rootOf: () => root,
+        isBusy: (id: ConversationId) => current.has(id),
+        runTask: (id: ConversationId) => current.get(id),
+        subagentInfo: (id: ConversationId) =>
+            id === child ? { name: "fixture-child" } : undefined,
+        sessions: () => [],
+        sessionMeta: () => undefined,
+        sessionCatalogue: () => ({}),
+        approvals: { all: () => [] },
+        spend: { spentBySession: () => new Map() },
+        harness: {
+            watchTaskGraph: async () => ({ value: { tasks }, stop: async () => {} }),
+            conversation: async () => ({
+                entries: async () => {
+                    onPromptRead();
+
+                    return { items: [] };
+                },
+            }),
+            snapshot: async (_doc: unknown, id: ConversationId) => ({
+                run: current.has(id) ? { taskId: current.get(id) } : undefined,
+            }),
+        },
+    } as unknown as App;
+
+    return { fixture, root, child, current };
+}
+
+test("the Running board does not attach a replacement run to older work", async () => {
+    const { fixture, root, current } = boardWithRuns(true, () => current.set(root, 12));
+    const { sessions } = await runningBoard(fixture, owner(app));
+
+    assert.ok(sessions[0]?.tasks.some((task) => task.id === 11));
+    assert.equal(sessions[0]?.runId, undefined);
+});
+
+test("a subagent-only Running row offers Stop for the run in that subagent", async () => {
+    const { fixture, child } = boardWithRuns(false);
+    const { sessions } = await runningBoard(fixture, owner(app));
+    const row = sessions[0]!;
+
+    assert.equal(row.busy, true);
+    assert.equal(row.runId, undefined, "the root has no run to stop");
+    assert.deepEqual(
+        row.tasks.map(({ id, conversationId, runId }) => ({ id, conversationId, runId })),
+        [
+            { id: 21, conversationId: Number(child), runId: 21 },
+            { id: 22, conversationId: Number(child), runId: 21 },
+        ],
+    );
+});
+
 /** A model that holds a run asked to HOLD until it is stopped, and answers anything else at once. */
 const holding = () =>
     scriptedModel((request, options) =>
@@ -165,6 +240,44 @@ const holding = () =>
               })
             : fauxAssistantMessage([fauxText("Done.")]),
     );
+
+test("a confirmed Stop discards its queued subagent report, while a stale Stop leaves it alone", async () => {
+    const on = await openApp(holding(), join(root, "board-queued-report"));
+
+    try {
+        const id = await newSession(on);
+        const person = owner(on);
+
+        await on.commands.submit(id, person, { text: "HOLD until stopped", requestId: "hold" });
+        await until(() => on.isBusy(id), "the run at work");
+        const run = (await on.harness.snapshot(LiveDoc, id, context))!.run!.taskId;
+        const request = "fixture:subagent-report";
+        const conversation = await on.conversation(id);
+        const submitted = await conversation.submit(
+            { type: "input", whenBusy: "followUp", content: "Fixture report", requestId: request },
+            context,
+        );
+
+        await on.harness.commit(async (tx) => {
+            (await tx.doc(SubagentsDoc, id)).sending = { request, reports: [] };
+        }, context);
+        const stale = (Number(run) + 1) as unknown as TaskId;
+        const batch = () => on.harness.snapshot(SubagentsDoc, id, context);
+
+        assert.equal(
+            (await on.commands.abort(id, person, { by: "person", task: stale })).stale,
+            true,
+        );
+        assert.deepEqual((await batch())?.sending, { request, reports: [] });
+        assert.deepEqual(await on.commands.abort(id, person, { by: "person", task: run }), {
+            withdrawn: 1,
+        });
+        assert.equal((await batch())?.sending?.discarded, true);
+        assert.equal((await submitted.wait(context)).status, "unanswered");
+    } finally {
+        await on.close();
+    }
+});
 
 const listed = (on: App, id: ConversationId) =>
     on.sessions().find((each) => each.id === Number(id));

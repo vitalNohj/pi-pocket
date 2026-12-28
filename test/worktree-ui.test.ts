@@ -911,6 +911,15 @@ test(
         await clickDraftButton(ownerPage, "Cancel");
         assert.equal(await draftOf(ownerPage, workerSession.id), "Private unsent worker note");
         await clickDraftButton(ownerPage, "Discard");
+        await ownerPage.evaluate(
+            `(await import("/store.js")).drafts.set(${workerSession.id}, "Replacement draft");`,
+        );
+        await waitInPage(
+            ownerPage,
+            `return JSON.stringify(document.querySelector(".released-draft-text")?.textContent === "Replacement draft" && ![...document.querySelectorAll(".released-draft button")].some((button) => button.textContent.trim() === "Confirm discard"))`,
+            "replacement needs its own discard confirmation",
+        );
+        await clickDraftButton(ownerPage, "Discard");
         await clickDraftButton(ownerPage, "Confirm discard");
         await waitInPage(
             ownerPage,

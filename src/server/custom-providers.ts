@@ -700,6 +700,7 @@ export class CustomProviders {
     }): Promise<ListedModel[]> {
         const baseUrl = baseUrlOf(input.baseUrl);
         const headers = new Headers({ accept: "application/json" });
+        let hasCustomHeaders = false;
         let key =
             typeof input.apiKey === "string" && input.apiKey.trim() !== ""
                 ? input.apiKey.trim()
@@ -723,6 +724,7 @@ export class CustomProviders {
             for (const [name, value] of Object.entries(auth?.auth.headers ?? {})) {
                 if (value !== null) {
                     headers.set(name, value);
+                    hasCustomHeaders = true;
                 }
             }
         }
@@ -737,6 +739,8 @@ export class CustomProviders {
         try {
             response = await fetch(`${baseUrl}/models`, {
                 headers,
+                // Fetch drops Authorization across origins, but it does not know which custom headers hold a key.
+                ...(hasCustomHeaders ? { redirect: "error" } : {}),
                 signal: AbortSignal.timeout(DISCOVER_MS),
             });
         } catch (error) {

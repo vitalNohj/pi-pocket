@@ -224,11 +224,32 @@ export function stripHistoryFooter(summary: string): string {
         return summary;
     }
 
-    if (WRAPPED_HISTORY_FOOTER.test(summary)) {
-        return summary.replace(WRAPPED_HISTORY_FOOTER, "");
+    const lines = summary.split("\n");
+    let fence: ReturnType<typeof updateCodeFence> = null;
+    let offset = 0;
+
+    for (const [i, line] of lines.entries()) {
+        if (
+            fence === null &&
+            /^---\r?$/.test(line) &&
+            lines[i + 1]?.startsWith("_History index:")
+        ) {
+            const before = summary.slice(0, offset);
+            const separator = /(?:\r?\n){0,2}$/.exec(before)![0];
+            const start = offset - separator.length;
+            const tail = summary.slice(start);
+            const pattern = WRAPPED_HISTORY_FOOTER.test(tail)
+                ? WRAPPED_HISTORY_FOOTER
+                : TRAILING_HISTORY_FOOTER;
+
+            return summary.slice(0, start) + tail.replace(pattern, "");
+        }
+
+        fence = updateCodeFence(line, fence);
+        offset += line.length + 1;
     }
 
-    return summary.replace(TRAILING_HISTORY_FOOTER, "");
+    return summary;
 }
 
 export function extractInlineSourceRefs(summary: string): number[] {

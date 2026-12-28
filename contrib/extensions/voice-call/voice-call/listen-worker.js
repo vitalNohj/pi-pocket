@@ -158,7 +158,7 @@ async function endTurn() {
     const text = await words(audio);
 
     if (at === epoch) {
-        tell({ type: "heard", text });
+        tell({ type: "heard", text, epoch: at });
     }
 }
 
