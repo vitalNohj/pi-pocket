@@ -130,8 +130,11 @@ export default () => defineExtension({ name: "stuck", sections: [section("stuck"
 test("a server is not ended for a debugger or sleep, after 3 times in an hour, or when that cannot be noted", async () => {
     const watchdog = new URL("../src/server/watchdog.ts", import.meta.url).href;
 
-    /** Whether a process whose thread stops for `stopped` ms goes on, when 2 s are the limit. */
-    const goesOn = async (last: number[], first = "", sleeps = false, stopped = 4000) => {
+    /**
+     * Whether a process whose thread stops for 14 s goes on, when 2 s are the limit. The thread that watches it can start
+     * late on a busy machine.
+     */
+    const goesOn = async (last: number[], first = "", sleeps = false) => {
         const file = join(mkdtempSync(join(root, "watched-")), "restarts.json");
 
         writeFileSync(file, JSON.stringify(last));
@@ -151,7 +154,7 @@ ${first === "debugger" ? "open(0);" : ""}
 ${first === "at once" ? "" : "await new Promise((resolve) => setTimeout(resolve, 1500));"}
 console.log("ready");
 if (${sleeps}) await new Promise((resolve) => setTimeout(resolve, 5000));
-else for (const until = Date.now() + ${stopped}; Date.now() < until;);
+else for (const until = Date.now() + 14_000; Date.now() < until;);
 end();
 `,
         );
@@ -178,7 +181,7 @@ end();
         goesOn([], "debugger"),
         goesOn([], "at once"),
         // The first of the three is an hour ago soon after the first refusal.
-        goesOn([now - HOUR + 6000, now, now], "", false, 14_000),
+        goesOn([now - HOUR + 6000, now, now]),
         ...(process.platform === "win32" ? [] : [goesOn([], "", true)]),
     ];
 
