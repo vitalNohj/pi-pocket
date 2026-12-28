@@ -683,8 +683,9 @@ function joinedLength(parts: readonly { text: string }[]): number {
     return len;
 }
 
-const omissionMarker = (count: number) =>
-    `[... ${String(count)} ${count === 1 ? "turn" : "turns"} omitted to fit summarizer context budget ...]`;
+function omissionMarker(count: number): string {
+    return `[... ${String(count)} ${count === 1 ? "turn" : "turns"} omitted to fit summarizer context budget ...]`;
+}
 
 /** Collapse contiguous dropped indices into structural omission markers on whole-turn boundaries. */
 function joinWithOmissions(parts: readonly SerializedPart[], dropped: ReadonlySet<number>): string {
@@ -711,6 +712,34 @@ function joinWithOmissions(parts: readonly SerializedPart[], dropped: ReadonlySe
     flushSkipped();
 
     return out.join("\n\n");
+}
+
+/** Track the length of `joinWithOmissions` without rebuilding the text after each drop. */
+function trackOmissionLength(parts: readonly SerializedPart[], dropped: Set<number>) {
+    const runLengthAtEdge = new Uint32Array(parts.length + 2);
+    let chars = joinedLength(parts);
+
+    return (index: number): number => {
+        // A part not yet dropped can only see the ends of adjacent runs. The outer slots are zero.
+        const at = index + 1;
+        const left = runLengthAtEdge[at - 1]!;
+        const right = runLengthAtEdge[at + 1]!;
+        const count = left + right + 1;
+
+        dropped.add(index);
+        runLengthAtEdge[at - left] = count;
+        runLengthAtEdge[at + right] = count;
+        chars += omissionMarker(count).length - parts[index]!.text.length;
+
+        // Each merged marker removes one output item and its two-character separator.
+        for (const old of [left, right]) {
+            if (old > 0) {
+                chars -= omissionMarker(old).length + 2;
+            }
+        }
+
+        return chars;
+    };
 }
 
 /**
@@ -798,6 +827,7 @@ function compressParts(
 
     // Pass 3a: drop middle non-human turns in priority order before touching human prose.
     const dropped = new Set<number>();
+    const drop = trackOmissionLength(parts, dropped);
     const tailStart = Math.max(1, parts.length - PROTECTED_TAIL_PARTS);
     const dropOrder: readonly PartKind[] = [
         "tool_ok",
@@ -813,9 +843,7 @@ function compressParts(
                 continue;
             }
 
-            dropped.add(i);
-
-            if (joinWithOmissions(parts, dropped).length <= max) {
+            if (drop(i) <= max) {
                 return { serialized: joinWithOmissions(parts, dropped), parts, dropped };
             }
         }
@@ -829,7 +857,7 @@ function compressParts(
         if (skippedRun > 0) {
             surviving.push({
                 kind: "assistant",
-                text: `[... ${String(skippedRun)} ${skippedRun === 1 ? "turn" : "turns"} omitted to fit summarizer context budget ...]`,
+                text: omissionMarker(skippedRun),
             });
             skippedRun = 0;
         }
@@ -848,8 +876,9 @@ function compressParts(
     pushSkipped();
 
     const trimmed = waterFillUserTurns(surviving, max);
+    let length = joinedLength(trimmed);
 
-    if (joinedLength(trimmed) <= max) {
+    if (length <= max) {
         return { serialized: trimmed.map((part) => part.text).join("\n\n"), parts: trimmed };
     }
 
@@ -860,61 +889,23 @@ function compressParts(
         firstUser >= 0 ? firstUser : 0,
     );
     const finalDropped = new Set<number>();
+    const dropTrimmed = trackOmissionLength(trimmed, finalDropped);
 
-    for (let i = keepHeadUntil + 1; i < trimmed.length - 2; i++) {
-        finalDropped.add(i);
-
-        if (joinWithOmissions(trimmed, finalDropped).length <= max) {
-            break;
-        }
+    for (let i = keepHeadUntil + 1; i < trimmed.length - 2 && length > max; i++) {
+        length = dropTrimmed(i);
     }
 
-    const serialized = joinWithOmissions(trimmed, finalDropped);
-
-    if (serialized.length <= max) {
-        return { serialized, parts: trimmed, dropped: finalDropped };
-    }
-
-    // Even the protected parts do not fit. Drop whole parts, never a piece of a trust fence.
-    // Count the joined length as each omission run grows. Rebuild the text only once.
-    const allDropped = new Set<number>();
-    const runLengths = new Int32Array(trimmed.length + 2);
-    let length = joinedLength(trimmed);
-
-    const drop = (index: number) => {
-        const at = index + 1;
-        const left = runLengths[at - 1]!;
-        const right = runLengths[at + 1]!;
-        const count = left + 1 + right;
-
-        allDropped.add(index);
-        runLengths[at - left] = count;
-        runLengths[at + right] = count;
-        length += omissionMarker(count).length - trimmed[index]!.text.length;
-
-        if (left > 0) {
-            length -= omissionMarker(left).length + 2;
-        }
-
-        if (right > 0) {
-            length -= omissionMarker(right).length + 2;
-        }
-    };
-
-    for (const index of finalDropped) {
-        drop(index);
-    }
-
-    for (let index = 0; index < trimmed.length && length > max; index++) {
-        if (!allDropped.has(index)) {
-            drop(index);
+    // If even the protected parts do not fit, drop whole parts, never a piece of a trust fence.
+    for (let i = 0; i < trimmed.length && length > max; i++) {
+        if (!finalDropped.has(i)) {
+            length = dropTrimmed(i);
         }
     }
 
     return {
-        serialized: length <= max ? joinWithOmissions(trimmed, allDropped) : "",
+        serialized: length <= max ? joinWithOmissions(trimmed, finalDropped) : "",
         parts: trimmed,
-        dropped: allDropped,
+        dropped: finalDropped,
     };
 }
 
