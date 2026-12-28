@@ -569,7 +569,11 @@ ${DOM_HELPERS_SOURCE}
         };
     }
 
-    if (!isEditableTextBlock(el, input.alreadyEdited === true)) {
+    // What a revert puts back, by the element. The page cannot see it: it is in this world's own globals, which go with
+    // the document.
+    const edits = (globalThis.pocketEdits ??= new Map());
+
+    if (!isEditableTextBlock(el, edits.has(el))) {
         return {
             status: "not_editable",
             target: null,
@@ -583,10 +587,6 @@ ${DOM_HELPERS_SOURCE}
 
     const originalText = String(el.textContent ?? "");
     const before = squash(originalText);
-
-    // What a revert puts back, by the element. The page cannot see it: it is in this world's own globals, which go with
-    // the document.
-    const edits = (globalThis.pocketEdits ??= new Map());
 
     if (!edits.has(el)) {
         edits.set(el, { id: input.newId, nodes: [...el.childNodes] });
@@ -1075,7 +1075,7 @@ export async function gotoInPage(
 
 export async function applyTextEditInPage(
     page: DesignPage,
-    input: { selector?: string; pid?: string; text: string; alreadyEdited: boolean },
+    input: { selector?: string; pid?: string; text: string },
 ): Promise<EditTextDomResult> {
     const newId = randomUUID();
     const raw = (await page.evaluateIsolated(

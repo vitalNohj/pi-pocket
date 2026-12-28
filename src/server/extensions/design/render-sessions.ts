@@ -628,6 +628,32 @@ function parseTextRef(web: RenderErrors, command: string, body: Readonly<Record<
     return { selector: field("selector", 500), pid: field("pid", 100) };
 }
 
+/**
+ * The ids of the edits that a revert means, the newest first: an edit of a block holds the edits before it of what is
+ * in the block. An edit's own id is what the page finds its element by; a request has only the names that the last edit
+ * of an element gave. With a selector and a pid, it means the edits that have both. If none has, the selector wins, and
+ * the pid counts only when no edit has the selector, as when an element is looked for. All that match are meant: a pid
+ * is also that of what is in its element, and a long selector is cut. With no name, it means every edit.
+ */
+export function editsToRevert(
+    edits: ReadonlyMap<string, { selector: string; pid?: string }>,
+    { selector, pid }: { selector?: string | undefined; pid?: string | undefined },
+): string[] {
+    const all = [...edits].reverse();
+    const ids = (matches: (edit: { selector: string; pid?: string }) => boolean) =>
+        all.filter(([, edit]) => matches(edit)).map(([id]) => id);
+
+    if (selector === undefined && pid === undefined) {
+        return ids(() => true);
+    }
+
+    const bySelector = selector === undefined ? [] : ids((edit) => edit.selector === selector);
+    const byPid = pid === undefined ? [] : ids((edit) => edit.pid === pid);
+    const byBoth = bySelector.filter((id) => byPid.includes(id));
+
+    return [byBoth, bySelector, byPid].find((found) => found.length > 0) ?? [];
+}
+
 function validateFollowUp(
     web: RenderErrors,
     textValue: unknown,
@@ -2571,35 +2597,11 @@ export class RenderSession {
         const { selector, pid } = parseTextRef(this.#web, "edit-text", body);
 
         if (body.revert === true) {
-            const keysToRevert: string[] = [];
-
-            if (selector !== undefined || pid !== undefined) {
-                for (const [key, entry] of this.#textOverrides) {
-                    if (
-                        (selector !== undefined && entry.selector === selector) ||
-                        (pid !== undefined && entry.pid === pid)
-                    ) {
-                        keysToRevert.push(key);
-                    }
-                }
-            } else {
-                keysToRevert.push(...this.#textOverrides.keys());
-            }
-
-            // The newest first: an edit of a block holds the edits before it of what is in the block.
-            keysToRevert.reverse();
-
             const reverted: Array<{ target: DesignTarget; before: string; after: string }> = [];
 
             this.#unpublishedMutation = true;
 
-            for (const key of keysToRevert) {
-                const entry = this.#textOverrides.get(key);
-
-                if (entry === undefined) {
-                    continue;
-                }
-
+            for (const key of editsToRevert(this.#textOverrides, { selector, pid })) {
                 const outcome = await revertTextEditInPage(this.#handle.page, {
                     editId: key,
                 });
@@ -2665,18 +2667,11 @@ export class RenderSession {
             );
         }
 
-        const alreadyEdited = [...this.#textOverrides.values()].some(
-            (entry) =>
-                (selector !== undefined && entry.selector === selector) ||
-                (pid !== undefined && entry.pid === pid),
-        );
-
         this.#unpublishedMutation = true;
         const edited = await applyTextEditInPage(this.#handle.page, {
             ...(selector === undefined ? {} : { selector }),
             ...(pid === undefined ? {} : { pid }),
             text: cleanPlainText,
-            alreadyEdited,
         });
 
         this.#unpublishedMutation = edited.status === "ok";
@@ -2690,18 +2685,14 @@ export class RenderSession {
         }
 
         const key = edited.editId;
-        const existingOverride = this.#textOverrides.get(key);
 
-        if (existingOverride === undefined) {
-            this.#textOverrides.set(key, {
-                selector: edited.target.selector,
-                ...(edited.target.pid ? { pid: edited.target.pid } : {}),
-                originalText: edited.originalText,
-                currentText: cleanPlainText,
-            });
-        } else {
-            existingOverride.currentText = cleanPlainText;
-        }
+        // The page can give an edited element another selector or pid: a revert asks for those of the last edit.
+        this.#textOverrides.set(key, {
+            selector: edited.target.selector,
+            ...(edited.target.pid ? { pid: edited.target.pid } : {}),
+            originalText: this.#textOverrides.get(key)?.originalText ?? edited.originalText,
+            currentText: cleanPlainText,
+        });
 
         await syncSessionOverlay(this.#handle.page, this.#overlayState());
         await this.#handle.page.settle();

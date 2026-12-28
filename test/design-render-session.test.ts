@@ -30,7 +30,10 @@ import { SESSION_BRIDGE_BINDING } from "../src/server/design/session-dom.ts";
 import type { DesignBundle } from "../src/server/design/bundle.ts";
 import { type DesignBrowserHandle, openDesignBrowser } from "../src/server/design/render.ts";
 import { cleanTarget } from "../src/server/extensions/design.ts";
-import { RenderSessionManager } from "../src/server/extensions/design/render-sessions.ts";
+import {
+    editsToRevert,
+    RenderSessionManager,
+} from "../src/server/extensions/design/render-sessions.ts";
 import type { ConversationWebRequest, PocketHost } from "../src/server/host.ts";
 import { createHandler } from "../src/server/http.ts";
 import { VIEWPORT_SIZES } from "../web/viewport-sizes.js";
@@ -5612,16 +5615,22 @@ test(
         };
 
         const editBoth = async () => {
-            await edit({ pid: "p1", text: "Changed" });
-            await edit({ pid: "p2", text: "Changed too" });
+            const { target } = await edit({ pid: "p1", text: "Changed" });
+            const other = await edit({ pid: "p2", text: "Changed too" });
+
+            assert.equal(target.selector, other.target.selector);
+
+            return target.selector as string;
         };
 
         const texts = (result: any) => result.items.map((item: any) => item.after);
 
         try {
             await edit({ enabled: true });
-            await editBoth();
-            assert.deepEqual(texts(await edit({ pid: "p1", revert: true })), ["First"]);
+            const selector = await editBoth();
+
+            // Both have this selector now: the pid says which one.
+            assert.deepEqual(texts(await edit({ selector, pid: "p1", revert: true })), ["First"]);
             assert.deepEqual(texts(await edit({ pid: "p2", revert: true })), ["Second"]);
             await editBoth();
             assert.deepEqual(texts(await edit({ revert: true })), ["Second", "First"]);
@@ -5677,3 +5686,88 @@ test(
         }
     },
 );
+
+for (const [name, pid, text] of [
+    ["has no pid", "", "Changed"],
+    ["loses its pid, and was edited to nothing", 'data-pid="p1"', ""],
+]) {
+    test(
+        `a revert finds an edited element by the name of its last edit, when it ${name}`,
+        { skip: findBrowser() === undefined, timeout: 30_000 },
+        async () => {
+            const id = "renamed-edit";
+            const path = "c/" + session + "/render/sessions";
+            // The page gives the edited element another id, and takes its pid.
+            const content = `<!doctype html><body><p id="title" ${pid}>First</p><script>
+                const title = document.getElementById("title");
+                new MutationObserver((_, observer) => {
+                    observer.disconnect();
+                    title.id = "heading";
+                    title.removeAttribute("data-pid");
+                }).observe(title, { childList: true });
+            </script></body>`;
+
+            await publishDesign(app, session, { id, title: "Renamed", content });
+            const created = await call("owner", path, { id, viewport: "mobile" });
+
+            assert.equal(created.status, 200);
+            const sid = path + "/" + created.data!.sessionId;
+
+            const edit = async (body: Record<string, unknown>) => {
+                const answer = await call("owner", sid + "/commands", {
+                    type: "edit-text",
+                    ...body,
+                });
+
+                assert.equal(answer.status, 200);
+
+                return answer.data!.result;
+            };
+
+            try {
+                await edit({ enabled: true });
+                await edit({ selector: "#title", text });
+                const { target } = await edit({ selector: "#heading", text: "Changed too" });
+
+                assert.equal(target.selector, "#heading");
+                assert.equal((await edit({ pid: "p1", revert: true })).reverted, 0);
+                const { items } = await edit({ selector: target.selector, revert: true });
+
+                assert.deepEqual(
+                    items.map((item: any) => item.after),
+                    ["First"],
+                );
+            } finally {
+                await call("owner", sid, undefined, "DELETE");
+            }
+        },
+    );
+}
+
+test("a revert finds its edits by selector and pid", () => {
+    const edits = new Map([
+        ["link", { selector: "p > a", pid: "p1" }],
+        ["block", { selector: "#one", pid: "p1" }],
+        ["cut 1", { selector: "#long", pid: "p2" }],
+        ["cut 2", { selector: "#long", pid: "p3" }],
+        ["cut 3", { selector: "#long", pid: "p3" }],
+        ["no pid", { selector: "#two" }],
+    ]);
+
+    for (const [ref, found] of [
+        [{}, ["no pid", "cut 3", "cut 2", "cut 1", "block", "link"]],
+        [{ pid: "p1" }, ["block", "link"]],
+        [{ selector: "p > a" }, ["link"]],
+        [{ selector: "#long" }, ["cut 3", "cut 2", "cut 1"]],
+        // Both: only what has both.
+        [{ selector: "p > a", pid: "p1" }, ["link"]],
+        [{ selector: "#long", pid: "p2" }, ["cut 1"]],
+        [{ selector: "#long", pid: "p3" }, ["cut 3", "cut 2"]],
+        // Nothing has both: the selector, then the pid.
+        [{ selector: "#two", pid: "p1" }, ["no pid"]],
+        [{ selector: "#gone", pid: "p1" }, ["block", "link"]],
+        [{ selector: "#gone", pid: "gone" }, []],
+    ] as const) {
+        assert.deepEqual(editsToRevert(edits, ref), found, JSON.stringify(ref));
+    }
+});
