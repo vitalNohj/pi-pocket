@@ -5843,6 +5843,86 @@ new MutationObserver((_, seen) => {
     );
 }
 
+for (const { name, steps } of [
+    { name: "all at once", steps: [] },
+    {
+        name: "all at once after the link was copied",
+        steps: [
+            { selector: "#a", revert: true },
+            { selector: "#b", revert: true },
+        ],
+    },
+]) {
+    test(
+        "edits two levels deep in a link that the page moved come back in both places, " + name,
+        { skip: findBrowser() === undefined, timeout: 30_000 },
+        async () => {
+            const id = "deep-link";
+            const path = "c/" + session + "/render/sessions";
+            const content = `<!doctype html><body><p id="a">Read <a href="#more">the <em>big <strong id="chapter">guide</strong></em></a></p><p id="b">See </p><script>
+const link = document.querySelector("a");
+new MutationObserver((_, seen) => {
+    seen.disconnect();
+    document.querySelector("#b").append(link);
+}).observe(document.querySelector("#a"), { childList: true });
+</script></body>`;
+
+            await publishDesign(app, session, { id, title: "Deep link", content });
+            const created = await call("owner", path, { id, viewport: "mobile" });
+
+            assert.equal(created.status, 200);
+            const sid = path + "/" + created.data!.sessionId;
+
+            const edit = async (body: Record<string, unknown>) => {
+                const answer = await call("owner", sid + "/commands", {
+                    type: "edit-text",
+                    ...body,
+                });
+
+                assert.equal(answer.status, 200, JSON.stringify(body));
+
+                return answer.data!.result;
+            };
+
+            try {
+                await edit({ enabled: true });
+
+                for (const [selector, text] of [
+                    ["#chapter", "book"],
+                    ["#a em", "small"],
+                    ["#a > a", "the film"],
+                    ["#a", "Plain"],
+                    ["#b", "Plain"],
+                ]) {
+                    await edit({ selector, text });
+                }
+
+                for (const step of steps) {
+                    await edit(step);
+                }
+
+                await edit({ revert: true });
+                // Nothing is left to revert.
+                assert.equal((await edit({ revert: true })).reverted, 0);
+                const html: string[] = [];
+
+                for (const [selector, before] of [
+                    ["#a", "Read the big guide"],
+                    ["#b", "See the big guide"],
+                ]) {
+                    assert.equal((await edit({ selector, text: "Seen" })).before, before);
+                    html.push((await edit({ selector, revert: true })).items[0].target.html);
+                }
+
+                assert.equal(html.join("").match(/<em>big <strong/g)?.length, 2);
+                assert.equal(html.join("").match(/ id="chapter"/g)?.length, 1);
+            } finally {
+                await call("owner", sid, undefined, "DELETE");
+            }
+        },
+    );
+}
+
 test(
     "a link and its paragraph with one pid both come back, whichever is reverted first",
     { skip: findBrowser() === undefined, timeout: 30_000 },
