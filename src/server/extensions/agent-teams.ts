@@ -1630,7 +1630,22 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                     const why = error instanceof Error ? error.message : String(error);
                     const status = (error as { status?: unknown } | null)?.status;
 
-                    throw new Error(status === 413 ? `${why} Send a shorter one.` : why);
+                    if (status === 413) {
+                        throw new Error(`${why} Send a shorter one.`);
+                    }
+
+                    // A right that the person does not have, or that someone denied: another folder or computer is no
+                    // way around it. A model or a computer to choose is the agent's own to fix from its list.
+                    const refused =
+                        status === 403 &&
+                        (error as { choose?: unknown }).choose !== true &&
+                        (error as { computer?: unknown }).computer !== true;
+
+                    throw new Error(
+                        refused
+                            ? `${why} Do not look for a way around it: stop and tell the person.`
+                            : why,
+                    );
                 }
 
                 if (answers !== false) {

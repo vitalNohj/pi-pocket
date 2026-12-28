@@ -1,6 +1,16 @@
 // A path in a message opens the file it means: with the folder's name repeated, from the repository's top, from a folder
 // Pi used, or by its ending. What it finds is held to the same rights as a path given in full.
-import { cleanUp, newSession, openApp, owner, root, say, scriptedModel, work } from "./helpers.ts";
+import {
+    addPerson,
+    cleanUp,
+    newSession,
+    openApp,
+    owner,
+    root,
+    say,
+    scriptedModel,
+    work,
+} from "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -324,8 +334,8 @@ test("the search gives a guest no private file, no link out, and a viewer nothin
     symlinkSync(join(elsewhere, "outside.txt"), join(project, "notes/linked-out.txt"));
 
     const guest = app.config.addUser("Gale", "guest", [String(id)]).user;
-    const everywhere = app.config.addUser("Gabe", "guest").user;
-    const viewer = app.config.addUser("Vera", "viewer").user;
+    const everywhere = (await addPerson(app, "Gabe", "guest")).user;
+    const viewer = (await addPerson(app, "Vera", "viewer")).user;
 
     for (const who of [guest, everywhere]) {
         // The owner has two of that name; a guest has one, and hears of no other.
@@ -503,7 +513,7 @@ test("a look costs little: one read of the history, one listing for a guest, no 
     t.after(() => app.close());
 
     const id = await newSession(app, join(project, "app"));
-    const guest = app.config.addUser("Gabe", "guest").user;
+    const guest = (await addPerson(app, "Gabe", "guest")).user;
     const { transcripts } = app;
     const entriesAfter = transcripts.entriesAfter.bind(transcripts);
 
@@ -568,7 +578,7 @@ test("the owner sees where a link led", async (t) => {
     t.after(() => app.close());
 
     const id = await newSession(app, project);
-    const guest = app.config.addUser("Gabe", "guest").user;
+    const guest = (await addPerson(app, "Gabe", "guest")).user;
 
     const target = async (path: string, who = owner(app)) => {
         const file = await app.workspace.findFile(id, who, path);
@@ -641,9 +651,9 @@ test("what only the owner sees of Pi's calls changes no answer for anyone else",
     await say(app, holds, "look");
 
     const people = {
-        guest: app.config.addUser("Gabe", "guest").user,
+        guest: (await addPerson(app, "Gabe", "guest")).user,
         invited: app.config.addUser("Gale", "guest", [String(plain), String(holds)]).user,
-        viewer: app.config.addUser("Vera", "viewer").user,
+        viewer: (await addPerson(app, "Vera", "viewer")).user,
         "invited viewer": app.config.addUser("Vic", "viewer", [String(plain), String(holds)]).user,
     };
     const answer = (id: typeof plain, who: ReturnType<typeof owner>, path: string) =>

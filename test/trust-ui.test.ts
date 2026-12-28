@@ -292,7 +292,7 @@ test("a user who manages this server gets the trust question and can answer", re
         );
         assert.deepEqual(await inCharge(page), []);
         assert.deepEqual(await labels(page), ["Hide"]);
-        assert.throws(
+        await assert.rejects(
             () => app.projectTrust(session, mona.user),
             /decides which projects Pi trusts/,
         );

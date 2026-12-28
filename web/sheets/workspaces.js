@@ -25,7 +25,7 @@ import {
     showWorkspace,
     WorkspaceMark,
 } from "../workspaces.js";
-import { nameOf } from "./paths.js";
+import { nameOf } from "../folder-paths.js";
 
 const FROM_TITLE = () => popAnchor(".workspace-title", 300);
 /** From this many on, a list has a search. */

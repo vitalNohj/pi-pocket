@@ -34,7 +34,7 @@ import {
 import { syncBuiltinESMExports } from "node:module";
 import { basename, join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { after, before, test } from "node:test";
+import { after, before, test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -2367,8 +2367,22 @@ test("git has half an hour to write a checkout, however busy the disk is", async
     }
 });
 
-/** A repository whose files each take a while to write, as on a busy disk. */
-function slowRepo(name: string): string {
+/**
+ * A repository whose files each take a while to write, as on a busy disk. The filter is in the person's own config: Pi Pocket runs none that a
+ * repository names (`gitRefusingRepoFilters`).
+ */
+function slowRepo(t: TestContext, name: string): string {
+    const before = process.env.GIT_CONFIG_GLOBAL;
+
+    process.env.GIT_CONFIG_GLOBAL = join(root, `${name}.gitconfig`);
+    t.after(() => {
+        if (before === undefined) {
+            delete process.env.GIT_CONFIG_GLOBAL;
+        } else {
+            process.env.GIT_CONFIG_GLOBAL = before;
+        }
+    });
+
     const slow = join(root, name);
 
     mkdirSync(slow);
@@ -2383,14 +2397,14 @@ function slowRepo(name: string): string {
 
     gitIn(slow, "add", "-A");
     gitIn(slow, "commit", "-qm", "init");
-    gitIn(slow, "config", "filter.slow.clean", "cat");
-    gitIn(slow, "config", "filter.slow.smudge", "sleep 0.1; cat");
+    gitIn(slow, "config", "--global", "filter.slow.clean", "cat");
+    gitIn(slow, "config", "--global", "filter.slow.smudge", "sleep 0.1; cat");
 
     return slow;
 }
 
-test("a worktree add stopped at its limit says so with none of git's progress, and leaves nothing", async () => {
-    const slow = slowRepo("late-repo");
+test("a worktree add stopped at its limit says so with none of git's progress, and leaves nothing", async (t) => {
+    const slow = slowRepo(t, "late-repo");
     let printed = "";
     let made: string[] = [];
 
@@ -2444,8 +2458,8 @@ test("a worktree add stopped at its limit says so with none of git's progress, a
     }
 
     // Another failure keeps git's reason, and only that.
-    gitIn(slow, "config", "filter.slow.smudge", "exit 3");
-    gitIn(slow, "config", "filter.slow.required", "true");
+    gitIn(slow, "config", "--global", "filter.slow.smudge", "exit 3");
+    gitIn(slow, "config", "--global", "filter.slow.required", "true");
     await assert.rejects(createWorktree(slow, join(root, "late"), "fails"), (error: Error) => {
         assert.match(error.message, /smudge filter slow failed/);
         assert.doesNotMatch(error.message, /Preparing worktree|Updating files/);
@@ -2463,8 +2477,8 @@ test("git with a signal that is stopped already fails, also when the command is 
     }
 });
 
-test("a stop ends a slow add and a wait for the repository, cleans up, and frees it for the next", async () => {
-    const slow = slowRepo("stopped-repo");
+test("a stop ends a slow add and a wait for the repository, cleans up, and frees it for the next", async (t) => {
+    const slow = slowRepo(t, "stopped-repo");
     const outDir = join(root, "stopped");
     const [first, second] = [new AbortController(), new AbortController()];
     let begun = false;
@@ -2507,7 +2521,7 @@ test("a stop ends a slow add and a wait for the repository, cleans up, and frees
         assert.equal(gitIn(slow, "worktree", "list").split("\n").length, 1, "no entry in git");
         assert.equal(gitIn(slow, "branch", "--list", "pocket/*"), "", "no branch");
 
-        gitIn(slow, "config", "filter.slow.smudge", "cat");
+        gitIn(slow, "config", "--global", "filter.slow.smudge", "cat");
         const { worktree } = await createWorktree(slow, outDir, "next");
 
         assert.equal(existsSync(join(worktree.path, "f59.txt")), true);

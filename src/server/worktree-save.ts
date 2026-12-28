@@ -11,7 +11,14 @@ import { access, copyFile, readdir, readFile, utimes } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { describe } from "./errors.ts";
 import { folders } from "./folders.ts";
-import { git, type GitOptions } from "./git.ts";
+import {
+    git,
+    type GitOptions,
+    type GitRun,
+    gitWithoutRepoFilters,
+    REPO_FILTERS_OFF_ENV,
+    repoFiltersOff,
+} from "./git.ts";
 
 /** A large file is saved as any other, so it takes its size again in the repository; a save that takes longer fails. */
 const SAVE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -192,15 +199,30 @@ async function nestedIsSafe(folder: string, bare: boolean, signal?: AbortSignal)
                 timeoutMs: SAVE_TIMEOUT_MS,
                 maxBuffer: MAX_LIST_BYTES,
             });
-        const status = [
-            "status",
-            "--porcelain",
-            "--untracked-files=all",
-            "--ignore-submodules=none",
-        ];
+        const inPlace: GitRun = (cwd, args, options) => git(cwd, [place, ...args], options);
+        // `status` reads changed files: the filters that this repository names do not run.
+        const status = () =>
+            gitWithoutRepoFilters(
+                inPlace,
+                folder,
+                [
+                    "-c",
+                    "core.untrackedCache=false",
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=all",
+                    "--ignore-submodules=none",
+                ],
+                {
+                    safeReadOnly: true,
+                    signal,
+                    timeoutMs: SAVE_TIMEOUT_MS,
+                    maxBuffer: MAX_LIST_BYTES,
+                },
+            );
 
         if (
-            (!bare && (await run(...status)) !== "") ||
+            (!bare && (await status()) !== "") ||
             (await run("for-each-ref", "refs/stash")) !== ""
         ) {
             return false;
@@ -376,13 +398,20 @@ export async function saveWorktree(
         "core.safecrlf=false",
         "add.ignoreErrors=false",
     ].flatMap((setting) => ["-c", setting]);
+    // A filter that the repository names in its own config does not run: its files are saved as they are on the disk.
+    const filtersOff = await repoFiltersOff(git, folder, {
+        safeReadOnly: true,
+        timeoutMs: SAVE_TIMEOUT_MS,
+        signal,
+    });
     const run = (args: string[], more: GitOptions = {}) =>
-        git(folder, [...settings, ...args], {
+        git(folder, [...settings, ...filtersOff, ...args], {
             timeoutMs: SAVE_TIMEOUT_MS,
             maxBuffer: MAX_LIST_BYTES,
             signal,
             ...more,
             env: {
+                ...REPO_FILTERS_OFF_ENV,
                 GIT_INDEX_FILE: index,
                 GIT_AUTHOR_NAME: "Pi Pocket",
                 GIT_AUTHOR_EMAIL: "pi-pocket@localhost",
@@ -412,7 +441,7 @@ export async function saveWorktree(
         ).trim();
 
     /**
-     * A filter of the repository can take lines out of a file before git gets it (the output of a notebook). Where git
+     * A filter of the person's own config can take lines out of a file before git gets it (the output of a notebook). Where git
      * would write another file back than the one on the disk, the save gets the file from the disk.
      */
     const addRawFiles = async () => {

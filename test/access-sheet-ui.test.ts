@@ -3021,7 +3021,7 @@ test(
 
             // A decision saved for a folder given there (as a session's Project trust saves it): its row says it, and
             // the other folder's row says nothing.
-            app.setFolderTrust(owner(app), laptop, [given], "trust");
+            await app.setFolderTrust(owner(app), laptop, [given], "trust");
             await readProjects();
             await until(async () => (await trustColumn()).head, "the column");
             assert.deepEqual(await trustColumn(), {

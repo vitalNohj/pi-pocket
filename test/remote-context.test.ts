@@ -571,16 +571,16 @@ describe("a session on another computer", () => {
         app.accessChanged();
 
         try {
-            assert.deepEqual(app.trustFor(id as never, fellow), {
+            assert.deepEqual(await app.trustFor(id as never, fellow), {
                 waiting: true,
                 by: "Owner",
                 asked: false,
             });
-            assert.throws(
+            await assert.rejects(
                 () => app.setProjectTrust(id as never, fellow, "trust"),
                 /Only Owner, who is in charge of Laptop, decides which projects Pi trusts there\./,
             );
-            assert.deepEqual(app.askProjectTrust(id as never, fellow), {
+            assert.deepEqual(await app.askProjectTrust(id as never, fellow), {
                 waiting: true,
                 by: "Owner",
                 asked: true,
@@ -597,9 +597,9 @@ describe("a session on another computer", () => {
             assert.deepEqual(app.trustRequests.list(fellow), []);
 
             // Their answer, which the next test gives again: the request ends, and nothing waits.
-            app.setProjectTrust(id as never, owner(app), "distrust");
+            await app.setProjectTrust(id as never, owner(app), "distrust");
             assert.deepEqual(app.trustRequests.list(owner(app)), []);
-            assert.deepEqual(app.trustFor(id as never, fellow), {
+            assert.deepEqual(await app.trustFor(id as never, fellow), {
                 waiting: false,
                 by: "Owner",
                 asked: false,

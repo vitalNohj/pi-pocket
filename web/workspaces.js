@@ -4,7 +4,7 @@ import { FOLDER_COLORS, folderColor } from "./avatar.js";
 import { attempt, notify } from "./notices.js";
 import { openSheet } from "./panel-state.js";
 import { personStorage } from "./person-storage.js";
-import { nameOf } from "./sheets/paths.js";
+import { nameOf } from "./folder-paths.js";
 import { inWorkspace, openId, uid, store } from "./store-state.js";
 import { api, navigate, scoped } from "./store.js";
 import { prefs } from "./theme.js";

@@ -1,4 +1,5 @@
 import {
+    addPerson,
     cleanUp,
     context,
     fakeTab,
@@ -191,7 +192,7 @@ async function workerResult(worker: ConversationId) {
 test("only the owner can allow the lead card; two calls and a replay run the exact command once", async () => {
     await app.setExtensionSettings(owner(app), "agent-teams", { strictDelegation: true });
     const { lead, worker, to, command, card, answer } = await request("once.txt", "double-call");
-    const guest = app.config.addUser("Guest", "guest").user;
+    const guest = (await addPerson(app, "Guest", "guest")).user;
 
     assert.equal(card.ownerOnly, true);
     assert.equal(card.requestedBy, owner(app).id);
@@ -238,7 +239,7 @@ for (const mode of ["on", "only"]) {
         async () => {
             app.setExtensionSettings(owner(app), "codemode", { mode });
             const { lead, worker, to } = await team();
-            const guest = app.config.addUser("Guest observer " + mode, "guest").user;
+            const guest = (await addPerson(app, "Guest observer " + mode, "guest")).user;
             const own = fakeTab(lead, owner(app));
             const reader = fakeTab(lead, guest);
             const workerReader = fakeTab(worker, guest);
@@ -382,7 +383,7 @@ test("changed command, guest-led requests, sibling targets and hidden scope fail
 
     const guest =
         app.config.users.find((user) => user.role === "guest") ??
-        app.config.addUser("Test guest", "guest").user;
+        (await addPerson(app, "Test guest", "guest")).user;
     const { submissionId } = await app.commands.submit(lead, guest, {
         text: messageFor(to, command),
         requestId: "guest-send",
@@ -834,7 +835,7 @@ test("only the owner's lead can hand on an order, with Guard off and nothing fro
 
         // The person who asks the lead: the owner, or a guest who can steer. The last time the owner writes last, but
         // the guest's words are in the same run.
-        const guest = app.config.addUser("Order guest", "guest").user;
+        const guest = (await addPerson(app, "Order guest", "guest")).user;
 
         const asks = async (key: string, people: (typeof guest)[]) => {
             const conversation = await app.conversation(lead);
@@ -919,7 +920,7 @@ test("Guard off: the owner's whole chain of work shows no card", async () => {
         await settled(6);
         const guest =
             app.config.users.find((user) => user.role === "guest") ??
-            app.config.addUser("Chain guest", "guest").user;
+            (await addPerson(app, "Chain guest", "guest")).user;
         const { submissionId } = await app.commands.submit(lead, guest, {
             text: messageFor(to, first),
             requestId: "chain-guest",

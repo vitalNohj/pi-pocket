@@ -4,7 +4,7 @@
 //
 //   saved = { items: [{ id, name, folders }], order: [id] }
 import { familyIndex, folderRoots } from "./session-tree.js";
-import { nameOf } from "./sheets/paths.js";
+import { nameOf } from "./folder-paths.js";
 
 /** A folder's path with no separator at its end, but for a root's own (`/`, `C:\`): as the server stores it. */
 const clean = (path) =>

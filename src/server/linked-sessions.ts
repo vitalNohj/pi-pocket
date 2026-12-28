@@ -736,11 +736,11 @@ export class LinkedSessions implements LinkedSessionsApi {
         this.ownerApprovals = new LinkedApprovals(app);
     }
 
-    /** Only the loader supplies this capability, bound to the module it loads. */
     /**
      * The API one extension module gets (`app.ts` `hostFor`). `file`: its module file, which an assignment it gives
      * at `start` is kept under, so only it reads that back (`assignment`). `dropIn`: an owner's drop-in, which starts a
-     * session on another computer than its source's only where that computer lets helpers start (`#target`).
+     * session on another computer than its source's only where that computer lets helpers start (`#target`). Only a
+     * built-in module gets the owner's review of a worker's command (`approveSend`, `ownerApprovals`).
      */
     forExtension(mayGiveFolders: () => boolean, file?: string, dropIn = false): LinkedSessionsApi {
         return {
@@ -774,6 +774,12 @@ export class LinkedSessions implements LinkedSessionsApi {
             lift: this.lift.bind(this),
             find: this.find.bind(this),
             assignment: (conversation) => this.assignmentOf(file, conversation),
+            ...(dropIn
+                ? {}
+                : {
+                      approveSend: this.approveSend.bind(this),
+                      ownerApprovals: this.ownerApprovals,
+                  }),
         };
     }
 

@@ -138,7 +138,10 @@ function delivery(kind: Delivery) {
         sessionCatalogue: () => ({}),
         endedBy: () => undefined,
         pip: { ownerOf: () => undefined },
-        policy: { starter: () => user.id },
+        policy: {
+            starter: () => user.id,
+            isOwner: (person: { role: string }) => person.role === "owner",
+        },
         widgetLive: { handoff: () => {} },
         config: {
             subagentModels: [],

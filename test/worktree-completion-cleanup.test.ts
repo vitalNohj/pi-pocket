@@ -138,7 +138,7 @@ test("manual owner archive releases stamped linked-worker worktree with active p
     assert.equal(app.config.worktreeAutoCleanup.enabled, false);
     assert.equal(app.config.worktreeCleanupOnComplete, true);
 
-    const guest = app.config.addUser("Guest", "guest");
+    const guest = await addPerson(app, "Guest", "guest");
     const ownerTab = fakeTab(undefined, owner(app));
 
     await app.attach(ownerTab.client);
@@ -369,6 +369,7 @@ test("protects parent, ordinary, legacy, shared-folder, non-owner, and guest-arc
     const guestArchived = await startFinishedWorker(app, lead.id, "Guest Archived", "disq-1");
     const guestArchivedPath = app.sessionMeta(guestArchived.session)!.worktree!.path;
 
+    await app.commands.shareSession(guestArchived.session, owner(app), [guest.user.id]);
     await app.commands.updateSession(guestArchived.session, guest.user, { archived: true });
     assert.equal(app.sessionMeta(guestArchived.session)?.worktreeReleaseHandoff, undefined);
 
@@ -1566,7 +1567,7 @@ test("accept enforces direct-lead/owner/eligibility/activity guards and follow-u
     );
     await assert.rejects(
         app.linkedSessions.archive(sibling.session, { to: siblingAddrForWorker }, "b2-sib-arc"),
-        expectHttpStatus(403, /Only the session that started/),
+        expectHttpStatus(403, /Only the current lead can stop or archive/),
     );
 
     const guestLead = await app.commands.createSession(
@@ -1657,7 +1658,7 @@ test("configurable inactivity delay validates server-side, respects boundaries a
 
     assert.equal(app.config.worktreeCleanupDelayHours, 2);
 
-    const guest = app.config.addUser("Guest", "guest");
+    const guest = await addPerson(app, "Guest", "guest");
     const { base: url } = await startPrivateHttp(t, app);
 
     assert.equal(
@@ -1956,7 +1957,7 @@ test("after the time only the stored session is left, and a branch that no local
     assert.equal(gitIn(repo, "ls-tree", "-r", "--name-only", entry.branch).includes(".env"), false);
 
     const { base: url } = await startPrivateHttp(t, app);
-    const guest = app.config.addUser("Guest", "guest");
+    const guest = await addPerson(app, "Guest", "guest");
     const remove = async (token: string, commit: string, session = deleted.session) =>
         (
             await apiPost(url, "/api/x/session-cleanup/delete-kept-branch", token, {

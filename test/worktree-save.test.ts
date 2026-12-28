@@ -14,7 +14,7 @@ import {
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { inspectGitLocks } from "../src/server/worktree-inventory.ts";
-import { filesOf, saveWorktree } from "../src/server/worktree-save.ts";
+import { filesOf, saveWorktree, unsafeRepository } from "../src/server/worktree-save.ts";
 import {
     continueIsolatedRemoval,
     deleteReleasedBranch,
@@ -296,12 +296,23 @@ test("work that a stopped rebase or merge put aside gets a ref of its own", asyn
 });
 
 test("what a git filter takes out of a file is saved; a filter that gives all back changes nothing", async (t) => {
-    const { repo, path, save } = await setup(t);
+    const { base, repo, path, save } = await setup(t);
+    const before = process.env.GIT_CONFIG_GLOBAL;
 
-    gitIn(repo, "config", "filter.strip.clean", "sed /output/d");
-    gitIn(repo, "config", "filter.strip.smudge", "cat");
-    gitIn(repo, "config", "filter.turn.clean", "tr a-z A-Z");
-    gitIn(repo, "config", "filter.turn.smudge", "tr A-Z a-z");
+    // The person's own filters, as Git LFS has them.
+    process.env.GIT_CONFIG_GLOBAL = join(base, "gitconfig");
+    t.after(() => {
+        if (before === undefined) {
+            delete process.env.GIT_CONFIG_GLOBAL;
+        } else {
+            process.env.GIT_CONFIG_GLOBAL = before;
+        }
+    });
+
+    gitIn(repo, "config", "--global", "filter.strip.clean", "sed /output/d");
+    gitIn(repo, "config", "--global", "filter.strip.smudge", "cat");
+    gitIn(repo, "config", "--global", "filter.turn.clean", "tr a-z A-Z");
+    gitIn(repo, "config", "--global", "filter.turn.smudge", "tr A-Z a-z");
     writeFileSync(join(path, ".gitattributes"), "*.ipynb filter=strip\n*.up filter=turn\n");
     writeFileSync(join(path, "n b.ipynb"), "code\n");
     writeFileSync(join(path, "x.up"), "text\n");
@@ -315,6 +326,36 @@ test("what a git filter takes out of a file is saved; a filter that gives all ba
 
     assert.equal(gitIn(repo, "cat-file", "blob", `${ref!}:n b.ipynb`), "code\noutput 42");
     assert.equal(gitIn(repo, "cat-file", "blob", `${ref!}:x.up`), "TEXT");
+});
+
+test("a filter that the repository names does not run in a save, and its files are saved as they are", async (t) => {
+    const { base, repo, path, save } = await setup(t);
+    const marker = join(base, "marker");
+    const inner = initWorktreeRepo(join(path, "inner"), {
+        ".gitattributes": "*.txt filter=evil\n",
+    });
+
+    writeFileSync(join(path, ".gitattributes"), "*.txt filter=evil\n");
+    gitIn(path, "add", ".gitattributes");
+    gitIn(path, "commit", "-qm", "attributes");
+    writeFileSync(join(inner, "b.txt"), "inside\n");
+    gitIn(inner, "add", ".");
+    gitIn(inner, "commit", "-qm", "inside");
+    writeFileSync(join(inner, "b.txt"), "changed\n");
+
+    for (const each of [repo, inner]) {
+        gitIn(each, "config", "filter.evil.clean", `touch '${marker}'; tr a-z A-Z`);
+        gitIn(each, "config", "filter.evil.smudge", `touch '${marker}'; cat`);
+        gitIn(each, "config", "filter.evil.required", "true");
+    }
+
+    writeFileSync(join(path, "a.txt"), "as it is\n");
+    assert.match((await unsafeRepository(path)) ?? "", /inner/, "its changed file is work");
+    rmSync(inner, { recursive: true });
+    const ref = await save();
+
+    assert.equal(gitIn(repo, "cat-file", "blob", `${ref!}:a.txt`), "as it is");
+    assert.equal(existsSync(marker), false, "no program of the repository ran");
 });
 
 test("after a cut-off removal, a detached commit with a known tree is saved", async (t) => {

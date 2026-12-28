@@ -1,4 +1,5 @@
 import {
+    addPerson,
     type App,
     cleanUp,
     context,
@@ -216,8 +217,8 @@ function openSse(token: string, thingId: string) {
 
 test("create, list/search, details, immutable versions, edits, grants, and delete", async () => {
     const me = app.config.ownerToken;
-    const guest = app.config.addUser("Gus", "guest");
-    const viewer = app.config.addUser("Via", "viewer");
+    const guest = await addPerson(app, "Gus", "guest");
+    const viewer = await addPerson(app, "Via", "viewer");
 
     const made = await makeThing(me, "Counter", "<!doctype html><h1>one</h1>", {
         description: "A counter widget",
@@ -490,7 +491,7 @@ test("create, list/search, details, immutable versions, edits, grants, and delet
 
 test("signed frames are one-use, opaque-origin sandboxed, and public shares are read-only", async () => {
     const me = app.config.ownerToken;
-    const guest = app.config.addUser("Framed", "guest");
+    const guest = await addPerson(app, "Framed", "guest");
     const html =
         "<!doctype html><html><body><h1>Frame</h1><script>window.x=1</script></body></html>";
     const made = await makeThing(me, "Frame test", html);
@@ -668,7 +669,7 @@ test("state events preserve the original ops when later ops change an inserted v
 
 test("widget sends recheck the widget and person inside both admission paths", async () => {
     const me = owner(app);
-    const guest = app.config.addUser("Sender", "guest").user;
+    const guest = (await addPerson(app, "Sender", "guest")).user;
     const conversationId = await session();
 
     for (const mode of ["grant", "delete", "person"]) {
@@ -699,7 +700,7 @@ test("widget sends recheck the widget and person inside both admission paths", a
                     requestId: mode,
                     value: mode,
                 }),
-                /No such thing|cannot send|cannot steer|not send|can only watch|view this session/i,
+                /No such thing|cannot send|cannot steer|not send|can only watch|view this session|Viewers cannot prompt/i,
             );
         } finally {
             off();
@@ -874,7 +875,7 @@ test("shared state: deltas, full values, atomic validation, revisions, and limit
 
 test("widget streams bound startup and blocked queues, wait for drain and cut off a 30-second stall", async (t) => {
     const me = owner(app);
-    const guest = app.config.addUser("Slow", "guest").user;
+    const guest = (await addPerson(app, "Slow", "guest")).user;
     const conversationId = await session();
     const { thing } = await app.things.create(me, {
         name: "Stream",
@@ -977,7 +978,7 @@ test("widget streams bound startup and blocked queues, wait for drain and cut of
 
 test("streams: presence per person, full state events, version, metadata, close on revoked access and delete", async () => {
     const me = app.config.ownerToken;
-    const guest = app.config.addUser("Spec", "guest");
+    const guest = await addPerson(app, "Spec", "guest");
     const made = await makeThing(me, "Stream test", "<p>v1</p>");
 
     await call(me, "PUT", `/api/things/${made.id}/grants/${guest.user.id}`, { role: "viewer" });
@@ -1083,7 +1084,7 @@ test("streams: presence per person, full state events, version, metadata, close 
     await a.waitFor("presence", (data) => data.people.length === 1);
 
     // Removing a signed-in person closes their streams too.
-    const gone = app.config.addUser("Gone", "guest");
+    const gone = await addPerson(app, "Gone", "guest");
 
     await call(me, "PUT", `/api/things/${made.id}/grants/${gone.user.id}`, { role: "viewer" });
     const g = openSse(gone.token, made.id);
@@ -1166,8 +1167,8 @@ test("widget sends insert one attributed visible entry and queue into the conver
     const me = app.config.ownerToken;
     const conv = await session();
     const made = await makeThing(me, "Send widget", "<p>send</p>");
-    const guest = app.config.addUser("Sendy", "guest");
-    const viewer = app.config.addUser("Viewy", "viewer");
+    const guest = await addPerson(app, "Sendy", "guest");
+    const viewer = await addPerson(app, "Viewy", "viewer");
 
     await say(app, conv, "Before the widget send");
     await call(me, "PUT", `/api/things/${made.id}/grants/${viewer.user.id}`, { role: "viewer" });
@@ -1567,7 +1568,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
     assert.equal((result.details as any).version, 1);
 
     // The tool-made widget is private: a guest cannot read it through the tool; an unknown requester is refused.
-    const guest = app.config.addUser("Tolly", "guest");
+    const guest = await addPerson(app, "Tolly", "guest");
     const toolThing = (result.details as { thing: string }).thing;
 
     await assert.rejects(

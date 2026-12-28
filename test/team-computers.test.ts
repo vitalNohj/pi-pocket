@@ -1085,7 +1085,7 @@ describe("PiP and its person's computers", () => {
 
         assert.match(
             await pipCall("session_start", { computer: "Laptop", folder: there, title: "Farjob" }),
-            /^Started session \/s\/\d+\.$/,
+            /^Started session \/s\/\d+\. The session is on faux\/faux-1 with thinking off\.$/,
         );
 
         const far = made(before);
@@ -1153,7 +1153,7 @@ describe("PiP and its person's computers", () => {
                 model: "",
                 title: "Blanks there",
             }),
-            /^Started session \/s\/\d+\.$/,
+            /^Started session \/s\/\d+\. The session is on faux\/faux-1 with thinking off\.$/,
         );
         assert.equal(app.runnerOf(made(before)), laptop);
 
@@ -1166,7 +1166,7 @@ describe("PiP and its person's computers", () => {
                 model: "",
                 title: "",
             }),
-            /^Started session \/s\/\d+\.$/,
+            /^Started session \/s\/\d+\. The session is on faux\/faux-1 with thinking off\.$/,
         );
 
         const here = made(before);
