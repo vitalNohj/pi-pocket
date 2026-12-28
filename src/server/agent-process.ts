@@ -677,6 +677,8 @@ export class AgentProcesses {
             const mine = new Set(this.pids);
             const left = rows.filter(
                 ({ pid, command }) =>
+                    // As `startOwnProcess` starts it: a person's own program can have a file of that name.
+                    command.includes(" --disable-warning=ExperimentalWarning ") &&
                     // Windows writes a path with a space in quotes.
                     command.replaceAll('"', "").endsWith(`agent-worker.ts ${this.#dataDir}`) &&
                     !mine.has(pid),

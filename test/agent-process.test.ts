@@ -16,6 +16,7 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import childProcess, { ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
     chmodSync,
     existsSync,
@@ -462,6 +463,22 @@ test("what an earlier server left is gone before work goes on", async (t) => {
     assert.match(log.join("\n"), /which an earlier server left/);
     assert.equal((await lost).ok, false);
     await old.close();
+});
+
+test("a program of a person whose command line ends as an agent's process does is not ended", async (t) => {
+    const data = join(root, "own-sweep");
+    const log: string[] = [];
+    const other = childProcess.spawn(
+        process.execPath,
+        ["-e", "setTimeout(() => {}, 60000)", "notes/agent-worker.ts", data],
+        { stdio: "ignore" },
+    );
+
+    t.after(() => other.kill("SIGKILL"));
+    await once(other, "spawn");
+    await new AgentProcesses(data, (line) => log.push(line)).sweep();
+    assert.deepEqual(log, []);
+    assert.equal(alive(other.pid!), true);
 });
 
 test("a process that is ended in the middle of a write leaves the old file whole", async () => {

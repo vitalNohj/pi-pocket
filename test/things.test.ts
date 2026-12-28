@@ -1851,6 +1851,32 @@ test("expired tickets and shares are swept, and Things, versions, state, shares 
     assert.equal(made.id.startsWith("thg_"), true);
 });
 
+test("a person who loses a widget during a read of its state does not get what came after", async (t) => {
+    const me = owner(app);
+    const guest = app.config.addUser("State guest", "guest").user;
+    const { thing } = await app.things.create(me, { name: "Kept", html: "<p>kept</p>" });
+
+    await app.things.setGrant(me, thing.id, guest.id, "viewer");
+    await app.things.changeState(me, thing.id, { ops: [["s", ["text"], "before"]] });
+    assert.deepEqual((await app.things.getState(guest, thing.id)).value, { text: "before" });
+
+    const { harness } = app;
+    const read = harness.snapshot.bind(harness) as (...args: unknown[]) => Promise<unknown>;
+    let changed = false;
+
+    t.mock.method(harness, "snapshot", async (...args: unknown[]) => {
+        if (args[0] === ThingStateDoc && !changed) {
+            changed = true;
+            await app.things.removeGrant(me, thing.id, guest.id);
+            await app.things.changeState(me, thing.id, { ops: [["s", ["text"], "after"]] });
+        }
+
+        return read(...args);
+    });
+    await assert.rejects(app.things.getState(guest, thing.id), { status: 404 });
+    assert.equal(changed, true);
+});
+
 function createHandlerBridge(target: App) {
     return (request: any, response: any) => handler(target, request, response);
 }

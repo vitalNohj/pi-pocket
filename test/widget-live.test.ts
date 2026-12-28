@@ -185,6 +185,28 @@ test("nothing goes out before the person allows this version and these topics", 
     second.end();
 });
 
+test("a permission that is taken back while it is being saved does not stay", async (t) => {
+    const id = await make("Quick");
+    const page = await follow(owner(app), id);
+    const { things } = app;
+    const access = things.liveAccess.bind(things);
+    let refused: Promise<void> | undefined;
+
+    // `allow` asks this inside its commit.
+    const asked = t.mock.method(things, "liveAccess", (...args: Parameters<typeof access>) => {
+        refused ??= app.widgetLive.refuse(owner(app), id);
+
+        return access(...args);
+    });
+
+    await allow(id);
+    assert.ok(refused);
+    await refused;
+    asked.mock.restore();
+    assert.notEqual(page.status(), "online");
+    page.end();
+});
+
 test("agents, their links, usage, jobs, and handoffs, to each person only what they see", async () => {
     const id = await make("Team", HEAD, { scope: "shared" });
     const guest = app.config.addUser("Scoped", "guest", []).user;
