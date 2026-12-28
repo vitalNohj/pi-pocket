@@ -32,6 +32,8 @@ import { defang } from "./fence.ts";
 export const TRANSCRIPT_RECALL_FILE = "transcript-recall.ts";
 export const TRANSCRIPT_RECALL_MODULE = "transcript-recall";
 export const TRANSCRIPT_RECALL_EXTENSION = "pocket-transcript-recall";
+export const PROVIDER_ATTRIBUTION_PENDING = Symbol("provider attribution pending");
+export type EntryProviderAttribution = string | undefined | typeof PROVIDER_ATTRIBUTION_PENDING;
 
 const RECALL_SCAN_PAGE_SIZE = 64;
 
@@ -103,6 +105,7 @@ type TranscriptSearchResult = {
         limitExceeded?: boolean;
         limitReason?: RecallControlLimitReason;
         providerWithheld?: boolean;
+        providerAttributionIncomplete?: true;
         hits: Array<{
             entryId: number;
             role: RecallRole;
@@ -131,6 +134,7 @@ type TranscriptReadResult = {
         hasMore?: boolean;
         nextOffset?: number;
         incomplete?: boolean;
+        providerAttributionIncomplete?: true;
         indexedThrough?: number;
         limitExceeded?: boolean;
         limitReason?: RecallControlLimitReason;
@@ -173,6 +177,7 @@ type NormalizedEntry = {
     readonly clipReason?: string;
     readonly containedFencedExternalData: boolean;
     readonly providerAtTime?: string;
+    readonly providerAttributionIncomplete?: true;
 };
 
 type HeadMarkerScanResult = {
@@ -202,7 +207,7 @@ export type HistoryControls =
               entry: EntryRecord,
               messages: readonly Message[],
               fallbackProvider: string | undefined,
-          ) => Promise<string | undefined>;
+          ) => Promise<EntryProviderAttribution>;
       }
     | { readonly status: "incomplete"; readonly retryable: boolean }
     | { readonly status: "limit_exceeded"; readonly reason: string }
@@ -254,11 +259,14 @@ const MAX_INDEXED_PROVIDERS = 1_024;
 const MAX_INDEX_CACHE_CONVERSATIONS = 256;
 const MAX_NEIGHBOR_SEEK_ENTRIES = 256;
 const MAX_INPUT_SUBMISSIONS = 10_000;
+const MAX_INPUT_ATTRIBUTION_CURSORS = 256;
 const PERSIST_WATERMARK_DELTA = 64;
 const MAX_TOOL_ARG_VALUE_CHARS = 200;
 const MAX_TOOL_CALL_CHARS = 600;
 const MAX_META_VALUE_CHARS = 80;
 
+const PROVIDER_PENDING_MESSAGE =
+    "Provider attribution is incomplete. Retry to continue verification.";
 const PROVIDER_WITHHELD_MESSAGE =
     "Entry unavailable: recorded under a different model provider, or its provider is unknown, while cross-provider recall is off. The owner can allow cross-provider recall in Menu → Extensions → Total Recall.";
 
@@ -940,7 +948,7 @@ function isWithheld(
         return false;
     }
 
-    if (entry.role === "user") {
+    if (entry.role === "user" || entry.providerAttributionIncomplete === true) {
         return currentProvider === undefined || entry.providerAtTime !== currentProvider;
     }
 
@@ -958,6 +966,7 @@ export class TranscriptRecall {
     // Linked sessions need the same controls when Recall is off, but must not write the Recall index.
     readonly #linkedControls = new Map<ConversationId, RecallIndexState>();
     readonly #busy = new Map<ConversationId, Promise<void>>();
+    readonly #inputAttributionCursors = new Map<string, Cursor>();
     #epoch = 0;
 
     constructor(app: PocketApp) {
@@ -976,6 +985,7 @@ export class TranscriptRecall {
         this.#controls.clear();
         this.#linkedControls.clear();
         this.#busy.clear();
+        this.#inputAttributionCursors.clear();
     }
 
     #isEligibleConversation(id: ConversationId): boolean {
@@ -1272,11 +1282,12 @@ export class TranscriptRecall {
         editMap: ReadonlyMap<number, RecallEditRef>,
         tail: number,
         callContext: typeof background,
+        caller: ConversationId = id,
     ): (
         entry: EntryRecord,
         messages: readonly Message[],
         fallback: string | undefined,
-    ) => Promise<string | undefined> {
+    ) => Promise<EntryProviderAttribution> {
         const submissions = new Map<
             ConversationId,
             {
@@ -1286,6 +1297,7 @@ export class TranscriptRecall {
             }
         >();
         const answerProviders = new Map<EntryId, string | undefined>();
+        const epoch = this.#epoch;
         let remaining = MAX_INPUT_SUBMISSIONS;
 
         return async (entry, messages, fallback) => {
@@ -1300,12 +1312,18 @@ export class TranscriptRecall {
                 submissions.set(entry.conversationId, scan);
             }
 
-            // One read can look up multiple inputs. Reuse both the answers and the scan position.
-            while (!scan.answers.has(entry.id) && !scan.complete && remaining > 0) {
+            const key = `${String(caller)}:${String(entry.id)}`;
+            const saved = this.#inputAttributionCursors.get(key);
+            let cursor = saved ?? scan.cursor;
+            let complete = scan.complete;
+            let answer = scan.answers.get(entry.id);
+
+            // A resumed seek is only for this input. It must not advance the shared scan.
+            while (answer === undefined && !complete && remaining > 0) {
                 const page = await this.#storage().scanSubmissions(
                     { conversationId: entry.conversationId, status: "done", order: "descending" },
                     Math.min(RECALL_SCAN_PAGE_SIZE, remaining),
-                    scan.cursor,
+                    cursor,
                     callContext,
                 );
 
@@ -1315,16 +1333,46 @@ export class TranscriptRecall {
                         record.status === "done" &&
                         Number(record.answer) <= tail
                     ) {
-                        scan.answers.set(record.entry, record.answer);
+                        if (saved === undefined && !scan.answers.has(record.entry)) {
+                            scan.answers.set(record.entry, record.answer);
+                        }
+
+                        if (record.entry === entry.id) {
+                            answer ??= record.answer;
+                        }
                     }
                 }
 
                 remaining -= page.items.length;
-                scan.cursor = page.next;
-                scan.complete = page.next === undefined;
+                cursor = page.next;
+                complete = cursor === undefined;
+
+                if (saved === undefined) {
+                    scan.cursor = cursor;
+                    scan.complete = complete;
+                }
             }
 
-            const answer = scan.answers.get(entry.id);
+            const pending = answer === undefined && !complete;
+
+            // A concurrent request or module disable can supersede the cursor read above.
+            if (this.#epoch === epoch && this.#inputAttributionCursors.get(key) === saved) {
+                if (pending && cursor !== undefined) {
+                    this.#inputAttributionCursors.set(key, cursor);
+
+                    if (this.#inputAttributionCursors.size > MAX_INPUT_ATTRIBUTION_CURSORS) {
+                        this.#inputAttributionCursors.delete(
+                            this.#inputAttributionCursors.keys().next().value!,
+                        );
+                    }
+                } else {
+                    this.#inputAttributionCursors.delete(key);
+                }
+            }
+
+            if (pending) {
+                return PROVIDER_ATTRIBUTION_PENDING;
+            }
 
             if (answer === undefined || editMap.get(Number(answer))?.action === "replace") {
                 return undefined;
@@ -1708,7 +1756,7 @@ export class TranscriptRecall {
         id: ConversationId,
         entry: EntryRecord,
         edit: ContextEdit | undefined,
-        entryProvider: string | undefined,
+        entryProvider: EntryProviderAttribution,
         redact: boolean,
     ): NormalizedEntry | undefined {
         if (edit?.action === "omit") {
@@ -1789,7 +1837,11 @@ export class TranscriptRecall {
             clipped,
             ...(clipReason === undefined ? {} : { clipReason }),
             containedFencedExternalData: FENCED_EXTERNAL_DATA_RE.test(text),
-            ...(entryProvider === undefined ? {} : { providerAtTime: entryProvider }),
+            ...(entryProvider === PROVIDER_ATTRIBUTION_PENDING
+                ? { providerAttributionIncomplete: true }
+                : entryProvider === undefined
+                  ? {}
+                  : { providerAtTime: entryProvider }),
         };
     }
 
@@ -2015,6 +2067,7 @@ export class TranscriptRecall {
             beforeEntryId === undefined ? pageCeiling : Math.min(pageCeiling, beforeEntryId - 1);
 
         const initialProvider = (await this.#app.agentState(id))?.model?.provider;
+        const initialCrossProvider = this.crossProviderEnabled();
         const providerFor = this.#providerResolver(
             id,
             indexResult.state.providers,
@@ -2086,6 +2139,16 @@ export class TranscriptRecall {
 
                     if (normalized !== undefined) {
                         scannedCandidates.push(normalized);
+
+                        if (
+                            !initialCrossProvider &&
+                            normalized.providerAttributionIncomplete === true &&
+                            (role === "all" || role === normalized.role)
+                        ) {
+                            stop = true;
+                            truncatedByScan = true;
+                            break;
+                        }
                     }
                 }
 
@@ -2133,11 +2196,21 @@ export class TranscriptRecall {
         };
 
         let sawProviderWithheld = false;
+        let pendingEntryId: number | undefined;
         let totalHits = 0;
         // Newest first, so `beforeEntryId` paging reaches every eligible hit exactly once.
         const selected: TranscriptSearchHit[] = [];
 
         for (const normalized of scannedCandidates) {
+            if (
+                !crossProvider &&
+                normalized.providerAttributionIncomplete === true &&
+                (role === "all" || role === normalized.role)
+            ) {
+                pendingEntryId = normalized.entryId;
+                break;
+            }
+
             if (isWithheld(normalized, currentProvider, crossProvider)) {
                 sawProviderWithheld = true;
                 continue;
@@ -2182,12 +2255,15 @@ export class TranscriptRecall {
 
         const maxInnerChars = innerCharsFor(budget, RECALL_MAX_SEARCH_RESPONSE_CHARS);
         const effectiveMinId = Math.max(minId, indexResult.effectiveResetId + 1);
+        // A retry must include the unverified entry, not skip it as an ordinary scan limit would.
         const scanContinuation =
-            truncatedByScan &&
-            lastScannedEntryId !== undefined &&
-            lastScannedEntryId > effectiveMinId
-                ? lastScannedEntryId
-                : undefined;
+            pendingEntryId !== undefined
+                ? pendingEntryId + 1
+                : truncatedByScan &&
+                    lastScannedEntryId !== undefined &&
+                    lastScannedEntryId > effectiveMinId
+                  ? lastScannedEntryId
+                  : undefined;
 
         const buildHeader = (shownCount: number, isTruncated: boolean, nextBefore?: number) => {
             const headerParts = [
@@ -2204,6 +2280,10 @@ export class TranscriptRecall {
             if (nextBefore !== undefined) {
                 headerParts.push(`nextBeforeEntryId=${String(nextBefore)}`);
                 headerParts.push(`snapshotEntryId=${String(pageCeiling)}`);
+            }
+
+            if (pendingEntryId !== undefined) {
+                headerParts.push(PROVIDER_PENDING_MESSAGE);
             }
 
             if (sawProviderWithheld) {
@@ -2258,9 +2338,11 @@ export class TranscriptRecall {
                 snapshotEntryId: pageCeiling,
             })})`;
         const empty =
-            nextBeforeEntryId === undefined
-                ? "No matching entries found."
-                : `No matches in e#${String(nextBeforeEntryId)}–e#${String(maxId)}. Entries before e#${String(nextBeforeEntryId)} were not searched yet, so this is not evidence that they do not match. Continue with ${nextCall()}.`;
+            pendingEntryId !== undefined
+                ? `No verified matches on this page yet. Continue with ${nextCall()}.`
+                : nextBeforeEntryId === undefined
+                  ? "No matching entries found."
+                  : `No matches in e#${String(nextBeforeEntryId)}–e#${String(maxId)}. Entries before e#${String(nextBeforeEntryId)} were not searched yet, so this is not evidence that they do not match. Continue with ${nextCall()}.`;
         let inner =
             hitLines.length === 0
                 ? `${finalHeader}\n\n${empty}`
@@ -2286,6 +2368,7 @@ export class TranscriptRecall {
                 ...(nextBeforeEntryId === undefined ? {} : { nextBeforeEntryId }),
                 snapshotEntryId: pageCeiling,
                 ...(sawProviderWithheld ? { providerWithheld: true } : {}),
+                ...(pendingEntryId === undefined ? {} : { providerAttributionIncomplete: true }),
                 hits: included.map((hit) => ({
                     entryId: hit.entryId,
                     role: hit.role,
@@ -2425,11 +2508,19 @@ export class TranscriptRecall {
         const resolvedTarget = (await normalize(targetEntry!)) ?? notFound();
 
         const withheldResult = (): TranscriptReadResult => {
-            budget.chars += PROVIDER_WITHHELD_MESSAGE.length;
+            const pending = resolvedTarget.providerAttributionIncomplete === true;
+            const text = pending ? PROVIDER_PENDING_MESSAGE : PROVIDER_WITHHELD_MESSAGE;
+
+            budget.chars += text.length;
 
             return {
-                text: PROVIDER_WITHHELD_MESSAGE,
-                details: { kind: "transcript_read", targetEntryId, entries: [] },
+                text,
+                details: {
+                    kind: "transcript_read",
+                    targetEntryId,
+                    ...(pending ? { incomplete: true, providerAttributionIncomplete: true } : {}),
+                    entries: [],
+                },
             };
         };
 
@@ -2477,6 +2568,12 @@ export class TranscriptRecall {
                     }
 
                     const normalized = await normalize(entry);
+
+                    if (!crossProvider && normalized?.providerAttributionIncomplete === true) {
+                        found.push(normalized);
+
+                        return found;
+                    }
 
                     if (
                         normalized !== undefined &&
@@ -2560,7 +2657,14 @@ export class TranscriptRecall {
         };
 
         const targetText = finalTarget.text;
-        const targetHeader = formatReadHeader(finalTarget, true, showCrossProviderFor(finalTarget));
+        const pendingNeighbor =
+            !postCrossProvider &&
+            [...beforeBuffer, ...afterBuffer].some(
+                (entry) => entry.providerAttributionIncomplete === true,
+            );
+        const targetHeader =
+            (pendingNeighbor ? `${PROVIDER_PENDING_MESSAGE}\n\n` : "") +
+            formatReadHeader(finalTarget, true, showCrossProviderFor(finalTarget));
         const moreFooter = (next: number) =>
             `\n--- more: call transcript_read({ entryId: ${String(finalTarget.entryId)}, offset: ${String(next)} }) ---`;
         let includedBefore = beforeEntries;
@@ -2661,6 +2765,7 @@ export class TranscriptRecall {
                 kind: "transcript_read",
                 targetEntryId: finalTarget.entryId,
                 ...(hasMore ? { hasMore: true, nextOffset } : {}),
+                ...(pendingNeighbor ? { providerAttributionIncomplete: true } : {}),
                 entries: windowEntries.map((entry) => ({
                     entryId: entry.entryId,
                     role: entry.role,
@@ -2807,7 +2912,7 @@ export class TranscriptRecall {
     /** Build verified controls against the live tail; when Recall is off, scan ephemerally with no cache/doc writes and always fail closed. */
     async inspectHistoryControls(
         id: ConversationId,
-        options?: { readonly signal?: AbortSignal },
+        options?: { readonly signal?: AbortSignal; readonly caller?: ConversationId },
     ): Promise<HistoryControls> {
         const signal = options?.signal;
 
@@ -2949,6 +3054,7 @@ export class TranscriptRecall {
                 editMap,
                 liveTail,
                 callContext,
+                options?.caller,
             ),
         };
     }

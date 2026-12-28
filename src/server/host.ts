@@ -127,6 +127,8 @@ export interface LinkedHistoryResult {
     nextFrom?: number;
     scanTruncated?: true;
     providerWithheld?: true;
+    /** Retry from nextBefore and nextFrom to continue checking the first unverified input. */
+    providerAttributionIncomplete?: true;
     retryable?: boolean;
     reason?: string;
 }

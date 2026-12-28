@@ -10,7 +10,7 @@ import {
     unlinkSync,
     writeFileSync,
 } from "node:fs";
-import { lstat } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import {
@@ -30,6 +30,7 @@ import {
     WorktreeSpaceLedger,
     type WorktreeStorageFsOps,
 } from "../src/server/worktree-storage.ts";
+import { createWorktree } from "../src/server/worktrees.ts";
 import {
     canEnforcePosixPermissions,
     createRegisteredRootFixture,
@@ -124,21 +125,27 @@ test("project and override paths keep significant trailing spaces", async (t) =>
     assert.equal(dirname(result.placement!.rootPath), overrideDir);
 });
 
-test("project discovery preserves line breaks in paths and prefixes", async (t) => {
+test("project discovery and creation preserve line breaks and whitespace in Git paths", async (t) => {
     if (process.platform === "win32") {
         return t.skip("line breaks are not ordinary directory names on Windows");
     }
 
-    const { sandbox } = makeStorageSandbox(t, "pp-wt-line-break-");
-    const repo = initRepo(join(sandbox, "first\nlast\r"), { "sub\nfolder/app.ts": "hello\n" });
-    const sub = join(repo, "sub\nfolder");
+    const { sandbox, worktreesDir } = makeStorageSandbox(t, "pp-wt-line-break-");
+    const repo = initRepo(join(sandbox, "first\nlast\r "), { "sub\nfolder /app.ts": "hello\n" });
+    const sub = join(repo, "sub\nfolder ");
     const result = await resolveWorktreeProject(sub);
 
     assert.equal(result.ok, true);
     assert.equal(result.project.sourceTop, repo);
     assert.equal(result.project.mainCheckout, repo);
     assert.equal(result.project.commonDir, join(repo, ".git"));
-    assert.equal(result.project.within, "sub\nfolder/");
+    assert.equal(result.project.within, "sub\nfolder /");
+
+    const made = await createWorktree(sub, worktreesDir, "multiline source");
+
+    assert.equal(made.cwd, join(made.worktree.path, "sub\nfolder "));
+    assert.equal(made.worktree.gitDir, join(repo, ".git"));
+    assert.equal(await readFile(join(made.cwd, "app.ts"), "utf8"), "hello\n");
 });
 
 test("a guest reuses an ancestor root without creating a closer root", async (t) => {

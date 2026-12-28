@@ -80,6 +80,10 @@ import { isPrivateManagedWorktreePath } from "./file-policy.ts";
 import { folders, within } from "./folders.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { observable } from "./limit-gate.ts";
+import {
+    type EntryProviderAttribution,
+    PROVIDER_ATTRIBUTION_PENDING,
+} from "./transcript-recall.ts";
 import type { RouteQuota } from "./route-quota.ts";
 import { snippet } from "./projection.ts";
 import { requestFor, requestPerson } from "./requests.ts";
@@ -284,7 +288,7 @@ function extractVisibleHistoryEntry(
 }
 
 function isHistoryProviderWithheld(
-    entryProvider: string | undefined,
+    entryProvider: EntryProviderAttribution,
     recipientProvider: string | undefined,
     crossProvider: boolean,
 ): boolean {
@@ -2758,7 +2762,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             };
         }
 
-        const controls = await recall.inspectHistoryControls(id);
+        const controls = await recall.inspectHistoryControls(id, { caller: source });
 
         this.#requireHistoryReadAccess(source, target, requesterId);
 
@@ -2808,7 +2812,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             from: number;
             end: number;
             clipped: boolean;
-            provider: string | undefined;
+            provider: EntryProviderAttribution;
         };
 
         const candidates: Candidate[] = [];
@@ -2819,10 +2823,16 @@ export class LinkedSessions implements LinkedSessionsApi {
         let next: { before: number; from?: number; olderBefore?: number } | undefined;
         let scanTruncated = false;
         let providerWithheld = false;
+        let providerAttributionIncomplete = false;
 
         const stopAtUnconsumed = (entryId: number, truncated = false) => {
             scanTruncated ||= truncated;
             next = { before: entryId + 1 };
+        };
+
+        const pauseAtUnverified = (entryId: number, from: number) => {
+            providerAttributionIncomplete = true;
+            next = { before: entryId + 1, ...(from > 0 ? { from } : {}) };
         };
 
         if (effectiveCeiling > 0 && maxEntryId >= minEntryId) {
@@ -2885,6 +2895,16 @@ export class LinkedSessions implements LinkedSessionsApi {
                         messages,
                         targetProvider,
                     );
+
+                    if (!initialCrossProvider && entryProvider === PROVIDER_ATTRIBUTION_PENDING) {
+                        pauseAtUnverified(
+                            entryId,
+                            resumeEntryId === undefined || resumeEntryId === entryId
+                                ? pendingFrom
+                                : 0,
+                        );
+                        break scan;
+                    }
 
                     if (
                         isHistoryProviderWithheld(
@@ -3005,6 +3025,11 @@ export class LinkedSessions implements LinkedSessionsApi {
         };
 
         for (const candidate of candidates) {
+            if (!finalCrossProvider && candidate.provider === PROVIDER_ATTRIBUTION_PENDING) {
+                pauseAtUnverified(candidate.entry.entryId, candidate.from);
+                break;
+            }
+
             if (
                 isHistoryProviderWithheld(
                     candidate.provider,
@@ -3062,6 +3087,9 @@ export class LinkedSessions implements LinkedSessionsApi {
             ...(next?.from === undefined ? {} : { nextFrom: next.from }),
             ...(scanTruncated ? { scanTruncated: true as const } : {}),
             ...(providerWithheld ? { providerWithheld: true as const } : {}),
+            ...(providerAttributionIncomplete
+                ? { providerAttributionIncomplete: true as const }
+                : {}),
         };
     }
 

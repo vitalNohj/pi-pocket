@@ -40,7 +40,13 @@ import {
     fauxThinking,
     fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { type ConversationId, type EntryId, ToolResultEntry } from "@earendil-works/pi-durable";
+import {
+    type ConversationId,
+    type Cursor,
+    type EntryId,
+    type SubmissionQuery,
+    ToolResultEntry,
+} from "@earendil-works/pi-durable";
 import {
     CompactionAnchorsDoc,
     MemoryDoc,
@@ -800,6 +806,119 @@ test("recall looks up a recent input without paging through all submissions", as
     app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: false });
     assert.match((await read("first-page-closed")).text, /RECENT_INPUT/);
     assert.equal(scan.mock.callCount(), 1);
+});
+
+test("recall retries input attribution past 10,000 newer submissions without returning unverified text", async (t) => {
+    const { app, id } = await recallSession(openApps, "recall-input-beyond-scan");
+    const input = await app.harness.commit(async (tx) => {
+        const same = await tx.appendEntry(id, userTurn("DEEP_SAME_PROVIDER"));
+        const other = await tx.appendEntry(id, userTurn("DEEP_OTHER_PROVIDER"));
+        const unanswered = await tx.appendEntry(id, userTurn("DEEP_UNANSWERED"));
+        const sameAnswer = await tx.appendEntry(id, assistantTurn("Same provider answer"));
+        const otherAnswer = await tx.appendEntry(
+            id,
+            assistantTurn("Other provider answer", { provider: "faux-other" }),
+        );
+        const filler = await tx.appendEntry(id, userTurn("Newer input"));
+
+        await recordAnswer(app, tx, id, sameAnswer.id, same.id);
+        await recordAnswer(app, tx, id, otherAnswer.id, other.id);
+        await recordAnswer(app, tx, id, sameAnswer.id, filler.id);
+
+        return {
+            same: Number(same.id),
+            other: Number(other.id),
+            unanswered: Number(unanswered.id),
+        };
+    }, context);
+    const storage = app.durableStorage()!;
+    const query = { conversationId: id, status: "done", order: "descending" } as const;
+    const [filler, ...answers] = (await storage.scanSubmissions(query, 10, undefined, context))
+        .items;
+    const backlog = 10_001;
+    const total = backlog + answers.length;
+    const scan = t.mock.method(
+        storage,
+        "scanSubmissions",
+        async (filter: SubmissionQuery, limit: number, cursor: Cursor | undefined) => {
+            assert.deepEqual(filter, query);
+            const start = Number(cursor?.offset ?? 0);
+            const end = Math.min(total, start + limit);
+            const items = Array.from({ length: end - start }, (_, at) => {
+                const index = start + at;
+
+                return index < backlog ? filler! : answers[index - backlog]!;
+            });
+
+            return end < total ? { items, next: { offset: end } } : { items };
+        },
+    );
+
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: false });
+
+    const read = (entryId: number, suffix: string) =>
+        app.transcriptRecall.read(
+            id,
+            { entryId, before: 0, after: 0 },
+            { turnKey: `deep-${suffix}` },
+        );
+
+    const assertPending = (first: Awaited<ReturnType<typeof read>>, hidden: RegExp) => {
+        assert.equal(first.details.incomplete, true);
+        assert.deepEqual(first.details.entries, []);
+        assert.match(first.text, /attribution is incomplete.*retry/i);
+        assert.doesNotMatch(first.text, hidden);
+    };
+
+    assertPending(await read(input.same, "same-first"), /DEEP_SAME_PROVIDER/);
+    assert.equal(
+        scan.mock.calls.map(({ arguments: [, limit] }) => limit).reduce((a, b) => a + b, 0),
+        10_000,
+    );
+    // A different input starts at the head, not at the previous input's saved position.
+    scan.mock.resetCalls();
+    assertPending(await read(input.other, "other-first"), /DEEP_OTHER_PROVIDER/);
+    assert.equal(scan.mock.calls[0]?.arguments[2], undefined);
+    scan.mock.resetCalls();
+    assert.match((await read(input.same, "same-retry")).text, /DEEP_SAME_PROVIDER/);
+    assert.deepEqual(scan.mock.calls[0]?.arguments[2], { offset: 10_000 });
+    const other = await read(input.other, "other-retry");
+
+    assert.equal(other.details.incomplete, undefined);
+    assert.deepEqual(other.details.entries, []);
+    assert.doesNotMatch(other.text, /DEEP_OTHER_PROVIDER|retry/i);
+    assertPending(await read(input.unanswered, "no-answer-first"), /DEEP_UNANSWERED/);
+    const unanswered = await read(input.unanswered, "no-answer-retry");
+
+    assert.equal(unanswered.details.incomplete, undefined);
+    assert.deepEqual(unanswered.details.entries, []);
+    assert.doesNotMatch(unanswered.text, /DEEP_UNANSWERED|retry/i);
+
+    const args = {
+        query: "DEEP_SAME_PROVIDER",
+        role: "user",
+        beforeEntryId: input.same + 1,
+    } as const;
+    const firstSearch = await app.transcriptRecall.search(id, args, {
+        turnKey: "deep-search-first",
+    });
+
+    assert.deepEqual(firstSearch.details.hits, []);
+    assert.match(firstSearch.text, /attribution is incomplete.*retry/i);
+    const retriedSearch = await app.transcriptRecall.search(
+        id,
+        {
+            ...args,
+            beforeEntryId: firstSearch.details.nextBeforeEntryId!,
+            snapshotEntryId: firstSearch.details.snapshotEntryId!,
+        },
+        { turnKey: "deep-search-retry" },
+    );
+
+    assert.deepEqual(
+        retriedSearch.details.hits.map((hit) => hit.entryId),
+        [input.same],
+    );
 });
 
 test("with crossProviderRecall turned off, a provider switch withholds earlier-provider turns until it is on again", async () => {

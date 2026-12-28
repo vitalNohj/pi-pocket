@@ -47,6 +47,10 @@ import type { User } from "../src/server/config.ts";
 import type { SessionMeta } from "../src/server/docs.ts";
 import { HttpError } from "../src/server/errors.ts";
 import { LinkedSessions } from "../src/server/linked-sessions.ts";
+import {
+    type EntryProviderAttribution,
+    PROVIDER_ATTRIBUTION_PENDING,
+} from "../src/server/transcript-recall.ts";
 import { compactSystemReplays } from "../src/server/prompt-replay.ts";
 import {
     serializeSessionConversation,
@@ -1706,6 +1710,7 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
         entries?: { id: number; kind: string; model?: Message[] }[];
         onTailRead?: () => void;
         recipientProvider?: () => string;
+        entryProvider?: (id: number) => EntryProviderAttribution;
         crossProvider?: boolean;
         ceilingEntryId?: number;
     };
@@ -1803,7 +1808,10 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
                                             edit: undefined,
                                             messages: entry.model ?? [],
                                         }),
-                                        resolveProvider: () => "faux",
+                                        resolveProvider: (entry: { id: number }) =>
+                                            hooks.entryProvider === undefined
+                                                ? "faux"
+                                                : hooks.entryProvider(entry.id),
                                     },
                       },
             currentProvider: () => hooks.recipientProvider?.() ?? "faux",
@@ -1952,6 +1960,51 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
         assert.equal(changed.status, "incomplete");
         assert.deepEqual(changed.items, []);
         assert.equal(changed.retryable, true);
+    }
+
+    {
+        let attributed = false;
+        const h = createHistoryHarness({
+            entries: [
+                {
+                    id: 1,
+                    kind: "pi.user",
+                    model: [{ role: "user", content: "Older input", timestamp: 1 }],
+                },
+                {
+                    id: 2,
+                    kind: "pi.user",
+                    model: [{ role: "user", content: "Deep input", timestamp: 2 }],
+                },
+                {
+                    id: 3,
+                    kind: "pi.user",
+                    model: [{ role: "user", content: "Newer input", timestamp: 3 }],
+                },
+            ],
+            crossProvider: false,
+            entryProvider: (id) =>
+                id === 2 && !attributed ? PROVIDER_ATTRIBUTION_PENDING : "faux",
+        });
+        const first = await h.linked.readHistory(sourceId, { to: "session-worker" });
+
+        assert.equal(first.providerAttributionIncomplete, true);
+        assert.deepEqual(
+            first.items.map((item) => item.entryId),
+            [3],
+        );
+        assert.equal(first.nextBefore, 3);
+        attributed = true;
+        const retried = await h.linked.readHistory(sourceId, {
+            to: "session-worker",
+            before: first.nextBefore,
+        });
+
+        assert.equal(retried.providerAttributionIncomplete, undefined);
+        assert.deepEqual(
+            retried.items.map((item) => item.entryId),
+            [2, 1],
+        );
     }
 
     {
