@@ -443,7 +443,8 @@ test("what an earlier server left is gone before work goes on", async (t) => {
         return;
     }
 
-    const data = join(root, "swept data");
+    // A folder's name can end in a space too.
+    const data = join(root, "swept data ");
     const old = new AgentProcesses(data, () => {});
     let printed = "";
     const lost = old

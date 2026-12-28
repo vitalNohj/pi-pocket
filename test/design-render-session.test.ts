@@ -5630,3 +5630,50 @@ test(
         }
     },
 );
+
+test(
+    "a revert finds the edited element that took the place of another edited one",
+    { skip: findBrowser() === undefined, timeout: 30_000 },
+    async () => {
+        const id = "replaced-edit";
+        const path = "c/" + session + "/render/sessions";
+        // The page puts a new element with the same selector in the place of the first edited one.
+        const content = `<!doctype html><body><p id="text">First</p><script>
+            new MutationObserver((_, observer) => {
+                observer.disconnect();
+                const next = document.createElement("p");
+                next.id = "text";
+                next.textContent = "Second";
+                document.getElementById("text").replaceWith(next);
+            }).observe(document.getElementById("text"), { childList: true });
+        </script></body>`;
+
+        await publishDesign(app, session, { id, title: "Replaced", content });
+        const created = await call("owner", path, { id, viewport: "mobile" });
+
+        assert.equal(created.status, 200);
+        const sid = path + "/" + created.data!.sessionId;
+
+        const edit = async (body: Record<string, unknown>) => {
+            const answer = await call("owner", sid + "/commands", { type: "edit-text", ...body });
+
+            assert.equal(answer.status, 200);
+
+            return answer.data!.result;
+        };
+
+        try {
+            await edit({ enabled: true });
+            await edit({ selector: "#text", text: "Changed" });
+            assert.equal((await edit({ selector: "#text", text: "Changed too" })).before, "Second");
+            const { items } = await edit({ selector: "#text", revert: true });
+
+            assert.deepEqual(
+                items.map((item: any) => item.after),
+                ["Second"],
+            );
+        } finally {
+            await call("owner", sid, undefined, "DELETE");
+        }
+    },
+);
