@@ -617,9 +617,14 @@ ${DOM_HELPERS_SOURCE}
         typeof input.selector === "string" && unique(input.selector)
             ? doc.querySelector(input.selector)
             : null;
+    // Not by its own methods: a form's control can have the name of one.
+    const near = one && Element.prototype.closest.call(one, "[data-pid]");
 
     return {
-        one: one && targetOf(one),
+        one: one && {
+            selector: input.selector,
+            pid: near && Element.prototype.getAttribute.call(near, "data-pid"),
+        },
         edits: [...(globalThis.pocketEdits ?? [])]
             .filter(([el]) => el.isConnected)
             .map(([el, { id }]) => ({ id, isOne: el === one, target: targetOf(el) })),

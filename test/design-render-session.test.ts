@@ -6065,3 +6065,46 @@ for (const { name, ids, renamed, cases } of [
         },
     );
 }
+
+test(
+    "a revert by the name of a hidden form is not stopped by controls named like DOM methods",
+    { skip: findBrowser() === undefined, timeout: 60_000 },
+    async () => {
+        const path = "c/" + session + "/render/sessions";
+        const id = "form-names";
+        // The page gives the name of the edited element to a form, whose controls hide its own methods.
+        const content = `<!doctype html><body><p id="title" data-pid="p1">First</p>
+            <form hidden data-pid="p2"><input name="closest"><input name="getAttribute"></form><script>
+            const title = document.getElementById("title");
+            new MutationObserver((_, observer) => {
+                observer.disconnect();
+                title.id = "heading";
+                document.querySelector("form").id = "title";
+            }).observe(title, { childList: true });
+        </script></body>`;
+
+        await publishDesign(app, session, { id, title: "Form names", content });
+
+        for (const ref of [{ selector: "#title" }, { selector: "#title", pid: "p1" }]) {
+            const created = await call("owner", path, { id, viewport: "mobile" });
+
+            assert.equal(created.status, 200);
+            const sid = path + "/" + created.data!.sessionId;
+            const edit = (body: Record<string, unknown>) =>
+                call("owner", sid + "/commands", { type: "edit-text", ...body });
+
+            try {
+                assert.equal((await edit({ selector: "#title", text: "Changed" })).status, 200);
+                const answer = await edit({ ...ref, revert: true });
+
+                assert.equal(answer.status, 200, JSON.stringify(answer.data));
+                assert.deepEqual(
+                    answer.data!.result.items.map((item: any) => item.after),
+                    ["First"],
+                );
+            } finally {
+                await call("owner", sid, undefined, "DELETE");
+            }
+        }
+    },
+);
