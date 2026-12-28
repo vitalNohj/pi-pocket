@@ -1619,6 +1619,8 @@ export class Commands {
             app.spend.check(requester, id);
         };
 
+        // A wait behind Stop must not let this request continue a different failure.
+        const failedTask = (await app.harness.snapshot(LiveDoc, id, context))?.runFailure?.taskId;
         // A failed subagent's failure as the person continues it: what the Continue comes to settles it, as a message would.
         const failure = await this.#failures.failureOf(id);
         const saving = app.admission(id, user, { also: check });
@@ -1646,6 +1648,13 @@ export class Commands {
                         live.runFailure.reason === "reset"
                     ) {
                         throw new HttpError(409, "There is no unfinished turn to continue.");
+                    }
+
+                    if (live.runFailure.taskId !== failedTask) {
+                        throw new HttpError(
+                            409,
+                            "The unfinished turn changed. Try Continue again.",
+                        );
                     }
 
                     // Native continue would place Durable's inbox first. Check it and the held queue on the same commit.

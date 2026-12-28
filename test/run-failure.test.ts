@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import { type ConversationId, LiveDoc } from "@earendil-works/pi-durable";
 import { RunQueue } from "../src/server/commands/queue.ts";
 import { StopUnderway } from "../src/server/resend.ts";
 import { RunFailureDoc } from "../src/server/docs.ts";
@@ -397,6 +397,59 @@ test("a Continue that answers clears the failure, also after a restart", async (
     assert.equal(row(again, id).failed, undefined);
     assert.equal(row(again, id).failure, undefined);
     assert.equal(await stored(again, id), undefined);
+});
+
+test("Continue does not resume a different failure after waiting for a Stop", async (t) => {
+    const app = await started();
+    const user = owner(app);
+    const id = await newSession(app);
+    const failure = async () => (await app.harness.snapshot(LiveDoc, id, context))?.runFailure;
+
+    const fail = async (label: string) => {
+        const { submissionId } = await app.commands.submit(id, user, {
+            text: `fail now: ${label}`,
+            requestId: label,
+        });
+        const submission = await app.harness.submission(submissionId, context);
+
+        assert.equal((await submission?.wait(context))?.status, "unanswered");
+
+        const result = await failure();
+
+        assert.ok(result);
+
+        return result.taskId;
+    };
+
+    const first = await fail("first failure");
+    const gate = RunQueue.prototype.gate;
+    let waited = false;
+
+    t.mock.method(
+        RunQueue.prototype,
+        "gate",
+        function (this: RunQueue, ...args: Parameters<typeof gate>) {
+            if (!waited) {
+                waited = true;
+
+                throw new StopUnderway(async () => {
+                    assert.notEqual(await fail("second failure"), first);
+                });
+            }
+
+            return gate.apply(this, args);
+        },
+    );
+
+    await assert.rejects(
+        app.commands.continueTurn(id, user, "stale-continue"),
+        /unfinished turn changed/i,
+    );
+    assert.equal(waited, true);
+    const latest = await failure();
+
+    assert.ok(latest);
+    assert.notEqual(latest.taskId, first);
 });
 
 test("a later queued input does not hide a failed run after a restart", async () => {
