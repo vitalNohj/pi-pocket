@@ -136,20 +136,32 @@ function boardTask(run, task, listed) {
 }
 
 // A model call and the tool call it made are one piece of work: a subagent shows once, timed from the model call.
-function oneLineEach(tasks) {
-    const of = (kind) =>
-        new Map(
-            tasks.filter((task) => task.kind === kind).map((task) => [task.conversationId, task]),
-        );
-    const tools = of("pi.tool");
-    const asked = of("pi.generation");
+export function oneLineEach(tasks) {
+    const tools = tasks.filter((task) => task.kind === "pi.tool");
+    const toolConversations = new Set(tools.map((task) => task.conversationId));
+    const toolRuns = new Set(tools.map((task) => task.runId));
+    const asked = new Map(
+        tasks
+            .filter((task) => task.kind === "pi.generation")
+            .map((task) => [task.conversationId, task]),
+    );
 
     return tasks.flatMap((task) => {
-        if (task.kind === "pi.generation" && tools.has(task.conversationId)) {
+        // Folding a generation must keep its Stop available on a tool from that same run.
+        if (
+            task.kind === "pi.generation" &&
+            (task.runId === undefined
+                ? toolConversations.has(task.conversationId)
+                : toolRuns.has(task.runId))
+        ) {
             return [];
         }
 
-        const since = asked.get(task.conversationId)?.since;
+        const generation = asked.get(task.conversationId);
+        const since =
+            generation?.runId === undefined || generation.runId === task.runId
+                ? generation?.since
+                : undefined;
 
         return [
             task.kind === "pi.tool" && since !== undefined
