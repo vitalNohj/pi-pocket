@@ -11,6 +11,7 @@ import { lstat, opendir, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
+import { isConnectionLost } from "@earendil-works/pi-env";
 import { THIS_SERVER } from "./access.ts";
 import type { PocketApp } from "./app.ts";
 import type { WorktreeTarget } from "./commands/sessions.ts";
@@ -1544,6 +1545,8 @@ export class SessionCleanup {
             );
 
             for (const task of tasks) {
+                authorize();
+
                 try {
                     const stopped = await app.background.stop(each, task.id, "pi", authorize);
 
@@ -1559,6 +1562,14 @@ export class SessionCleanup {
                     }
 
                     authorize();
+
+                    if (
+                        isConnectionLost(error) ||
+                        isConnectionLost(error instanceof Error ? error.cause : undefined)
+                    ) {
+                        throw error;
+                    }
+
                     why ??= describe(error);
                 }
             }
@@ -1666,7 +1677,18 @@ export class SessionCleanup {
                     throw new HttpError(409, "The session worktree changed during cleanup.");
                 }
 
-                await this.#clearThere(id, user, worktree, authorize);
+                const link = app.runners.link(runner);
+
+                await this.#clearThere(id, user, worktree, () => {
+                    authorize();
+
+                    if (!link.online) {
+                        throw new HttpError(
+                            409,
+                            `${link.name} is offline. Start its runner, then try again.`,
+                        );
+                    }
+                });
 
                 if (worktree !== undefined) {
                     seen = undefined;

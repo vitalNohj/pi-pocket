@@ -253,7 +253,7 @@ test("a session on another computer leaves with its worktree and its tasks there
 test("linked session cleanup tries all stops and keeps files when a stop is unconfirmed", async (t) => {
     const id = await there("Unconfirmed cleanup stop", true);
     const worktree = app.sessionMeta(id)!.worktree!;
-    const tasks = ["unconfirmed", "later"];
+    const tasks = ["unconfirmed", "failed", "later"];
     const attempts: string[] = [];
     const list = app.background.list.bind(app.background);
 
@@ -265,6 +265,10 @@ test("linked session cleanup tries all stops and keeps files when a stop is unco
     );
     t.mock.method(app.background, "stop", async (_session: ConversationId, task: string) => {
         attempts.push(task);
+
+        if (task === "failed") {
+            throw new Error("The runner refused to stop this task.");
+        }
 
         return task === "unconfirmed"
             ? { status: "running", processAlive: true }
@@ -283,6 +287,51 @@ test("linked session cleanup tries all stops and keeps files when a stop is unco
     ]);
     assert.equal(app.sessionMeta(id)?.archived, true);
     assert.equal(existsSync(worktree.path), true);
+});
+
+test("linked session cleanup leaves an offline runner and removes the next session", async (t) => {
+    const disconnected = await link("Cleanup disconnect", owner(app));
+    const id = await there("Disconnect during a stop", true, owner(app), disconnected.id);
+    const worktree = app.sessionMeta(id)!.worktree!;
+    const later = await newSession(app, root);
+    const attempts: string[] = [];
+    const list = app.background.list.bind(app.background);
+
+    await archive(id);
+    await archive(later);
+    t.mock.method(app.background, "list", async (target: ConversationId) =>
+        target === id
+            ? ([{ id: "disconnect" }, { id: "must-not-wait" }] as Awaited<ReturnType<typeof list>>)
+            : list(target),
+    );
+    t.mock.method(app.background, "stop", async (_session: ConversationId, task: string) => {
+        attempts.push(task);
+
+        if (task === "disconnect") {
+            await disconnected.runner.stop();
+            await until(() => !app.runners.link(disconnected.id).online, "runner offline");
+
+            throw new Error("The connection was lost.");
+        }
+
+        throw new Error("This stop would wait for the runner to come back.");
+    });
+    const forget = t.mock.method(app.background, "forgetFiles", async () => {});
+
+    try {
+        const removed = await call("remove", { ids: [id, later] });
+
+        assert.deepEqual(attempts, ["disconnect"]);
+        assert.equal(forget.mock.callCount(), 0);
+        assert.equal(app.sessionMeta(id)?.archived, true);
+        assert.equal(existsSync(worktree.path), true);
+        assert.equal(removed.data.outcomes[0]?.done, false);
+        assert.match(removed.data.outcomes[0]?.why, /Cleanup disconnect is offline/);
+        assert.equal(removed.data.outcomes[1]?.id, Number(later));
+        assert.equal(removed.data.outcomes[1]?.done, true);
+    } finally {
+        await disconnected.runner.stop();
+    }
 });
 
 test("removing an archived linked session refuses a worktree replaced during task cleanup", async (t) => {
