@@ -465,20 +465,28 @@ test("what an earlier server left is gone before work goes on", async (t) => {
     await old.close();
 });
 
-test("a program of a person whose command line ends as an agent's process does is not ended", async (t) => {
+test("a program of a person whose command line looks like an agent's process is not ended", async (t) => {
     const data = join(root, "own-sweep");
     const log: string[] = [];
-    const other = childProcess.spawn(
-        process.execPath,
-        ["-e", "setTimeout(() => {}, 60000)", "notes/agent-worker.ts", data],
-        { stdio: "ignore" },
-    );
+    const script = join(root, "notes", "agent-worker.ts");
+    const wait = "setTimeout(() => {}, 60000);\n";
 
-    t.after(() => other.kill("SIGKILL"));
-    await once(other, "spawn");
+    mkdirSync(join(root, "notes"));
+    writeFileSync(script, wait);
+
+    const others = [
+        ["-e", wait, "notes/agent-worker.ts", data],
+        ["--disable-warning=ExperimentalWarning", script, data],
+    ].map((args) => childProcess.spawn(process.execPath, args, { stdio: "ignore" }));
+
+    t.after(() => others.forEach((other) => other.kill("SIGKILL")));
+    await Promise.all(others.map((other) => once(other, "spawn")));
     await new AgentProcesses(data, (line) => log.push(line)).sweep();
     assert.deepEqual(log, []);
-    assert.equal(alive(other.pid!), true);
+    assert.deepEqual(
+        others.map((other) => alive(other.pid!)),
+        [true, true],
+    );
 });
 
 test("a process that is ended in the middle of a write leaves the old file whole", async () => {

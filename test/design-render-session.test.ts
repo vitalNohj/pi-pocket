@@ -5529,3 +5529,61 @@ test(
         }
     },
 );
+
+test(
+    "a link and its paragraph with one pid both come back, whichever is reverted first",
+    { skip: findBrowser() === undefined, timeout: 30_000 },
+    async () => {
+        const id = "shared-pid";
+        const path = "c/" + session + "/render/sessions";
+        const content =
+            '<!doctype html><body><p data-pid="p1">Read <a href="#more">the guide</a> first</p></body>';
+
+        await publishDesign(app, session, { id, title: "Shared pid", content });
+        const created = await call("owner", path, { id, viewport: "mobile" });
+
+        assert.equal(created.status, 200);
+        const sid = path + "/" + created.data!.sessionId;
+
+        const edit = async (body: Record<string, unknown>) => {
+            const answer = await call("owner", sid + "/commands", { type: "edit-text", ...body });
+
+            assert.equal(answer.status, 200);
+
+            return answer.data!.result;
+        };
+
+        const rich = /Read <a href="#more">the guide<\/a> first/;
+        const link = "p > a";
+
+        const editBoth = async () => {
+            const { target } = await edit({ selector: link, text: "the book" });
+
+            assert.equal(target.pid, "p1");
+            await edit({ pid: "p1", text: "Plain" });
+
+            return target.selector as string;
+        };
+
+        try {
+            await edit({ enabled: true });
+            await editBoth();
+            const both = await edit({ pid: "p1", revert: true });
+
+            assert.equal(both.reverted, 2);
+            assert.match(both.items.at(-1).target.html, /^<a href="#more">the guide<\/a>$/);
+
+            // The link is not in the page while its paragraph is edited: its edit stays known until it is back.
+            const selector = await editBoth();
+
+            assert.equal((await edit({ selector, revert: true })).reverted, 0);
+            const all = await edit({ revert: true });
+
+            assert.equal(all.reverted, 2);
+            await edit({ pid: "p1", text: "Plain" });
+            assert.match((await edit({ pid: "p1", revert: true })).items[0].target.html, rich);
+        } finally {
+            await call("owner", sid, undefined, "DELETE");
+        }
+    },
+);

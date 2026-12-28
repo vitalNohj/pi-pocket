@@ -5,6 +5,7 @@ import {
     existsSync,
     mkdirSync,
     readFileSync,
+    readlinkSync,
     renameSync,
     rmSync,
     statSync,
@@ -14,7 +15,7 @@ import {
 } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { inspectGitLocks } from "../src/server/worktree-inventory.ts";
 import { filesOf, saveWorktree, unsafeRepository } from "../src/server/worktree-save.ts";
@@ -146,61 +147,77 @@ test("a worktree with a submodule moves, saves, and goes; a link in it never tak
     assert.equal(gitIn(repo, "log", "-1", "--format=%s", "pocket/one"), "add library");
 });
 
-test(
-    "a link that takes the place of a folder during a removal leaves its target as it is",
-    { skip: process.platform !== "linux" },
-    async (t) => {
-        const { base, path, worktree } = await setup(t);
-        const outside = join(base, "outside");
-        const isolated = join(base, ".releasing-tree");
-        const { readdir } = fsPromises;
-        let swapped = false;
+for (const when of ["before it is opened", "before it is listed"]) {
+    test(
+        `a link that takes the place of a folder ${when} in a removal leaves its target as it is`,
+        { skip: process.platform === "win32" },
+        async (t) => {
+            const { base, path, worktree } = await setup(t);
+            const outside = join(base, "outside");
+            const isolated = join(base, ".releasing-tree");
+            const { readdir } = fsPromises;
+            let swapped = false;
 
-        mkdirSync(join(outside, "inner"), { recursive: true });
-        chmodSync(join(outside, "inner"), 0o500);
-        chmodSync(outside, 0o500);
-        mkdirSync(join(path, "closed", "inner"), { recursive: true });
-        writeFileSync(join(path, "closed", "inner", "x.log"), "x\n");
-        chmodSync(join(path, "closed", "inner"), 0o500);
-        chmodSync(join(path, "closed"), 0o500);
+            mkdirSync(join(outside, "inner"), { recursive: true });
+            chmodSync(join(outside, "inner"), 0o500);
+            chmodSync(outside, 0o500);
+            mkdirSync(join(path, "closed", "inner"), { recursive: true });
+            writeFileSync(join(path, "closed", "inner", "x.log"), "x\n");
+            chmodSync(join(path, "closed", "inner"), 0o500);
+            chmodSync(join(path, "closed"), 0o500);
 
-        const listing = t.mock.method(fsPromises, "readdir", async (...args: unknown[]) => {
-            const entries = await (readdir as (...all: unknown[]) => Promise<unknown[]>)(...args);
-
-            if (!swapped && entries.some((entry) => (entry as { name?: string }).name === "sub")) {
+            const swap = () => {
                 swapped = true;
                 renameSync(join(isolated, "sub"), join(base, "sub"));
                 symlinkSync(outside, join(isolated, "sub"));
+            };
+
+            const listing = t.mock.method(fsPromises, "readdir", async (...args: unknown[]) => {
+                const dir = String(args[0]);
+                const name = basename(dir.startsWith("/proc/") ? readlinkSync(dir) : dir);
+
+                if (!swapped && when === "before it is listed" && name === "sub") {
+                    swap();
+                }
+
+                const list = readdir as (...all: unknown[]) => Promise<unknown[]>;
+                const entries = await list(...args);
+
+                if (!swapped && when === "before it is opened" && name === ".releasing-tree") {
+                    swap();
+                }
+
+                return entries;
+            });
+
+            syncBuiltinESMExports();
+
+            try {
+                await isolateAndRemoveWorktree(worktree, {
+                    prepare: async () => ({ originalPath: path, isolatedPath: isolated }),
+                    checkBeforeMove: () => {},
+                    verifyIsolated: async () => {},
+                    checkBeforeRemove: () => {},
+                    canRestore: async () => true,
+                });
+            } finally {
+                listing.mock.restore();
+                syncBuiltinESMExports();
             }
 
-            return entries;
-        });
+            const modes = [outside, join(outside, "inner")].map(
+                (dir) => statSync(dir).mode & 0o777,
+            );
 
-        syncBuiltinESMExports();
-
-        try {
-            await isolateAndRemoveWorktree(worktree, {
-                prepare: async () => ({ originalPath: path, isolatedPath: isolated }),
-                checkBeforeMove: () => {},
-                verifyIsolated: async () => {},
-                checkBeforeRemove: () => {},
-                canRestore: async () => true,
-            });
-        } finally {
-            listing.mock.restore();
-            syncBuiltinESMExports();
-        }
-
-        const modes = [outside, join(outside, "inner")].map((dir) => statSync(dir).mode & 0o777);
-
-        // The test's own folder must be able to go.
-        chmodSync(outside, 0o700);
-        chmodSync(join(outside, "inner"), 0o700);
-        assert.equal(swapped, true);
-        assert.equal(existsSync(isolated), false, "folders that allow no writes go too");
-        assert.deepEqual(modes, [0o500, 0o500]);
-    },
-);
+            // The test's own folder must be able to go.
+            chmodSync(outside, 0o700);
+            chmodSync(join(outside, "inner"), 0o700);
+            assert.equal(swapped, true);
+            assert.equal(existsSync(isolated), false, "folders that allow no writes go too");
+            assert.deepEqual(modes, [0o500, 0o500]);
+        },
+    );
+}
 
 test("staged work that the disk has no more, or has otherwise, is saved too", async (t) => {
     const { repo, path, save } = await setup(t);
