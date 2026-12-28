@@ -6,7 +6,16 @@
 // pool/user caps + stateless snapshot separation, SSRF/cookie isolation, zero unintended writes,
 // timeouts/410 tombstones, command queue overflow (429), frame coalescing, and dispose cleanup.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { addPerson, cleanUp, newSession, openApp, owner, root, scriptedModel } from "./helpers.ts";
+import {
+    addPerson,
+    cleanUp,
+    newSession,
+    openApp,
+    owner,
+    root,
+    scriptedModel,
+    until,
+} from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { getEventListeners } from "node:events";
@@ -2274,11 +2283,11 @@ document.getElementById("save-btn").addEventListener("click", () => {
     parent.postMessage({ type: "pocket-state-set", requestId: "click", schema: "v1", state: { from: "input" } }, "*");
 });
 
-// Asynchronous save after input window closes -> MUST be rejected!
+// Asynchronous save after input window closes -> MUST be rejected! Much later than a slow input command ends.
 document.getElementById("async-btn").addEventListener("click", () => {
     setTimeout(() => {
         parent.postMessage({ type: "pocket-state-set", requestId: "async", schema: "v1", state: { from: "async" } }, "*");
-    }, 200);
+    }, 3000);
 });
 </script>
 </body></html>`;
@@ -2416,7 +2425,38 @@ parent.postMessage({ type: "pocket-state-set", requestId: "goto", schema: "v1", 
                 ).status,
                 200,
             );
-            await new Promise((r) => setTimeout(r, 320));
+
+            // The page records each answer in its log. A pick reads the log, and lets the page save nothing.
+            const logBlock = created.data!.geometry.find((g: any) => g.pid === "pw-log");
+            let asyncAnswer: string | undefined;
+
+            assert.ok(logBlock);
+
+            await until(
+                async () => {
+                    const { status, data } = await call(
+                        "owner",
+                        `${sessionsPath}/${sid}/commands`,
+                        {
+                            type: "pick",
+                            point: {
+                                x: Math.round(logBlock.rect.x + 4),
+                                y: Math.round(logBlock.rect.y + logBlock.rect.height / 2),
+                            },
+                        },
+                    );
+
+                    assert.equal(status, 200);
+                    asyncAnswer = data!.result.textBlock?.text
+                        .split("|")
+                        .find((entry: string) => entry.startsWith("async:"));
+
+                    return asyncAnswer !== undefined;
+                },
+                "the answer to the late save",
+                20_000,
+            );
+            assert.equal(asyncAnswer, "async:State saves require an active interaction");
             assert.deepEqual(await readPersisted(), { from: "input" });
 
             // goto IS allowed to persist on destination load!
