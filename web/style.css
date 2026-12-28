@@ -4928,6 +4928,12 @@ pre.diff .del {
     visibility: hidden;
 }
 
+/* Its last margin counts in its height whether it scrolls or not: else `dock.js` measures two heights in turn, and the
+ * dock never settles. */
+.dock {
+    display: flow-root;
+}
+
 /* Too little room even so (a phone on its side with every bar up): the dock stops, and scrolls. */
 .dock[data-capped] {
     overflow-y: auto;
