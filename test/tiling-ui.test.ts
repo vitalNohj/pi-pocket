@@ -1,4 +1,4 @@
-import { cleanUp, newSession, openApp, root, scriptedModel, until } from "./helpers.ts";
+import { addPerson, cleanUp, newSession, openApp, root, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -72,9 +72,9 @@ test("tiled windows: off for a new person until they turn them on, as before for
     });
     await newSession(app);
     // The owner is from before (`oldProfile`); someone who joins now is new.
-    const invited = app.config.addUser("Invited", "guest");
-    const second = app.config.addUser("Second", "guest");
-    const before = app.config.addUser("Before", "guest");
+    const invited = await addPerson(app, "Invited", "guest");
+    const second = await addPerson(app, "Second", "guest");
+    const before = await addPerson(app, "Before", "guest");
     const owner = app.config.ownerToken;
 
     delete before.user.tilingOff;

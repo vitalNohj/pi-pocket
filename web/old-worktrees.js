@@ -8,6 +8,7 @@ import { attempt } from "./notices.js";
 import { openSheet, store } from "./store.js";
 import { plural } from "./turns.js";
 import { html, Icon } from "./ui.js";
+import { isOwner } from "./roles.js";
 
 const MODULE = "session-cleanup";
 const SHEET = "cleanup";
@@ -40,7 +41,7 @@ const what = (folders, branches) =>
 
 export function OldWorktreesBar() {
     // The clean-up runs with the module off too: then only its list is missing.
-    const ready = store.state.me?.role === "owner";
+    const ready = isOwner(store.state.me);
     const [notice, setNotice] = useState(null);
     const [turn, setTurn] = useState(0);
     const [starting, setStarting] = useState(false);

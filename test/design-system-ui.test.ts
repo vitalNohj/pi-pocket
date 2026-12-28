@@ -37,6 +37,8 @@ const SLOW = 30_000;
 
 let app: App;
 let server: Server;
+/** The files of Design that pages asked the server for, in order. */
+const designLoads: string[] = [];
 let browsers: Browsers;
 let page: BrowserPage;
 let base = "";
@@ -389,9 +391,31 @@ body { margin: 0; padding: 24px; background: ${hex("color.bg.canvas")}; font: 16
     );
     richSession = (await app.commands.createSession(owner(app), { cwd: rich })).id;
     await publishAll(app, richSession);
-    server = createServer(
-        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-    );
+    const handle = createHandler({
+        app,
+        listen: { host: "127.0.0.1", port: 0 },
+        restart: () => {},
+    });
+
+    server = createServer((request, response) => {
+        const file = /^\/x\/design\/[^/]+\/([^/?]+\.(?:js|css))(?:\?|$)/.exec(
+            request.url ?? "",
+        )?.[1];
+
+        if (file !== undefined) {
+            designLoads.push(file);
+
+            // Never from the browser's cache: each page that loads a file asks for it here.
+            const head = response.writeHead.bind(response) as (
+                ...args: unknown[]
+            ) => typeof response;
+
+            response.writeHead = ((status: number, headers: Record<string, unknown>) =>
+                head(status, { ...headers, "cache-control": "no-store" })) as never;
+        }
+
+        return handle(request, response);
+    });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     browsers = new Browsers({
@@ -2782,22 +2806,19 @@ test(
     },
 );
 
-const loadedFiles = () =>
-    inPage<{ name: string; bytes: number }[]>(`
-        return JSON.stringify(
-            performance.getEntriesByType("resource")
-                .filter((each) => /\\/x\\/design\\/[^/]+\\/[^/?]+\\.(js|css)$/.test(new URL(each.name).pathname))
-                .map((each) => ({ name: new URL(each.name).pathname.split("/").pop(), bytes: each.decodedBodySize })),
-        );
-    `);
-
-const sum = (files: { bytes: number }[]) => files.reduce((total, each) => total + each.bytes, 0);
+const DESIGN = new URL("../src/server/extensions/design/", import.meta.url);
 
 /**
- * How many resource entries Chromium keeps for a page that did not ask for more. The app loads most of that many files
- * when it starts, and a file loaded once the list is full is not in it: `loadedFiles` would say it never loaded.
+ * The files of Design that the page loaded since `designLoads` was emptied. The server counts them: a page's own list of
+ * resources keeps 250 entries, and the app loads more files than that when it starts.
  */
-const ENTRIES_KEPT = 250;
+const loadedFiles = () =>
+    [...new Set(designLoads)].map((name) => ({
+        name,
+        bytes: readFileSync(new URL(name, DESIGN)).length,
+    }));
+
+const sum = (files: { bytes: number }[]) => files.reduce((total, each) => total + each.bytes, 0);
 
 const SYSTEM_FILES = [
     "system.js",
@@ -2835,6 +2856,7 @@ test(
         // is done while the old page is still there, and what the resource list holds then is everything that old page loaded
         // since it began; a question put to a page as it is replaced is one that never comes back.)
         for (let attempt = 0; ; attempt += 1) {
+            designLoads.length = 0;
             await page.navigate(`${base}/s/${session}`);
             await new Promise((resolve) => setTimeout(resolve, 1200));
 
@@ -2850,13 +2872,10 @@ test(
             assert.ok(attempt < 3, "the page was not replaced");
         }
 
-        await waitFor(
-            "the module",
-            `return JSON.stringify(performance.getEntriesByType("resource").some((each) => /\\/x\\/design\\/[^/]+\\/index\\.js$/.test(new URL(each.name).pathname)))`,
-        );
+        await until(() => designLoads.includes("index.js"), "the module");
         await new Promise((resolve) => setTimeout(resolve, 600));
 
-        const start = await loadedFiles();
+        const start = loadedFiles();
         const names = (files: { name: string }[]) => files.map((each) => each.name);
 
         t.diagnostic(
@@ -2866,29 +2885,13 @@ test(
         assert.deepEqual(names(start).sort(), ["index.js", "paths.js", "state.js"]);
         assert.ok(sum(start) < 40_000, `${sum(start)} bytes at the start`);
 
-        // Room in the list for what loads from here on. The start itself has to fit in what the browser keeps unasked (a
-        // page cannot ask before it loads): a full list there would hide a file of Design that the start brought in.
-        const kept = await inPage<number>(`
-            const kept = performance.getEntriesByType("resource").length;
-            performance.setResourceTimingBufferSize(${ENTRIES_KEPT * 20});
-            return JSON.stringify(kept);
-        `);
-
-        t.diagnostic(
-            `the app's start: ${kept} of the ${ENTRIES_KEPT} resource entries a browser keeps`,
-        );
-        assert.ok(
-            kept < ENTRIES_KEPT,
-            `the app's start filled the browser's resource list (${kept} entries): what Design loaded there cannot be told`,
-        );
-
         await openDesign();
         await waitFor(
             "the workspace",
             `return JSON.stringify(Boolean(document.querySelector(".dsn-bar")) && Boolean(document.querySelector(".dsn-canvas, .dsn-empty")))`,
         );
 
-        const opened = await loadedFiles();
+        const opened = loadedFiles();
 
         t.diagnostic(`when the panel opens: ${opened.length} files, ${sum(opened)} bytes`);
         assert.ok(names(opened).includes("app.js") && names(opened).includes("style.css"));
@@ -2900,8 +2903,9 @@ test(
         await pressed('.dsn-tab[title="Versions"], .dsn-tab[title="Tweaks"]');
         await waitFor(
             "the dock",
-            `return JSON.stringify(Boolean(document.querySelector(".dsn-dock")) && performance.getEntriesByType("resource").some((each) => new URL(each.name).pathname.endsWith("/docks.js")))`,
+            `return JSON.stringify(Boolean(document.querySelector(".dsn-dock")))`,
         );
+        await until(() => designLoads.includes("docks.js"), "the dock's file");
         await waitFor(
             "the dock's body",
             `return JSON.stringify(Boolean(document.querySelector(".dsn-dock-head")))`,
@@ -2909,7 +2913,7 @@ test(
 
         await openSystem();
 
-        const system = await loadedFiles();
+        const system = loadedFiles();
 
         t.diagnostic(`when the System view opens: ${system.length} files, ${sum(system)} bytes`);
 

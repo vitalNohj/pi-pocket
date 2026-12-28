@@ -66,6 +66,12 @@ function readEnv(base: RunnerEnv): ExecutionEnv {
     };
 
     const openBinaryReader: ExecutionEnv["openBinaryReader"] = async (path, options, context) => {
+        // The stock tool looks up only a path with more than one spelling: it opens any other at once.
+        if (!probed && options === undefined) {
+            probed = true;
+            snapshot = await base.readSnapshot(path, context);
+        }
+
         const captured = snapshot;
 
         snapshot = undefined;

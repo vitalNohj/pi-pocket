@@ -510,7 +510,7 @@ export class Things {
             raise("admin", "owner");
         }
 
-        if (user.role === "owner") {
+        if (this.#app.policy.isOwner(user)) {
             raise("admin", "owner");
         }
 
@@ -695,7 +695,7 @@ export class Things {
                 throw new HttpError(401, "Sign in first");
             }
 
-            if (fresh.role === "viewer") {
+            if (!this.#app.policy.prompts(fresh)) {
                 throw new HttpError(403, "You can view this server but not create widgets.");
             }
 
@@ -1077,7 +1077,7 @@ export class Things {
                 throw new HttpError(404, "No such person");
             }
 
-            if (personId === record.ownerId || person.role === "owner") {
+            if (personId === record.ownerId || this.#app.policy.isOwner(person)) {
                 throw new HttpError(409, "The owner already has full access");
             }
 

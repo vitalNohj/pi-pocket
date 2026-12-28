@@ -396,11 +396,14 @@ test("the menu has what the bar leaves out, and Appearance puts it back", real, 
         );
     }
 
-    assert.match(
+    // The branch is in the Work map, one of All places.
+    await page.evaluate(`document.querySelector(".nav-menu .menu-all").click()`);
+    await see(`document.querySelector('.nav-menu [data-place="branch"]')`);
+    assert.equal(
         await read<string>(
-            `return JSON.stringify([...document.querySelectorAll(".nav-menu .menu-row")].map((each) => each.innerText).join("|"))`,
+            `return JSON.stringify(document.querySelector('.nav-menu [data-place="branch"]').innerText.trim())`,
         ),
-        /Branch\s+main/,
+        "Work map",
     );
     await inStore("closeSheet();");
     assert.equal(
@@ -467,22 +470,33 @@ test(
     },
 );
 
-test("the docked menu's and panels' bars meet the conversation's", real, async () => {
-    await open(short, "Fix the login loop");
-    const bottom = (selector: string) =>
-        `Math.round(document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect().bottom)`;
+test(
+    "the menu drops under its button, and the panels' bars meet the conversation's",
+    real,
+    async () => {
+        await open(short, "Fix the login loop");
+        const bottom = (selector: string) =>
+            `Math.round(document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect().bottom)`;
 
-    await page.evaluate(`document.querySelector('.topbar [aria-label="Menu"]').click()`);
-    await see(
-        `${bottom('.sheet-host[data-navigation="beside"] .sheet-head')} === ${bottom(".topbar")}`,
-    );
-    await inStore("closeSheet();");
-    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true)`);
-    await see(`${bottom(".files-bar")} === ${bottom(".topbar")}`);
-    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`);
-    // It closes with a step back, which must not meet the next page's address.
-    await see('document.querySelector(".files-bar") === null && !history.state?.pocket?.layers');
-});
+        await page.evaluate(`document.querySelector('.topbar [aria-label="Menu"]').click()`);
+        // The menu is a dropdown under its button, never docked beside the conversation (`navigation-layout.css`).
+        await see(
+            `document.querySelector('.sheet-host[data-navigation="over"] .sheet-head') !== null`,
+        );
+        await see(
+            `document.querySelector(".sheet-host .sheet").getBoundingClientRect().top >=
+            document.querySelector('.topbar [aria-label="Menu"]').getBoundingClientRect().bottom`,
+        );
+        await inStore("closeSheet();");
+        await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true)`);
+        await see(`${bottom(".files-bar")} === ${bottom(".topbar")}`);
+        await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`);
+        // It closes with a step back, which must not meet the next page's address.
+        await see(
+            'document.querySelector(".files-bar") === null && !history.state?.pocket?.layers',
+        );
+    },
+);
 
 /** Give the pane a width, and let the bar fit it. */
 const paneWidth = async (width: number | null) => {

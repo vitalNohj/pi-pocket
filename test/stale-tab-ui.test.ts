@@ -208,7 +208,7 @@ test("a reload waits for files and sends in a closed PiP panel", real, async () 
         document.querySelector(".pip-attachment-remove").click();
         const real = window.fetch;
         window.fetch = (url, options) => String(url).endsWith("/submit")
-            ? new Promise(resolve => { window.finishSend = () => resolve(Response.json({})); })
+            ? new Promise(resolve => { window.finishSend = () => resolve(Response.json({ submissionId: 1, status: "done" })); })
             : real(url, options);
         const box = document.querySelector(".pip-composer textarea");
         box.value = "Still sending";

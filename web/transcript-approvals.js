@@ -5,6 +5,7 @@ import { actions, attempt, canSteer, navigate, openComputer, store, viewSynced }
 import { settledFor } from "./transcript-shared.js";
 import { html, Icon } from "./ui.js";
 import { allowsOwn } from "./store.js";
+import { isOwner } from "./roles.js";
 
 export function openApproval(approval, event) {
     navigate(approval.conversationId);
@@ -473,7 +474,7 @@ export function ApprovalCard({ approval }) {
     // Nobody is known to have asked for it: nobody allows it, whoever they are and whatever the rule.
     const unknown = approval.requestedBy === undefined;
 
-    if (approval.ownerOnly && me?.role !== "owner") {
+    if (approval.ownerOnly && !isOwner(me)) {
         return null;
     }
 

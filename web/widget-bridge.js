@@ -1,5 +1,6 @@
 // The single-use ticket admits one document. Never send data to the browsing context after navigation.
 import { api, store, uid } from "./store.js";
+import { isViewer } from "./roles.js";
 
 const CHANNEL = "pocket-html-widget";
 const reserved = new Set(["__proto__", "constructor", "prototype"]);
@@ -379,7 +380,7 @@ export function attachWidget(
         // The session is chosen when the person confirms, never by the page.
         const answer = (error) => reply({ kind: "sent", id: message.id, ok: !error, error });
 
-        if (!live.online || store.state.me?.role === "viewer" || sending) {
+        if (!live.online || isViewer(store.state.me) || sending) {
             answer(
                 sending
                     ? "Another message is awaiting review."

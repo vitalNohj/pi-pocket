@@ -884,12 +884,11 @@ describe("live updates", () => {
                 (item.data as { message: string }).message,
             );
         const extension = createPrompt({
-            get agentDir() {
-                throw new Error("test context files unavailable");
-            },
-            skills: () => {
-                throw new Error("test skills unavailable");
-            },
+            agentDir: root,
+            projectPrompt: async () => ({
+                files: { error: "test context files unavailable" },
+                skills: { error: "test skills unavailable" },
+            }),
             notice: app.notice.bind(app),
         } as unknown as PocketHost);
 

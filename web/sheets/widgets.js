@@ -16,6 +16,7 @@ import { WidgetThumb } from "../widget-preview.js";
 import { Short } from "../widget-said.js";
 import { closeWidget } from "../widget-target.js";
 import { WidgetShare } from "./widget-share.js";
+import { isOwner } from "../roles.js";
 
 const example = `<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -50,7 +51,7 @@ const example = `<!doctype html>
 function WidgetsOff({ saved }) {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
-    const owner = store.state.me?.role === "owner";
+    const owner = isOwner(store.state.me);
 
     // The server's next `hello` says that they are on, and the library takes this one's place.
     const turnOn = async () => {

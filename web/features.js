@@ -2,6 +2,7 @@
 // `hello` names the extensions it runs, and sends it again when one comes or goes: a control that asks as it draws
 // comes and goes with its feature. What a feature made before it was turned off stays in reach.
 import { store } from "./store-state.js";
+import { isOwner } from "./roles.js";
 
 /** The feature's extension runs: `featureOn("plan")` for `pocket-plan`. */
 export const featureOn = (name) =>
@@ -16,7 +17,7 @@ const turnedOff = (file) => store.state.server?.choices?.off.includes(file) === 
 
 /** Pi can make widgets, or could before, or this person can turn that on: the Widgets sheet has the button for it. */
 export const widgetsAvailable = () =>
-    featureOn("things") || turnedOff("things.ts") || store.state.me?.role === "owner";
+    featureOn("things") || turnedOff("things.ts") || isOwner(store.state.me);
 
 /** Pi can start subagents, or sessions have some that the board shows. */
 export const subagentsAvailable = () =>

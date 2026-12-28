@@ -1,5 +1,6 @@
 // Widgets outside sessions, on the server: one connection for all of a tab's widgets, and each device's own layout.
 import {
+    addPerson,
     type App,
     cleanUp,
     fakeTab,
@@ -91,7 +92,7 @@ test("a tab hears of all its widgets on its own connection, and of none it may n
 test("a widget of a session goes when the session is no longer shared", async () => {
     const me = owner(app);
     const session = await newSession(app);
-    const guest = app.config.addUser("Robin", "guest").user;
+    const guest = (await addPerson(app, "Robin", "guest")).user;
     const id = await make("Board", { scope: "session", conversationId: Number(session) });
     const tab = fakeTab(undefined, guest);
 

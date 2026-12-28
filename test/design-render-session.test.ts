@@ -6,7 +6,7 @@
 // pool/user caps + stateless snapshot separation, SSRF/cookie isolation, zero unintended writes,
 // timeouts/410 tombstones, command queue overflow (429), frame coalescing, and dispose cleanup.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { cleanUp, newSession, openApp, owner, root, scriptedModel } from "./helpers.ts";
+import { addPerson, cleanUp, newSession, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { getEventListeners } from "node:events";
@@ -367,7 +367,7 @@ before(async () => {
         ["Vic", "viewer", undefined],
         ["Sid", "guest", [String(session)]],
     ] as const) {
-        const added = app.config.addUser(name, role, sessions ? [...sessions] : undefined);
+        const added = await addPerson(app, name, role, sessions ? [...sessions] : undefined);
 
         people[name] = { token: added.token, id: added.user.id };
     }
@@ -3716,7 +3716,7 @@ const renderWeb = {
 
 for (const change of ["demotion", "removal", "session-only", "handover"]) {
     test(`open SSE and queued commands stop on ${change}`, { timeout: 10_000 }, async () => {
-        const { user } = app.config.addUser("Driver", "guest");
+        const { user } = await addPerson(app, "Driver", "guest");
         const req = (body: Record<string, unknown> = {}) => renderRequest(body, user.id);
         const delayed = Promise.withResolvers<void>();
         const unblock = Promise.withResolvers<void>();
@@ -3955,7 +3955,7 @@ test(
     "revocation during the final bridge drain withholds the command PNG and SSE frame",
     { timeout: 10_000 },
     async () => {
-        const { user } = app.config.addUser("Final drain", "guest");
+        const { user } = await addPerson(app, "Final drain", "guest");
         const req = (body: Record<string, unknown>) => renderRequest(body, user.id);
         const page = makeFakeDesignPage();
         const evaluate = page.evaluateIsolated;
@@ -4007,7 +4007,7 @@ test(
 );
 
 test("capture failure sends no terminal SSE payload after access is revoked", async () => {
-    const { user } = app.config.addUser("Terminal events", "guest");
+    const { user } = await addPerson(app, "Terminal events", "guest");
     const req = (body: Record<string, unknown> = {}) => renderRequest(body, user.id);
     const page = makeFakeDesignPage();
     const mgr = new RenderSessionManager(renderWeb, fakeHost, {

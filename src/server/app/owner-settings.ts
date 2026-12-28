@@ -357,7 +357,7 @@ export async function setOnboarding(
     user: User,
     status: unknown,
 ): Promise<void> {
-    if (user.role !== "owner") {
+    if (!app.policy.isOwner(user)) {
         throw new HttpError(403, "Only the owner can do that");
     }
 
@@ -370,7 +370,7 @@ export async function setOnboarding(
     }
 
     app.config.onboarding = status;
-    await internal.refreshClients((person) => person.role === "owner");
+    await internal.refreshClients((person) => app.policy.isOwner(person));
 }
 
 export async function setWorktreesEnabled(

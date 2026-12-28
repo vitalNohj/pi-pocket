@@ -401,6 +401,8 @@ test(
 
 test("phone bottom-bar Assistant button stays tap-to-open and hold-to-talk", real, async () => {
     await page.setViewport(PHONE);
+    // A phone has its bottom bar on the session list only: inside a session the conversation has the whole screen.
+    await page.evaluate(`(await import("/store.js")).navigate(null)`);
     await ready(`document.querySelector('[data-assistant-trigger="rail"]')`);
 
     const result = await inPage<{
@@ -462,6 +464,9 @@ test("phone bottom-bar Assistant button stays tap-to-open and hold-to-talk", rea
     assert.equal(result.afterRailHoldPhase, "done");
     assert.match(result.answerText, /reply: bottom bar hold/);
     assert.deepEqual(asks, ["bottom bar hold"]);
+    // The tests after this one are in the session.
+    await page.evaluate(`(await import("/store.js")).navigate(${Number(sessionId)})`);
+    await ready(`document.querySelector(".composer textarea")`);
 });
 
 test(

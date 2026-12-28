@@ -632,11 +632,6 @@ function overview(places) {
                             next: true,
                         },
                     ),
-                memoryAvailable() &&
-                    menuRow("Memory", () => openSheet({ type: "memory" }), {
-                        icon: "sparkle",
-                        next: true,
-                    }),
                 // Extensions' top bar buttons that are not in the bar.
                 ...topbarMenuItems().map((each) =>
                     menuRow(each.label, each.run, {
@@ -645,6 +640,11 @@ function overview(places) {
                         hint: each.hint,
                     }),
                 ),
+                memoryAvailable() &&
+                    menuRow("Memory", () => openSheet({ type: "memory" }), {
+                        icon: "sparkle",
+                        next: true,
+                    }),
                 sectionRow("commands", "more", "More session commands"),
                 conversation.kind === "session" && html`<${KeepWarmCard} compact />`,
             ]),
@@ -666,7 +666,7 @@ function overview(places) {
                 next: true,
             }),
             sectionRow("settings", "sliders"),
-            store.state.me?.role === "owner" &&
+            isOwner(store.state.me) &&
                 menuRow("Set up features", openWalkthrough, {
                     icon: "sparkle",
                     hint: "turn features on or off",

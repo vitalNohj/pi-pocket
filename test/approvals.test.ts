@@ -348,7 +348,7 @@ test("a call inside a codemode script, whose approval id has a slash, is answere
 
 test("only the owner receives a private review in room events, session lists, push and embedder notifications", async () => {
     const id = await newSession(app);
-    const alex = app.config.addUser("Guest notification", "guest").user;
+    const alex = (await addPerson(app, "Guest notification", "guest")).user;
 
     await sayAs(alex, id, "guest participates");
     await sayAs(owner(app), id, "owner participates");
@@ -458,7 +458,7 @@ test("only the owner receives a private review in room events, session lists, pu
 
 test("a subagent's owner-only Antigravity review stays off guest boards and parent and child rooms", async () => {
     const id = await newSession(app);
-    const guest = app.config.addUser("Guest on subagent board", "guest").user;
+    const guest = (await addPerson(app, "Guest on subagent board", "guest")).user;
 
     await sayAs(owner(app), id, "start a helper");
     const helper = (await app.harness.snapshot(SubagentsDoc, id, context))!.agents.helper!

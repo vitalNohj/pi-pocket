@@ -186,13 +186,16 @@ async function startFolded(screen: readonly [number, number]) {
     const draft = "Keep this while unfolding";
 
     await run(`navigate(${session})`);
-    await see(shows(".mobile-rail"), "the bottom bar while closed");
+    // A phone hides its bottom bar inside a session: the way back to the list, where the bar is, tells its layout.
+    await see(shows(".topbar-back"), "the phone layout while closed");
+    assert.equal(await run(shows(".mobile-rail")), false);
     await tap(".composer textarea");
     await send("Input.insertText", { text: draft });
 
     return async (at: readonly [number, number], layout: "bottom" | "rail" | "rail and list") => {
         await size(at, true, 0, screen);
-        await see(`${shows(".mobile-rail")} === ${layout === "bottom"}`, `the bottom bar at ${at}`);
+        await see(`${shows(".topbar-back")} === ${layout === "bottom"}`, `the way back at ${at}`);
+        assert.equal(await run(shows(".mobile-rail")), false, `no bottom bar at ${at}`);
         await see(`${shows(".desktop-rail")} === ${layout !== "bottom"}`, `the side rail at ${at}`);
         await see(
             `${shows(".sidebar .session-row")} === ${layout === "rail and list"}`,
@@ -220,7 +223,14 @@ test("each size has its layout, and the session, its place, and its draft stay",
         const row = [...document.querySelectorAll(".transcript p")].find((each) => /Line 4/.test(each.textContent));
         return row.getBoundingClientRect().top - document.querySelector(".pane > .scroller").getBoundingClientRect().top;
     })()`;
-    const kept = `Math.abs(${place} + 30) < 4`;
+    // The word the reader is at, a third into the first whole line, and how far under the pane's top it is. The start of
+    // the paragraph is no measure: another width breaks its lines elsewhere.
+    const word = `(() => {
+        const pane = document.querySelector(".pane > .scroller").getBoundingClientRect();
+        const box = document.querySelector(".transcript").getBoundingClientRect();
+        window.readerWord ??= document.caretPositionFromPoint(box.left + box.width / 3, pane.top + 12);
+        return window.readerWord.getClientRect().top - pane.top;
+    })()`;
 
     await size(UNFOLDED);
     await run(`navigate(${Number(lead)})`);
@@ -235,7 +245,9 @@ test("each size has its layout, and the session, its place, and its draft stay",
         pane.scrollTop += ${place} + 30;
         return ended.then(() => true);
     })()`);
-    await see(`${kept}`, "the reader's place");
+    await see(`Math.abs(${place} + 30) < 4`, "the reader's place");
+    const wordAt = Number(await run(word));
+    const kept = `Math.abs(${word} - ${wordAt}) < 4`;
 
     for (const [at, list, bottom, pills] of [
         [UNFOLDED, true, false, false],
@@ -245,7 +257,8 @@ test("each size has its layout, and the session, its place, and its draft stay",
     ] as const) {
         await size(at);
         await see(`${shows(".sidebar .session-row")} === ${list}`, `the list at ${at}`);
-        await see(`${shows(".mobile-rail")} === ${bottom}`, `the bottom bar at ${at}`);
+        await see(`${shows(".topbar-back")} === ${bottom}`, `the way back at ${at}`);
+        assert.equal(await run(shows(".mobile-rail")), false, `no bottom bar at ${at}`);
         await see(`${shows(".widget-pill")} === ${pills}`, `the pills at ${at}`);
         await see(
             `${shows('.desktop-rail [data-pin^="widget:"]')} === ${!pills}`,
@@ -487,8 +500,8 @@ test("a phone on its side and a computer's narrow window keep their layout", rea
         [UNFOLDED, false],
     ] as const) {
         await size(at, touch);
-        await see(shows(".mobile-rail"), "the bottom bar");
         await see(shows(".topbar-back"), "the way back");
+        assert.equal(await run(shows(".mobile-rail")), false, "no bottom bar in a session");
         assert.equal(await run(shows(".sidebar .session-row")), false);
         assert.equal(await run(`${shows(".topbar .family-context")}`), touch);
     }

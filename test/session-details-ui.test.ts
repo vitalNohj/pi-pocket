@@ -213,17 +213,15 @@ test("a touch screen keeps its tap height", real, async () => {
     }
 });
 
-test("a quiet session has no mark, and a mark moves no title", real, async () => {
-    type Mark = { drawn: boolean; label: string | null; left: number; check: boolean };
+test("a quiet session has a dim mark, and no mark moves the title", real, async () => {
+    type Mark = { form: string | null; label: string | null; left: number; check: boolean };
     const markOf = () =>
         read<Mark>(`
             const row = ${row(tagged)};
             const mark = row.querySelector(".state-mark");
-            const style = mark && getComputedStyle(mark);
 
             return JSON.stringify({
-                drawn: Boolean(mark) && (style.boxShadow !== "none" || style.backgroundImage !== "none" ||
-                    style.backgroundColor !== "rgba(0, 0, 0, 0)"),
+                form: mark?.className ?? null,
                 label: (mark ?? row.querySelector(".state-check")).getAttribute("aria-label"),
                 left: row.querySelector(".session-title").getBoundingClientRect().left,
                 check: row.querySelector(".state-check") !== null,
@@ -241,12 +239,17 @@ test("a quiet session has no mark, and a mark moves no title", real, async () =>
         await look(theme, "comfortable");
         const quiet = await markOf();
 
-        assert.equal(quiet.drawn, false, theme);
+        // A read session keeps its computer's shape, as an outline (`web/state-mark.js`).
+        assert.equal(quiet.form, "state-mark seen", theme);
         assert.equal(quiet.label, null);
 
         await unread(true);
         await see(`${row(tagged)}.dataset.state === "done"`);
-        assert.deepEqual(await markOf(), { ...quiet, drawn: true, label: "Unread" }, theme);
+        assert.deepEqual(
+            await markOf(),
+            { ...quiet, form: "state-mark fresh", label: "Unread" },
+            theme,
+        );
         await unread(false);
         await see(`${row(tagged)}.dataset.state === "idle"`);
 
@@ -254,7 +257,11 @@ test("a quiet session has no mark, and a mark moves no title", real, async () =>
 
         await page.evaluate(pick);
         await see(`${row(tagged)}.querySelector(".state-check")`);
-        assert.deepEqual(await markOf(), { ...quiet, label: "Selected", check: true }, theme);
+        assert.deepEqual(
+            await markOf(),
+            { ...quiet, form: null, label: "Selected", check: true },
+            theme,
+        );
         await page.evaluate(pick);
         await see(`!${row(tagged)}.querySelector(".state-check")`);
     }

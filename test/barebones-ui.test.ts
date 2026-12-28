@@ -1,5 +1,6 @@
 /** The web app with every optional feature off: no dead controls, and each comes and goes live with its module. */
 import {
+    addPerson,
     cleanUp,
     lastText,
     newSession,
@@ -121,7 +122,7 @@ before(async () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 
-    const guest = app.config.addUser("Guest", "guest");
+    const guest = await addPerson(app, "Guest", "guest");
 
     // Each id has cookies of its own.
     browsers = new Browsers({
@@ -169,7 +170,7 @@ test("with every feature off, no list names a control of one", real, async () =>
 
         await open(page, '{ type: "shortcuts" }');
         assert.doesNotMatch(await words(page), /PiP|Assistant|the browser\n/);
-        await open(page, '{ type: "notifications" }');
+        await open(page, '{ type: "access", view: "settings", page: "notifications" }');
         await see(page, 'document.querySelector(".sheet-host").innerText.includes("Approvals")');
         assert.doesNotMatch(await words(page), /Stalled|Lancet/);
 
@@ -261,7 +262,7 @@ test("controls come and go with their modules, with no reload", real, async () =
         await turn(file, true);
     }
 
-    await see(ownerPage, 'document.querySelector(".nav-menu").innerText.includes("All artifacts")');
+    await see(ownerPage, 'document.querySelector(".nav-menu").innerText.includes("Artifacts")');
     await see(ownerPage, 'document.querySelector(".plan-chip")');
 
     for (const file of files) {
@@ -284,19 +285,19 @@ test("artifacts made before the feature was turned off stay in reach", real, asy
 
     for (const page of [ownerPage, guestPage]) {
         await open(page, '{ type: "tools" }');
-        await see(page, 'document.querySelector(".nav-menu").innerText.includes("All artifacts")');
+        await see(page, 'document.querySelector(".nav-menu").innerText.includes("Artifacts")');
         await page.evaluate(`
             [...document.querySelectorAll(".nav-menu button")]
-                .find((each) => each.innerText.includes("All artifacts"))
+                .find((each) => each.innerText.includes("Artifacts"))
                 .click();
         `);
         await see(
             page,
-            '[...document.querySelectorAll(".sheet-host .overview-row")].some((each) => each.innerText.includes("Yearly report"))',
+            '[...document.querySelectorAll(".sheet-host .artifact-tile")].some((each) => each.innerText.includes("Yearly report"))',
         );
     }
 
-    await ownerPage.evaluate('document.querySelector(".sheet-host .overview-row").click()');
+    await ownerPage.evaluate('document.querySelector(".sheet-host .artifact-card").click()');
     await see(ownerPage, 'document.querySelector("iframe")');
     await reload(ownerPage);
 });

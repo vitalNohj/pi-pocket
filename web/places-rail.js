@@ -23,6 +23,7 @@ import {
     store,
 } from "./store.js";
 import { html } from "./ui.js";
+import { isOwner } from "./roles.js";
 
 // Boards and extension pages replace the conversation but leave its view in the store.
 const sessionShown = () => !sessionReplaced() && Boolean(store.state.view.conversation);
@@ -159,7 +160,7 @@ function ToolGroups({ changes = null }) {
                     "Memory",
                     menuRow("Memory", openMemory, { icon: "sparkle", next: true }),
                 ),
-            store.state.me?.role === "owner" &&
+            isOwner(store.state.me) &&
                 menuRow("Set up features", openWalkthrough, { icon: "sparkle" }),
         ]),
         group("Across sessions", [

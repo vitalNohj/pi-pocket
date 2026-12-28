@@ -1,7 +1,7 @@
 // The model picker over the message box's model chip, in a real Chromium: 310px wide on a wide screen and the width
 // `popAnchor` gives on a phone, with a long provider name, its usage, every thinking level, and long model names, none
 // of them cut short or running into another.
-import { cleanUp, home, root, work } from "./helpers.ts";
+import { cleanUp, home, oldProfile, root, work } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -145,6 +145,8 @@ before(async () => {
         Object.assign(model, { thinkingLevelMap: { xhigh: "xhigh", max: "max" } });
     }
 
+    // The walkthrough of a new profile would cover the app.
+    await oldProfile(join(root, "data"));
     app = await PocketApp.open({
         dataDir: join(root, "data"),
         defaultCwd: work,

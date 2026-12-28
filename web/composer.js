@@ -134,6 +134,7 @@ import {
     sendCards,
     shownCards,
 } from "./composer-drafts.js";
+import { isOwner } from "./roles.js";
 
 export { StatusLine };
 
@@ -2844,7 +2845,7 @@ export function Composer({ focusOnOpen = true }) {
                         ${
                             offTitle
                                 ? `${offTitle} is off, so /${unknownCommand} goes to Pi as words. ${
-                                      store.state.me?.role === "owner"
+                                      isOwner(store.state.me)
                                           ? "Turn it on in Tools → Extensions."
                                           : "The owner can turn it on."
                                   }`

@@ -1,10 +1,10 @@
 // The first-run walkthrough's plan: who sees it, its steps, and what a feature waits for. No DOM and no store here, so
 // `test/onboarding.test.ts` reads it as it is.
 import { groupOf, groupOrder, libraryRows } from "./sheets/extension-library-model.js";
+import { isOwner } from "./roles.js";
 
 /** It opens by itself for the owner of a new profile only. Nobody else is ever told there is one (`server.onboarding`). */
-export const waitsForOwner = ({ me, server }) =>
-    me?.role === "owner" && server?.onboarding === "pending";
+export const waitsForOwner = ({ me, server }) => isOwner(me) && server?.onboarding === "pending";
 
 /**
  * The features with a switch, as the library lists them: what comes with Pi Pocket. The system prompt is always on, and

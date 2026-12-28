@@ -158,7 +158,7 @@ function openingRoom(fail = false) {
                     }
                 },
             },
-            workspace: { head: () => undefined },
+            workspace: { head: () => undefined, refreshHeadOf: async () => false },
         } as unknown as App,
         id,
     );

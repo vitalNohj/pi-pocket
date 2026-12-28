@@ -93,7 +93,7 @@ export function pendingApprovalsFor(app: PocketApp): PendingApprovalsApi {
         return (
             user !== undefined &&
             (!request.ownerOnly ||
-                (user.role === "owner" && app.attribution.requesterOf(source) === by)) &&
+                (app.policy.isOwner(user) && app.attribution.requesterOf(source) === by)) &&
             meta !== undefined &&
             meta.pip === undefined &&
             target !== undefined &&
@@ -104,7 +104,7 @@ export function pendingApprovalsFor(app: PocketApp): PendingApprovalsApi {
                 .filter((each) => app.canSee(each, source))
                 .every(
                     (each) =>
-                        (!request.ownerOnly || each.role === "owner") &&
+                        (!request.ownerOnly || app.policy.isOwner(each)) &&
                         app.canSee(each, request.conversationId),
                 )
         );

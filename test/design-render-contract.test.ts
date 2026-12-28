@@ -3,7 +3,16 @@
 // geometry/text-block/hit-test alignment, single-render check + accepted findings, role enforcement,
 // zero mutations/writes, and Fetch SSRF / cookie isolation.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { cleanUp, newSession, openApp, owner, root, scriptedModel, work } from "./helpers.ts";
+import {
+    addPerson,
+    cleanUp,
+    newSession,
+    openApp,
+    owner,
+    root,
+    scriptedModel,
+    work,
+} from "./helpers.ts";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
 import { createServer, maxHeaderSize, type Server } from "node:http";
@@ -176,7 +185,7 @@ before(async () => {
         ["Vic", "viewer", undefined],
         ["Sid", "guest", [String(session)]],
     ] as const) {
-        const added = app.config.addUser(name, role, sessions ? [...sessions] : undefined);
+        const added = await addPerson(app, name, role, sessions ? [...sessions] : undefined);
 
         people[name] = { token: added.token, id: added.user.id };
     }

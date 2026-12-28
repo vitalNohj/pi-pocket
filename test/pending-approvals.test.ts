@@ -1,4 +1,5 @@
 import {
+    addPerson,
     type App,
     cleanUp,
     context,
@@ -172,7 +173,7 @@ test("owner-only snapshots and both events require an owner requester and an own
     const target = await source();
     const privateSource = await source();
     const shared = await source();
-    const guest = app.config.addUser("Participant", "guest").user;
+    const guest = (await addPerson(app, "Participant", "guest")).user;
     const guestSource = await source(guest);
     const viewer = app.config.addUser("Reader", "viewer", [String(shared), String(target)]).user;
     const visibleToGuest = [String(target), String(guestSource)];

@@ -383,7 +383,8 @@ export class WidgetLive {
                   : { linkedOrigin: true }),
             title: row.title,
             state: row.state,
-            needsAttention: row.ask === "all" || (row.ask === "owner" && user.role === "owner"),
+            needsAttention:
+                row.ask === "all" || (row.ask !== undefined && this.#app.policy.isOwner(user)),
             archived: row.archived,
             ...(row.model === undefined ? {} : { model: row.model }),
             ...(row.createdAt === undefined ? {} : { createdAt: row.createdAt }),

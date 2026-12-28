@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api, closeSheet, store } from "../store.js";
 import { copyText, html, Loader, Sheet } from "../ui.js";
 import { widgetLink } from "../widget-target.js";
+import { isOwner } from "../roles.js";
 
 function Link({ href, label }) {
     const [copied, setCopied] = useState(false);
@@ -129,7 +130,7 @@ function Grants({ grants, change, pending }) {
     const [person, setPerson] = useState("");
     const [role, setRole] = useState("viewer");
     const users = store.state.users.filter(
-        (user) => user.role !== "owner" && !grants.some((g) => g.owner && user.id === g.personId),
+        (user) => !isOwner(user) && !grants.some((g) => g.owner && user.id === g.personId),
     );
     const update = (id, value) =>
         change(`/grants/${encodeURIComponent(id)}`, { role: value }, "PUT");

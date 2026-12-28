@@ -1,7 +1,7 @@
 // Phone notifications: this device subscribes to the server's pushes, and each person picks what they hear about.
 import { useEffect, useState } from "preact/hooks";
 import { isNetworkError, NETWORK_ERROR_MESSAGE } from "./api-client.js";
-import { delegationOn } from "./features.js";
+import { delegationOn, featureOn } from "./features.js";
 import { callHost, hostCan } from "./host.js";
 import { api, attempt, notify, sessionUnread, store } from "./store.js";
 import { html, Loader, Switch } from "./ui.js";
@@ -190,11 +190,7 @@ function blocker() {
 /** Each kind: its key, title, hint, and when it can come, where that depends on a feature that can be off. */
 const KINDS = [
     ["done", "Pi finished", "Runs you took part in"],
-    [
-        "approval",
-        "Approvals",
-        "when a call or a question waits for you; allow or deny a Lancet Guard one from the notification",
-    ],
+    ["approval", "Approvals", "when a call or a question waits for you"],
     ["limit", "Waiting to retry", "when a model request waits ten minutes or more to retry"],
     [
         "stalled",
@@ -408,7 +404,9 @@ export function NotificationsPage() {
                         const label = renewals ? "Session renewals" : title;
                         const detail = renewals
                             ? "when a session of yours needs renewing before its tasks pause"
-                            : hint;
+                            : key === "approval" && featureOn("guard")
+                              ? `${hint}; allow or deny a Lancet Guard one from the notification`
+                              : hint;
 
                         return html`<div class="extension dialog-setting">
                             <div class="extension-main">

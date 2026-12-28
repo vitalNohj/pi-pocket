@@ -49,6 +49,8 @@ const ASK: Record<string, string> = {
     "extensions/antigravity.ts": "an extension: its host only supplies the current role",
     "extensions/design.ts":
         "an extension: it has the public request, with the current role, and no policy",
+    "extensions/design/render-sessions.ts":
+        "an extension: it has the public request, with the current role, and no policy",
     "extensions/gondolin.ts": "an extension: its tool context has the current role and no policy",
     "extensions/session-cleanup.ts":
         "an extension: the public request supplies the role for showing owner-only fields",
@@ -243,6 +245,18 @@ function writes(text: string): string[] {
         .map(({ line, at }) => `${String(at + 1)}: ${line.trim()}`);
 }
 
+/**
+ * The lines that name a widget's own access level (`docs.ts` `ThingRole`), which is stored with each widget and is no
+ * person's role: its type, its names, and the least level a call needs or a scope gives. Any other line of these files
+ * that names a role is found.
+ */
+const WIDGET_LEVELS: Readonly<Record<string, RegExp>> = {
+    "docs.ts":
+        /^export type ThingRole = "none" \| "viewer" \| "participant" \| "editor" \| "admin";$/,
+    "things.ts":
+        /^const ROLE_NAMES: readonly ThingRole\[\] = \[[^\]]*\];$|^raise\("viewer", "(?:shared|session)"\);$|this\.#(?:require|inside)\([^"]*, "viewer"\);$/,
+};
+
 /** The files in `folder` that call method `name` of the record keeper. */
 function callers(name: string, folder = SERVER): string[] {
     return sources(folder)
@@ -264,7 +278,11 @@ describe("the one place a role is written", () => {
     it("names guest and viewer in four files only, and assigns a role in none other", () => {
         const found = sources(SERVER)
             .filter((file) => !COMPARE.includes(name(file)))
-            .flatMap((file) => writes(code(file)).map((line) => `${name(file)}:${line}`));
+            .flatMap((file) =>
+                writes(code(file))
+                    .filter((line) => !WIDGET_LEVELS[name(file)]?.test(line.replace(/^\d+: /, "")))
+                    .map((line) => `${name(file)}:${line}`),
+            );
 
         assert.deepEqual(
             found,

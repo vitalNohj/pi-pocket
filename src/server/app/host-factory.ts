@@ -38,8 +38,11 @@ export async function canDriveDesign(
         const user = app.steeringUser(id, personId);
         const meta = app.sessionMeta(id);
 
-        // `steeringUser` gives only someone who may steer it now.
-        return user !== undefined && meta !== undefined && meta.pip === undefined
+        // As its routes ask (`access: "steer"`): someone now invited to one session alone steers it, and uses no Design.
+        return user !== undefined &&
+            app.policy.mayUseExtension(user, "steer", "design") &&
+            meta !== undefined &&
+            meta.pip === undefined
             ? user
             : undefined;
     };

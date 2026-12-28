@@ -37,6 +37,15 @@ export const featureDetails = new Map([
         },
     ],
     [
+        "agentic-schedules.ts",
+        {
+            does: "A model writes each message of a schedule that you mark as agentic. It reads the session first, so the message fits what happened since the last one.",
+            helps: "Useful for a regular check on long work, where the same words each time would miss what changed.",
+            note: "Each message uses extra tokens for the model that writes it. If the writer fails, the schedule sends its own text.",
+            needs: ["schedules.ts"],
+        },
+    ],
+    [
         "run-outcomes.ts",
         {
             does: "Adds a label to reports and notifications when Pi finishes: Completed, Needs input, Blocked, or Outcome unclear.",

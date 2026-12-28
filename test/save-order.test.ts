@@ -223,11 +223,12 @@ test("8. Only the helpers, new session initializers, and read-only checks take r
         ["app.ts", [3, 2]],
         ["background.ts", [1, 0]], // Reads the catalogue only; what it writes is each session's task records.
         ["commands/fork.ts", [1, 0]], // New fork initializer.
-        ["commands/sessions.ts", [3, 0]], // New session initializers.
+        ["commands/sessions.ts", [4, 0]], // New session initializers, and the record of a worktree release (no field of `accessOf`).
         ["pip.ts", [1, 0]],
         ["linked-sessions.ts", [1, 3]], // Read the catalogue on the mutation line before admitting a send.
         ["extension-request.ts", [0, 1]],
         ["extensions/subagents.ts", [0, 2]], // Reads the source and child wheels before admitting a model override.
+        ["plan-drafts.ts", [0, 1]], // Reads the wheel before a plan draft is read or saved.
         ["resend.ts", [1, 0]], // A Pi runtime task checks the fork's recorded upload grants in its transaction.
         // A schedule's delivery task reads whether the worktree was released after completion, and drops a pending
         // release handoff: no field of the access record (`accessOf`).

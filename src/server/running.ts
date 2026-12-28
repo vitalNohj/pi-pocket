@@ -377,7 +377,7 @@ export async function runningNow(
 
     for (const approval of app.approvals.all()) {
         if (
-            (!approval.ownerOnly || user.role === "owner") &&
+            (!approval.ownerOnly || app.policy.isOwner(user)) &&
             app.canSee(user, approval.conversationId)
         ) {
             (await session(approval.conversationId)).approvals++;
@@ -512,7 +512,7 @@ export async function runningBoard(app: PocketApp, user: User): Promise<RunningB
 
     for (const approval of app.approvals.all()) {
         if (
-            (approval.ownerOnly && user.role !== "owner") ||
+            (approval.ownerOnly && !app.policy.isOwner(user)) ||
             !app.canSee(user, approval.conversationId)
         ) {
             continue;

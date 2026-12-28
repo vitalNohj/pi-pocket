@@ -141,7 +141,8 @@ export class LinkedApprovals {
 
         if (
             app.attribution.requesterOf(lead) !== owner ||
-            app.steeringUser(lead, owner)?.role !== "owner" ||
+            app.steeringUser(lead, owner) === undefined ||
+            !app.policy.isOwner(user) ||
             app.config.users.some(
                 (person) => app.canSee(person, lead) && !app.canSee(person, worker),
             ) ||

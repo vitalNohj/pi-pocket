@@ -456,7 +456,8 @@ test("one click opens a pill, also when its dock has no room", real, async () =>
         await run(`${pill}.click(); return 1`);
     };
 
-    await tab.setViewport({ ...VIEWPORTS.desktop, width: 1100, height: 620 });
+    // Beside the 312px sidebar, this leaves less than the conversation and a dock need.
+    await tab.setViewport({ ...VIEWPORTS.desktop, width: 1060, height: 620 });
     await run(`layer.openWidget("${id}", null, { place: "left", folded: true }); return 1`);
     await press();
     await see(`document.querySelector('${box(id)}').dataset.place === "float"`);

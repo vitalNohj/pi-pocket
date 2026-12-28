@@ -6,6 +6,7 @@ const GROUPS = {
         subagents: ["users", "Hand off a focused piece of work."],
         antigravity: ["pulse", "Delegate whole tasks to Google's Antigravity CLI."],
         schedules: ["clock", "Send a message later or on repeat."],
+        "agentic-schedules": ["sparkle", "Let a model write each scheduled message."],
         "run-outcomes": ["check", "Label how a finished run ended."],
         background: ["terminal", "Run and monitor background commands."],
         triggers: ["pulse", "Watch for changes and notify Pi."],

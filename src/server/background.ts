@@ -1289,11 +1289,13 @@ export class BackgroundTasks {
         }
 
         const watched = item;
-        const look = this.#remote(conversationId) === undefined ? this.timing.look : 2000;
+        const elsewhere = this.#remote(conversationId) !== undefined;
+        const look = elsewhere ? 2000 : this.timing.look;
 
         const heard = (on: boolean) => {
-            // A process id of another computer says nothing of this one's processes.
-            if (this.#remote(conversationId) !== undefined) {
+            // A process id of another computer says nothing of this one's processes. Known from before: the abort can
+            // come because that computer was removed, and asking for it then throws.
+            if (elsewhere) {
                 return;
             }
 

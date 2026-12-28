@@ -3,6 +3,7 @@
 import { waitsForOwner } from "./onboarding-model.js";
 import { personStorage } from "./person-storage.js";
 import { api, closeSheet, navigate, store } from "./store.js";
+import { isOwner } from "./roles.js";
 
 /** The step a new profile's owner is at, on this device. */
 const PLACE = "setup.step";
@@ -32,7 +33,7 @@ store.set({ setup: tabPlace() !== null });
 
 /** The walkthrough takes the whole screen: the app behind it is not drawn, and its shortcuts wait. */
 export const walkthroughShown = (state = store.state) =>
-    waitsForOwner(state) || (state.setup && state.me?.role === "owner");
+    waitsForOwner(state) || (state.setup && isOwner(state.me));
 
 /** Opened by hand, from a profile that is set up already. */
 export const reopened = (state = store.state) => !waitsForOwner(state);

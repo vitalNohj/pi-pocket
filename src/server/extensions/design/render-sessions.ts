@@ -49,6 +49,7 @@ import {
 } from "../../design/session-dom.ts";
 import { ArtifactsDoc, ArtifactStateDoc } from "../../docs.ts";
 import type { ConversationWebRequest, ExtensionWeb, PocketHost } from "../../host.ts";
+import { isOwner } from "../../roles.ts";
 import {
     artifactRevision,
     computeRenderKey,
@@ -3556,9 +3557,9 @@ export class RenderSessionManager {
             }
 
             const isCreator = session.createdBy === request.user.id;
-            const isOwner = allowOwnerRole && request.user.role === "owner";
+            const byOwner = allowOwnerRole && isOwner(request.user);
 
-            if (!isCreator && !isOwner) {
+            if (!isCreator && !byOwner) {
                 throw this.#web.error(404, "No such render session.");
             }
 
@@ -3584,7 +3585,7 @@ export class RenderSessionManager {
             if (
                 tombstone.conversationId === request.conversation.id &&
                 (tombstone.createdBy === request.user.id ||
-                    (allowOwnerRole && request.user.role === "owner"))
+                    (allowOwnerRole && isOwner(request.user)))
             ) {
                 throw this.#web.error(410, `Render session closed (${tombstone.reason}).`);
             }

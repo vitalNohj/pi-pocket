@@ -1,4 +1,5 @@
 import {
+    addPerson,
     type App,
     cleanUp,
     context,
@@ -274,7 +275,7 @@ test("approval requires the current draft revision and the current plan activati
 test("a revision changed during approval cannot turn Plan mode off or submit approval", async () => {
     const id = await newSession(app);
     const user = owner(app);
-    const viewer = app.config.addUser("Plan viewer", "viewer").user;
+    const viewer = (await addPerson(app, "Plan viewer", "viewer")).user;
 
     await app.commands.setPlan(id, user, true);
     await save(id, "Review this", 0);

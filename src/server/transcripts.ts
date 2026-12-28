@@ -311,7 +311,7 @@ export class Transcripts {
                 ? {}
                 : { model: `${agent.model.provider}/${agent.model.modelId}` }),
             exportedAt: new Date(),
-            entries: user.role === "owner" ? entries : entries.map(sharedEntry),
+            entries: this.#app.policy.isOwner(user) ? entries : entries.map(sharedEntry),
             authors,
         });
         const slug =

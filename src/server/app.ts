@@ -3866,7 +3866,8 @@ export class PocketApp {
         const arriving = !this.#online(client.user.id);
 
         this.#clients.add(client);
-        const { data, accessEpoch } = await this.#hello(client.user);
+        const accessEpoch = this.#accessEpoch;
+        const data = await this.hello(client.user);
 
         if (!this.#clients.has(client)) {
             return;
@@ -6420,7 +6421,7 @@ export class PocketApp {
     waitingForPerson(id: ConversationId, user?: User): boolean {
         for (const approval of this.approvals.all()) {
             if (
-                (!approval.ownerOnly || !user || user.role === "owner") &&
+                (!approval.ownerOnly || !user || this.policy.isOwner(user)) &&
                 this.rootOf(approval.conversationId) === id
             ) {
                 return true;
@@ -6602,7 +6603,7 @@ export class PocketApp {
 
         for (const approval of this.approvals.all()) {
             if (
-                (!approval.ownerOnly || user?.role === "owner") &&
+                (!approval.ownerOnly || (user !== undefined && this.policy.isOwner(user))) &&
                 !asks.has(approval.conversationId)
             ) {
                 asks.set(approval.conversationId, approval);
@@ -6797,13 +6798,11 @@ export class PocketApp {
         return modelList(this.models, this.signInNeeded, scopedModels);
     }
 
+    /**
+     * What a tab learns first. Parts of it can be read before an access change and other parts after it, so who sends
+     * it to a client reads `#accessEpoch` before this call.
+     */
     async hello(user: User) {
-        return (await this.#hello(user)).data;
-    }
-
-    async #hello(user: User) {
-        // Parts of this hello can be read before an access change and other parts after it.
-        const accessEpoch = this.#accessEpoch;
         const [models, guard, realDefault] = await Promise.all([
             this.modelList(),
             this.guardStatus(),
@@ -6964,7 +6963,7 @@ export class PocketApp {
             themes: this.themes.list(managesServer),
         };
 
-        return { data, accessEpoch };
+        return data;
     }
 
     /**
@@ -6974,7 +6973,7 @@ export class PocketApp {
     #extensionChoices(user: User) {
         const off = this.config.disabledExtensions;
 
-        return user.role === "owner"
+        return this.policy.isOwner(user)
             ? { on: [...this.config.enabledExtensions], off: [...off] }
             : { off: off.filter((file) => file === "artifacts.ts" || file === "things.ts") };
     }
@@ -7084,7 +7083,7 @@ export class PocketApp {
         const asks = new Map<string, SessionAsk>();
 
         for (const request of this.approvals.all()) {
-            if (request.ownerOnly && user?.role !== "owner") {
+            if (request.ownerOnly && (user === undefined || !this.policy.isOwner(user))) {
                 continue;
             }
 
@@ -8101,7 +8100,7 @@ export class PocketApp {
 
         this.requireSteer(current, request.conversationId);
 
-        if (!allow && request.ownerOnly && current.role !== "owner") {
+        if (!allow && request.ownerOnly && !this.policy.isOwner(current)) {
             throw new HttpError(403, "Only the owner can decline this call.");
         }
 
@@ -8543,7 +8542,8 @@ export class PocketApp {
                 continue;
             }
 
-            const { data, accessEpoch } = await this.#hello(user);
+            const accessEpoch = this.#accessEpoch;
+            const data = await this.hello(user);
 
             this.#sendHello(client, data, accessEpoch);
             this.#sendSessions(client, this.sessions(user));
@@ -9365,7 +9365,8 @@ export class PocketApp {
     async #refreshClients(to: (user: User) => boolean = () => true): Promise<void> {
         for (const client of this.#clients) {
             if (to(client.user)) {
-                const { data, accessEpoch } = await this.#hello(client.user);
+                const accessEpoch = this.#accessEpoch;
+                const data = await this.hello(client.user);
 
                 this.#sendHello(client, data, accessEpoch);
             }

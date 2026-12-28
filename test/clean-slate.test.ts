@@ -117,6 +117,9 @@ test("profiles from before the walkthrough keep their features, and it never ope
 
         await oldProfile(data);
         const { enabledExtensions: _seeds, ...config } = saved(data);
+
+        // What `openApp` gives the owner of a test, so that it writes nothing here.
+        Object.assign((config.users as object[])[0]!, { approvalDays: 0, setupDismissed: true });
         const text = JSON.stringify({ ...config, ...choices });
 
         writeFileSync(join(data, "config.json"), text);
@@ -336,7 +339,6 @@ test("with every feature off, a message gets its answer and no request fails in 
         "usage",
         "spend",
         "sessions",
-        "artifacts",
         "things",
         "themes",
         "theme",

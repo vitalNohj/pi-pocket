@@ -46,7 +46,7 @@ const modules = [
 const ids = (steps: Step[]) => steps.map((step) => step.id);
 
 test("the walkthrough opens by itself for the owner of a new profile only", () => {
-    const owner = { role: "owner" };
+    const owner = { role: "owner", owner: true };
 
     assert.equal(waitsForOwner({ me: owner, server: { onboarding: "pending" } }), true);
     assert.equal(waitsForOwner({ me: owner, server: { onboarding: "done" } }), false);

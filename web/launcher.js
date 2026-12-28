@@ -622,7 +622,7 @@ function actionItems() {
             run: refreshModels,
         },
         { label: "Extensions", icon: "shield", run: () => openSheet({ type: "extensions" }) },
-        me?.role === "owner" && {
+        isOwner(me) && {
             label: "Set up features",
             keywords: "walkthrough onboarding welcome turn on off extensions",
             icon: "sparkle",
