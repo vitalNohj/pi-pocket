@@ -15,6 +15,7 @@ import rss from "../src/server/extensions/pocket-relay/connectors/rss.ts";
 import slack from "../src/server/extensions/pocket-relay/connectors/slack.ts";
 import telegram from "../src/server/extensions/pocket-relay/connectors/telegram.ts";
 import { publishFetchedFile } from "../src/server/extensions/pocket-relay/files.ts";
+import { folders } from "../src/server/folders.ts";
 import { Relay, type ConnectorConfig } from "../src/server/extensions/pocket-relay/runtime.ts";
 import {
     authenticatedAccount,
@@ -615,3 +616,34 @@ for (const cancelled of [false, true]) {
         assert.deepEqual(await readdir(folder), ["note.txt"]);
     });
 }
+
+test("access that ends while a staged attachment waits to be published keeps the previous file", async (t) => {
+    const folder = await mkdtemp(join(tmpdir(), "relay-publish-"));
+
+    t.after(() => rm(folder, { recursive: true, force: true }));
+    const path = join(folder, "note.txt");
+    const read = folders.read.bind(folders) as (...args: unknown[]) => Promise<unknown>;
+    let ended = false;
+
+    await writeFile(path, "previous");
+    t.mock.method(folders, "read", async (...args: unknown[]) => {
+        const value = await read(...args);
+
+        if (args[1] === "newFile") {
+            // Before a process can answer the first question of the write that comes next.
+            setImmediate(() => (ended = true));
+        }
+
+        return value;
+    });
+    await assert.rejects(
+        publishFetchedFile(path, Buffer.from("updated"), () => {
+            if (ended) {
+                throw new Error("Cancelled");
+            }
+        }),
+        /Cancelled/,
+    );
+    assert.equal(await readFile(path, "utf8"), "previous");
+    assert.deepEqual(await readdir(folder), ["note.txt"]);
+});

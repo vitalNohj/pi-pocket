@@ -417,6 +417,23 @@ export function planResync(system: DesignSystem, draft: Draft, raw: RawSystem): 
     };
 }
 
+/**
+ * The plan for the system as its folder has it now. The scan runs before, and the folder can change while it does: an
+ * edit made in that time is in the plan, so a write keeps it instead of writing the scan's token over it.
+ */
+export function planCurrent(
+    loaded: { system: DesignSystem; raw: RawSystem } | undefined,
+    draft: Draft,
+): { system: DesignSystem; plan: ResyncPlan } {
+    if (loaded === undefined || loaded.system.tokens.length === 0) {
+        throw new Error(
+            "The design system changed while the scan ran: .pi/design/ is gone or has no tokens now, so resync has nothing to keep. Run resync again.",
+        );
+    }
+
+    return { system: loaded.system, plan: planResync(loaded.system, draft, loaded.raw) };
+}
+
 /** The one change that adds the plan's tokens and writes the scan's provenance. Existing tokens are never touched. */
 export function resyncChange(plan: ResyncPlan, source: ResyncSource): SystemChange {
     const set: NonNullable<SystemChange["set"]> = [];

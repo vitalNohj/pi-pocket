@@ -98,6 +98,7 @@ const WRITES: ReadonlySet<ReadName> = new Set<ReadName>([
     "saveProjectTrust",
     "saveFoldersTrust",
     "writeDesignSystem",
+    "resyncDesignSystem",
     "writeDesignText",
     "relinkWorktree",
     "makeFolder",
@@ -119,6 +120,7 @@ const ANYWHERE: ReadonlySet<ReadName> = new Set<ReadName>([
     "saveProjectTrust",
     "saveFoldersTrust",
     "writeDesignSystem",
+    "resyncDesignSystem",
     "writeDesignText",
 ]);
 
@@ -143,6 +145,8 @@ type Job = {
     again: boolean;
     queuedAt: number;
     startedAt: number;
+    /** Throws when it must not run anymore. */
+    check: (() => void) | undefined;
     done: (value: unknown) => void;
     fail: (error: unknown) => void;
 };
@@ -192,6 +196,9 @@ const placeOf = (folder: string) => folder.slice(0, Math.max(1, folder.lastIndex
 /** A read whose folder does not answer now. `stale`: a write came after the new try under way began. */
 type Silent = { folder: string; asked: number; stale: boolean; back: Promise<void> };
 
+/** What a new try gave: a value, or the error that the folder answered with. */
+type Late = { folder: string; until: number } & ({ value: unknown } | { error: unknown });
+
 /** Every helper there is. One that hangs does not see that the server is gone, so the server ends them as it goes. */
 const procs = new Set<ChildProcess>();
 
@@ -211,7 +218,7 @@ export class Folders {
     /** The reads whose folder does not answer now, by lane, and when each was last asked for. */
     readonly #silent = new Map<string, Silent>();
     /** What a new try gave, for those who waited: a folder that needs longer than a first try may take. */
-    readonly #late = new Map<string, { folder: string; until: number; value: unknown }>();
+    readonly #late = new Map<string, Late>();
     /** The writes of each folder: how many there are, and when the last one is over. */
     readonly #writes = new Map<string, { count: number; over: Promise<void> }>();
     #ids = 0;
@@ -231,6 +238,16 @@ export class Folders {
             : this.#ask(folder, name, args);
 
         return work as Promise<ReadResult<Name>>;
+    }
+
+    /** One of `WRITES`, only while `check` does not throw: it runs after each wait, right before a process gets the write. */
+    write<Name extends ReadName>(
+        folder: string,
+        check: () => void,
+        name: Name,
+        ...args: ReadArgs<Name>
+    ): Promise<ReadResult<Name>> {
+        return this.#inTurn(folder, name, args, check) as Promise<ReadResult<Name>>;
     }
 
     /**
@@ -272,11 +289,16 @@ export class Folders {
         }
     }
 
-    #ask(folder: string, name: ReadName, args: unknown[]): Promise<unknown> {
+    #ask(
+        folder: string,
+        name: ReadName,
+        args: unknown[],
+        check?: () => void,
+    ): Promise<unknown> {
         const limit = LONG.has(name) ? FOLDER_LIMITS.longestMs : FOLDER_LIMITS.readMs;
 
         if (WRITES.has(name)) {
-            return this.#run(folder, name, args, limit, false);
+            return this.#run(folder, name, args, limit, false, check);
         }
 
         const lane = laneOf(folder, name);
@@ -285,7 +307,9 @@ export class Folders {
 
         if (late !== undefined) {
             if (Date.now() < late.until) {
-                return Promise.resolve(late.value);
+                return "error" in late
+                    ? Promise.reject(late.error)
+                    : Promise.resolve(late.value);
             }
 
             this.#late.delete(key);
@@ -324,7 +348,12 @@ export class Folders {
     }
 
     /** One write at a time in a folder, whatever name it is asked by: each reads what the one before it wrote. */
-    async #inTurn(folder: string, name: ReadName, args: unknown[]): Promise<unknown> {
+    async #inTurn(
+        folder: string,
+        name: ReadName,
+        args: unknown[],
+        check?: () => void,
+    ): Promise<unknown> {
         const place = (await this.#ask(folder, "real", [folder])) as string;
         const line = this.#writes.get(place) ?? { count: 0, over: Promise.resolve() };
 
@@ -354,7 +383,7 @@ export class Folders {
             }
 
             try {
-                return await this.#ask(folder, name, args);
+                return await this.#ask(folder, name, args, check);
             } finally {
                 changed();
             }
@@ -439,33 +468,36 @@ export class Folders {
             limit = Math.min(limit * 2, FOLDER_LIMITS.longestMs);
             state.stale = false;
 
-            try {
-                const value = await this.#run(folder, name, args, limit, true);
+            let answer: { value: unknown } | { error: unknown };
 
-                // `changed` sets it meanwhile.
-                if (state.stale as boolean) {
-                    gone = Promise.resolve();
+            try {
+                answer = { value: await this.#run(folder, name, args, limit, true) };
+            } catch (error) {
+                if (error instanceof FolderSilent) {
+                    gone = error instanceof TimedOut ? error.gone : Promise.resolve();
                     continue;
                 }
 
-                const late = { folder, until: Date.now() + FOLDER_LIMITS.keepMs, value };
-
-                this.#late.set(key, late);
-                setTimeout(() => {
-                    if (this.#late.get(key) === late) {
-                        this.#late.delete(key);
-                    }
-                }, FOLDER_LIMITS.keepMs).unref();
-
-                return;
-            } catch (error) {
-                if (!(error instanceof FolderSilent)) {
-                    // It answered, if only with an error: the next read says which.
-                    return;
-                }
-
-                gone = error instanceof TimedOut ? error.gone : Promise.resolve();
+                // It answered, if only with an error, which a first try has no time for either.
+                answer = { error };
             }
+
+            // `changed` sets it meanwhile.
+            if (state.stale as boolean) {
+                gone = Promise.resolve();
+                continue;
+            }
+
+            const late: Late = { folder, until: Date.now() + FOLDER_LIMITS.keepMs, ...answer };
+
+            this.#late.set(key, late);
+            setTimeout(() => {
+                if (this.#late.get(key) === late) {
+                    this.#late.delete(key);
+                }
+            }, FOLDER_LIMITS.keepMs).unref();
+
+            return;
         }
     }
 
@@ -475,6 +507,7 @@ export class Folders {
         args: unknown[],
         limitMs: number,
         retry: boolean,
+        check?: () => void,
     ): Promise<unknown> {
         if (this.#queue.length >= FOLDER_LIMITS.queue) {
             return Promise.reject(new FolderSilent(folder));
@@ -491,6 +524,7 @@ export class Folders {
                 again: false,
                 queuedAt: Date.now(),
                 startedAt: 0,
+                check,
                 done,
                 fail,
             });
@@ -545,6 +579,14 @@ export class Folders {
             if (left <= 0 || (blocked === "folder" && this.#stuck(job))) {
                 this.#queue.splice(at, 1);
                 job.fail(new FolderSilent(job.folder));
+                continue;
+            }
+
+            try {
+                job.check?.();
+            } catch (error) {
+                this.#queue.splice(at, 1);
+                job.fail(error);
                 continue;
             }
 
