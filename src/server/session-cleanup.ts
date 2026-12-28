@@ -1826,6 +1826,8 @@ export class SessionCleanup {
         const step = async (what: string, run: () => Promise<unknown>) => {
             try {
                 await run();
+
+                return true;
             } catch (error) {
                 // A stop cut it off: the removal stays open, and the next start goes on (`resume`).
                 if (app.commands.stopping) {
@@ -1833,6 +1835,8 @@ export class SessionCleanup {
                 }
 
                 left.push(`${what}: ${describe(error)}`);
+
+                return false;
             }
         };
 
@@ -1856,23 +1860,24 @@ export class SessionCleanup {
             // A session that was on another computer has no unfinished task left (`#removeOne`), and none of its
             // tasks' processes are this machine's.
             if (record.runner === undefined) {
-                const previouslyStopped = backgroundStopped;
-
-                backgroundStopped = false;
-                await step("its background tasks", async () => {
+                const listed = await step("its background tasks", async () => {
                     for (const task of await app.background.list(conversation)) {
-                        const stopped = await app.background.stop(conversation, task.id);
+                        const confirmed = await step(`its background task ${task.id}`, async () => {
+                            const stopped = await app.background.stop(conversation, task.id);
 
-                        if (
-                            stopped !== undefined &&
-                            (stopped.processAlive !== false || (stopped.left?.length ?? 0) > 0)
-                        ) {
-                            throw new Error("A background task may still be running.");
-                        }
+                            if (
+                                stopped !== undefined &&
+                                (stopped.processAlive !== false || (stopped.left?.length ?? 0) > 0)
+                            ) {
+                                throw new Error("A background task may still be running.");
+                            }
+                        });
+
+                        backgroundStopped &&= confirmed;
                     }
-
-                    backgroundStopped = previouslyStopped;
                 });
+
+                backgroundStopped &&= listed;
             }
 
             await step("its browser page", () => app.browsers.close(each));

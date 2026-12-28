@@ -1048,23 +1048,32 @@ test("release after restart does not apply a removed source's partial grant to a
     );
 });
 
-test("cleanup keeps the worktree when stopping background tasks fails", async (t) => {
+test("cleanup tries every background stop and keeps the worktree when any stop fails", async (t) => {
     const id = await worktreeSession("Background stop failure");
     const worktree = app.sessionMeta(id)!.worktree!;
+    const tasks = ["unconfirmed", "failed", "later"];
+    const attempts: string[] = [];
 
     await archive(id);
     const list = app.background.list.bind(app.background);
 
     t.mock.method(app.background, "list", async (target: ConversationId) =>
         target === id
-            ? ([{ id: "task-to-stop" }] as Awaited<ReturnType<typeof list>>)
+            ? (tasks.map((id) => ({ id })) as Awaited<ReturnType<typeof list>>)
             : list(target),
     );
-    t.mock.method(app.background, "stop", async () => {
-        throw new Error("Could not stop task");
+    t.mock.method(app.background, "stop", async (_session: ConversationId, task: string) => {
+        attempts.push(task);
+
+        if (task === "failed") {
+            throw new Error("Could not stop task");
+        }
+
+        return { processAlive: task === "unconfirmed", left: [] };
     });
 
     await app.sessionCleanup.remove(owner(app).id, [id]);
+    assert.deepEqual(attempts, tasks);
     assert.equal(existsSync(worktree.path), true);
 });
 
