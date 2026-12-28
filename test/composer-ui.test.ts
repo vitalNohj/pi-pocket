@@ -843,8 +843,6 @@ test("Ctrl+R searches what was sent and gives the draft back", real, async () =>
             );
 
         const startSearch = async () => {
-            // Without focus in the box, Ctrl+R reloads the page instead of searching history.
-            await focusBox(draft);
             await page.press("Ctrl+r");
             assert.ok(
                 await page.waitFor({ text: "History · type to search · Esc for your draft" }),
@@ -854,12 +852,22 @@ test("Ctrl+R searches what was sent and gives the draft back", real, async () =>
 
         await focusBox();
         await page.type(undefined, draft);
+        // Without focus in the box, Ctrl+R reloads the page instead of searching history.
+        await focusBox(draft);
         await startSearch();
         await page.type(undefined, "ferry", { append: true });
         assert.ok(await page.waitFor({ text: "Check the ferry timetable import" }));
 
         await page.press("Escape");
-        await until(async () => (await value()) === draft, "the draft back");
+        await until(
+            async () =>
+                (await page.evaluate(`
+                    const box = document.querySelector(".composer textarea");
+
+                    return box === document.activeElement && box?.value === ${JSON.stringify(draft)};
+                `)) === "true",
+            "the draft and focus back in the message box after Escape",
+        );
 
         await startSearch();
         await page.type(undefined, "ferry", { append: true });
