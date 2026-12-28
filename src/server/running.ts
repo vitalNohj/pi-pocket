@@ -23,6 +23,8 @@ export type RunningTask = {
     status: string;
     /** The conversation it works in: the session, or one of its subagents. */
     conversationId: number;
+    /** Run task for a Stop on this subagent, matched against this task graph. */
+    runId?: number;
     /** A subagent's name, when the task works in one. */
     subagent?: string;
     /** For a scheduled message: the schedule, to cancel it. */
@@ -545,35 +547,56 @@ export async function runningBoard(app: PocketApp, user: User): Promise<RunningB
         ),
     );
     const spentBySession = app.spend.spentBySession();
+    const owners = new Map(nodes.map((node) => [Number(node.id), Number(node.owner)]));
 
-    const sessions: BoardSession[] = await Promise.all(
-        running.map(async (session, index) => {
-            const meta = listed.get(session.id);
-            const id = session.id as unknown as ConversationId;
-            const pip = app.sessionMeta(id)?.pip !== undefined;
-            const approval = oldest.get(session.id);
-            const prompt = prompts[index];
-            // Only a lead this person may see (the session list hides one they may not).
-            const lead = meta?.linkedFrom?.id;
-            const task = session.busy
-                ? (await app.harness.snapshot(LiveDoc, id, context))?.run?.taskId
-                : undefined;
+    const sessions: BoardSession[] = running.map((session, index) => {
+        const meta = listed.get(session.id);
+        const id = session.id as unknown as ConversationId;
+        const pip = app.sessionMeta(id)?.pip !== undefined;
+        const approval = oldest.get(session.id);
+        const prompt = prompts[index];
+        // Only a lead this person may see (the session list hides one they may not).
+        const lead = meta?.linkedFrom?.id;
+        // Stop may target only a run present in the same graph as the work shown on the board.
+        const runs = new Map<number, number>();
 
-            return {
-                ...session,
-                ...(pip ? { title: "PiP" } : {}),
-                ...(meta?.cwd === undefined ? {} : { cwd: meta.cwd }),
-                ...(meta?.model === undefined ? {} : { model: meta.model }),
-                spent: spentBySession.get(id) ?? 0,
-                ...(approval === undefined ? {} : { approval }),
-                ...(prompt === undefined ? {} : { prompt }),
-                ...(lead === undefined ? {} : { lead }),
-                ...(meta?.runAt === undefined ? {} : { runAt: meta.runAt }),
-                ...(task === undefined ? {} : { runId: Number(task) }),
-                ...(meta?.card === undefined ? {} : { card: meta.card }),
-            };
-        }),
-    );
+        for (const task of session.tasks) {
+            if (
+                task.kind === "pi.generation" &&
+                task.id === Number(app.runTask(task.conversationId as unknown as ConversationId))
+            ) {
+                runs.set(task.conversationId, task.id);
+            }
+        }
+
+        for (const task of session.tasks) {
+            const run = runs.get(task.conversationId);
+
+            if (
+                task.subagent !== undefined &&
+                run !== undefined &&
+                (task.id === run || (task.kind === "pi.tool" && owners.get(task.id) === run))
+            ) {
+                task.runId = run;
+            }
+        }
+
+        const runId = runs.get(session.id);
+
+        return {
+            ...session,
+            ...(pip ? { title: "PiP" } : {}),
+            ...(meta?.cwd === undefined ? {} : { cwd: meta.cwd }),
+            ...(meta?.model === undefined ? {} : { model: meta.model }),
+            spent: spentBySession.get(id) ?? 0,
+            ...(approval === undefined ? {} : { approval }),
+            ...(prompt === undefined ? {} : { prompt }),
+            ...(lead === undefined ? {} : { lead }),
+            ...(meta?.runAt === undefined ? {} : { runAt: meta.runAt }),
+            ...(runId === undefined ? {} : { runId }),
+            ...(meta?.card === undefined ? {} : { card: meta.card }),
+        };
+    });
 
     const schedules: BoardSchedule[] = [];
     // Every schedule is a live `pocket.schedule` task in its session: only those sessions are read.

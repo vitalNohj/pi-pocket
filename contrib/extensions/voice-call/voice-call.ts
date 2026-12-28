@@ -18,7 +18,7 @@ import {
 import { dirname, join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { defineExtension, GenerationTask, hook } from "@earendil-works/pi-durable";
+import { defineExtension, GenerationTask, hook, LiveDoc } from "@earendil-works/pi-durable";
 // A type import is gone when the module runs: in the drop-in folder, "./_pocket.d.ts" links to Pi Pocket's types.
 import type { ConversationWebRequest, Host, Web, WebRequest } from "./_pocket.d.ts";
 
@@ -296,6 +296,17 @@ export default function voiceCall(host: Host, web: Web) {
         },
         { access: "steer" },
     );
+    web.conversationRoute(
+        "GET",
+        "run/:source",
+        async (request: ConversationWebRequest) => {
+            const live = await request.snapshot(LiveDoc, request.conversation.id, request.context);
+
+            return { runId: live?.run === undefined ? null : Number(live.run.taskId) };
+        },
+        { conversation: "source", access: "steer" },
+    );
+
     // The talker: one streamed model call for the person in the call, as theirs, with nothing in the transcript.
     web.conversationRoute(
         "POST",

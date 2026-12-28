@@ -249,6 +249,7 @@ test("the call binds Stop to its run and only accepts a current yes after a comp
     const responses: Promise<Response>[] = [];
     let epoch = 0;
     let complete = true;
+    let initialRun = Promise.withResolvers<{ runId: number | null }>();
     let panel: () => { templates: TemplateStringsArray; values: unknown[] };
 
     const globals = {
@@ -358,8 +359,13 @@ test("the call binds Stop to its run and only accepts a current yes after a comp
         style: () => {},
         onDispose: () => {},
         conversationId: () => 1,
+        api: (path: string) => {
+            assert.equal(path, "run/1");
+
+            return initialRun.promise;
+        },
         session: {
-            grant: () => ({ ok: true }),
+            grant: () => ({ ok: true, end: () => {} }),
             stop: async ({ runId }: { runId: number }) => {
                 stopped.push(runId);
 
@@ -372,12 +378,20 @@ test("the call binds Stop to its run and only accepts a current yes after a comp
             },
         },
     });
-    (panel!().values.find((value) => typeof value === "function") as () => void)();
+    const start = panel!().values.find((value) => typeof value === "function") as () => void;
+
+    start();
+    initialRun.resolve({ runId: 9 });
     await setImmediate();
-    const heard = workers.get("listen-worker.js")!.heard;
+    const heard = (line: string, at: number) => workers.get("listen-worker.js")!.heard(line, at);
     const run = (runId: number) => events.get("run")!({ conversationId: 1, working: true, runId });
     const reply = (text: string) => Promise.resolve(new Response(`${text}\n\u001estop`));
     const delayed = Promise.withResolvers<Response>();
+
+    responses.push(reply("STOP"));
+    heard("stop", epoch);
+    await setImmediate();
+    assert.deepEqual(stopped, [9], "a call opened during a run can stop that run");
 
     run(1);
     responses.push(delayed.promise);
@@ -385,11 +399,11 @@ test("the call binds Stop to its run and only accepts a current yes after a comp
     run(2);
     delayed.resolve(await reply("STOP"));
     await setImmediate();
-    assert.deepEqual(stopped, [], "a delayed answer cannot stop the replacement run");
+    assert.deepEqual(stopped, [9], "a delayed answer cannot stop the replacement run");
     responses.push(reply("STOP"));
     heard("stop", epoch);
     await setImmediate();
-    assert.deepEqual(stopped, [2]);
+    assert.deepEqual(stopped, [9, 2]);
 
     responses.push(reply(""));
     events.get("pi")!({ conversationId: 1, final: true, text: "done" });
@@ -399,7 +413,7 @@ test("the call binds Stop to its run and only accepts a current yes after a comp
     await setImmediate();
     heard("yes", epoch - 1);
     assert.deepEqual(sent, [], "an earlier capture cannot confirm a new action");
-    assert.equal(talker.mock.callCount(), 4);
+    assert.equal(talker.mock.callCount(), 5);
     heard("yes", epoch);
     assert.deepEqual(sent, ["fixture note"]);
 

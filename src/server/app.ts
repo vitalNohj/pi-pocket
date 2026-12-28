@@ -48,6 +48,7 @@ import {
     type Registry,
     type Storage,
     type SubmissionRecord,
+    type TaskId,
     type Tx,
     UsageDoc,
     type UsageState,
@@ -7114,6 +7115,11 @@ export class PocketApp {
         return this.#busy.has(id);
     }
 
+    /** The current run task, from the same committed state as `isBusy`. */
+    runTask(id: ConversationId): TaskId | undefined {
+        return this.#busy.get(id);
+    }
+
     /**
      * Why the session's last run failed, while it is idle after it: also a failure that left no failed answer, such as
      * a compaction that could not be written. Undefined once a run starts again.
@@ -7628,6 +7634,11 @@ export class PocketApp {
                             }),
                   }),
         };
+    }
+
+    /** Read the last committed provider without yielding to another commit. */
+    currentProvider(id: ConversationId): string | undefined {
+        return this.#agents.get(id)?.model?.provider;
     }
 
     /** What a conversation runs with: its model, thinking level, folder, and instructions. */

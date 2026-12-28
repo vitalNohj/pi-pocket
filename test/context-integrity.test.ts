@@ -1696,7 +1696,9 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
     type HistoryMockHooks = {
         controlsStatus?: "ready" | "incomplete" | "limit_exceeded" | "unavailable" | "missing";
         entries?: { id: number; kind: string; model?: Message[] }[];
-        onFinalAgentState?: () => void;
+        onTailRead?: () => void;
+        recipientProvider?: () => string;
+        crossProvider?: boolean;
         ceilingEntryId?: number;
     };
 
@@ -1779,7 +1781,7 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
                 hooks.controlsStatus === "missing"
                     ? undefined
                     : {
-                          crossProviderSettingEnabled: () => true,
+                          crossProviderSettingEnabled: () => hooks.crossProvider ?? true,
                           inspectHistoryControls: async () =>
                               hooks.controlsStatus !== undefined &&
                               hooks.controlsStatus !== "ready" &&
@@ -1796,15 +1798,12 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
                                         resolveProvider: () => "faux",
                                     },
                       },
+            currentProvider: () => hooks.recipientProvider?.() ?? "faux",
             agentState: async (id: ConversationId) => {
                 counts.agentState++;
+                const provider = id === sourceId ? (hooks.recipientProvider?.() ?? "faux") : "faux";
 
-                // Fire at the final provider read (3rd call: target, initial source, final source).
-                if (Number(id) === Number(sourceId) && counts.agentState >= 3) {
-                    hooks.onFinalAgentState?.();
-                }
-
-                return { model: { provider: "faux", modelId: "faux-1" } };
+                return { model: { provider, modelId: `${provider}-1` } };
             },
             harness: {
                 snapshot: async (doc: { definition?: { kind?: string } }) => {
@@ -1822,6 +1821,11 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
                     cursor?: number,
                 ) => {
                     counts.entries++;
+
+                    if (limit === 1) {
+                        hooks.onTailRead?.();
+                    }
+
                     const min = Number(filter.minEntryId ?? 1);
                     const max = Number(filter.maxEntryId ?? 999999);
                     const filtered = storedEntries.filter(
@@ -1882,7 +1886,7 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
     ]) {
         const h = createHistoryHarness({
             entries: [],
-            onFinalAgentState: () => mutate(h),
+            onTailRead: () => mutate(h),
         });
 
         await assert.rejects(
@@ -1902,12 +1906,44 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
         ];
         const h = createHistoryHarness({
             entries,
-            onFinalAgentState: () => entries.unshift({ id: 2, kind: "pi.reset", model: [] }),
+            onTailRead: () => entries.unshift({ id: 2, kind: "pi.reset", model: [] }),
         });
         const result = await h.linked.readHistory(sourceId, { to: "session-worker" });
 
         assert.equal(result.status, "incomplete");
         assert.deepEqual(result.items, []);
+    }
+
+    {
+        let provider = "faux";
+        let switchOnTail = false;
+        const h = createHistoryHarness({
+            entries: [
+                {
+                    id: 1,
+                    kind: "pi.user",
+                    model: [{ role: "user", content: "Visible before switch", timestamp: 1 }],
+                },
+            ],
+            crossProvider: false,
+            recipientProvider: () => provider,
+            onTailRead: () => {
+                if (switchOnTail) {
+                    provider = "other-provider";
+                }
+            },
+        });
+
+        const before = await h.linked.readHistory(sourceId, { to: "session-worker" });
+
+        assert.equal(before.status, "ok");
+        assert.equal(before.items.length, 1);
+        switchOnTail = true;
+        const changed = await h.linked.readHistory(sourceId, { to: "session-worker" });
+
+        assert.equal(changed.status, "incomplete");
+        assert.deepEqual(changed.items, []);
+        assert.equal(changed.retryable, true);
     }
 
     {

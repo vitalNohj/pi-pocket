@@ -367,9 +367,12 @@ export default function setup(pocket) {
         };
 
         // ── Pi ──
+        let sawRunEvent = false;
+
         state.cleanups.push(
             pocket.on("run", (data) => {
                 if (data?.conversationId === conversationId) {
+                    sawRunEvent = true;
                     set({
                         working: data.working === true,
                         runId: data.working === true ? data.runId : undefined,
@@ -390,6 +393,16 @@ export default function setup(pocket) {
                 // Pi's words are news for the talker to tell, never the person's request: a turn from Pi cannot act.
                 turn({ role: "user", text: `[Pi] ${data.text}`, from: "pi" });
             }),
+        );
+
+        // A call can open after a run starts. A run event received during this read takes precedence.
+        void pocket.api(`run/${conversationId}`).then(
+            ({ runId }) => {
+                if (!sawRunEvent) {
+                    set({ working: runId !== null, runId: runId ?? undefined });
+                }
+            },
+            () => {},
         );
 
         /**

@@ -793,7 +793,7 @@ export function RunningBoard() {
             if (STOPPABLE[task.kind]) {
                 await api(`c/${task.conversationId}/${STOPPABLE[task.kind]}/${task.id}/stop`, {});
             } else {
-                await api(`c/${task.conversationId}/abort`, {});
+                await api(`c/${task.conversationId}/abort?run=${task.runId}`, {});
             }
 
             notify("info", `Stopped ${task.subagent ?? `“${task.label}”`}.`);
@@ -1528,7 +1528,7 @@ function Row({
         confirm !== null &&
         (confirm.key === "run"
             ? run?.busy === true && run.runId !== undefined && run.runId === confirm.runId
-            : tasks.some((task) => task.id === confirm.key));
+            : tasks.some((task) => task.id === confirm.key && task.runId === confirm.runId));
     const keptConfirm = useRef(confirm);
 
     if (confirmActive) {
@@ -1641,9 +1641,7 @@ function Row({
                           const label = task.label;
                           const stoppable =
                               steer &&
-                              (STOPPABLE[task.kind] !== undefined ||
-                                  (task.subagent !== undefined &&
-                                      (task.kind === "pi.generation" || task.kind === "pi.tool")));
+                              (STOPPABLE[task.kind] !== undefined || task.runId !== undefined);
 
                           return html`<div class="rb-task" key=${task.id} title=${label}>
                               ${
@@ -1700,6 +1698,7 @@ function Row({
                                                         ? null
                                                         : {
                                                               key: task.id,
+                                                              runId: task.runId,
                                                               title: task.subagent
                                                                   ? `Stop ${task.subagent}?`
                                                                   : `Stop “${task.label}”?`,
