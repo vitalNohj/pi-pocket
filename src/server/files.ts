@@ -7,18 +7,23 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, opendir } from "node:fs/promises";
+import {
+    closeSync,
+    type Dirent,
+    fstatSync,
+    lstatSync,
+    openSync,
+    readSync,
+    statSync,
+} from "node:fs";
+import { opendir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join, posix, resolve, win32 } from "node:path";
-import { setImmediate } from "node:timers/promises";
+import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { promisify } from "node:util";
 import { gzip as gzipCallback } from "node:zlib";
-import {
-    type FolderAccess,
-    type FolderEntries,
-    localAccess,
-    Unreachable,
-} from "./folder-access.ts";
+import { type FolderAccess, localAccess, Unreachable } from "./folder-access.ts";
+import { folders } from "./folders.ts";
+import { openNoFollowSync } from "./no-follow.ts";
 import { type ReadableFile, withUploadBytes } from "./upload-content.ts";
 
 const gzip = promisify(gzipCallback);
@@ -133,8 +138,12 @@ export type FileFilter = {
     ordinaryTree?: boolean;
     /** Whether a file can be listed. Both callbacks take absolute paths. */
     allow: (path: string) => boolean | Promise<boolean>;
+    /** The same for many at once, which costs one look at the folder's process. */
+    allowEach?: (paths: string[]) => Promise<boolean[]>;
     /** Empty to prune, known basenames to probe without enumerating, or undefined to enumerate. */
-    children: (dir: string) => readonly string[] | undefined;
+    children: (
+        dir: string,
+    ) => readonly string[] | undefined | Promise<readonly string[] | undefined>;
 };
 
 export type FileList = {
@@ -182,14 +191,16 @@ async function gitFiles(
 /** How many entries past what fits a walk reads of one folder: room for its subfolders. */
 const DIR_EXTRA = 1000;
 
-/** At most `limit` allowed entries from a server folder, within the time and scan budgets. */
-async function readFilteredDirectory(
+/**
+ * At most `limit` entries of a folder, read as they come: a folder of a million files costs no more than `limit`.
+ * `more` says some were left. Stops early, with `more`, past `deadline`.
+ */
+async function readSome(
     path: string,
     limit: number,
-    deadline: number,
-    allow: FileFilter["allow"],
-): Promise<FolderEntries> {
-    const entries: FolderEntries["entries"] = [];
+    deadline = Number.POSITIVE_INFINITY,
+): Promise<{ entries: Dirent[]; more: boolean }> {
+    const entries: Dirent[] = [];
     const dir = await opendir(path, { bufferSize: 256 });
     let scanned = 0;
 
@@ -199,26 +210,22 @@ async function readFilteredDirectory(
             return { entries, more: true };
         }
 
-        if (!(await allow(join(path, entry.name)))) {
-            continue;
-        }
-
         if (entries.length >= limit) {
             return { entries, more: true };
         }
 
-        entries.push({ name: entry.name, dir: entry.isDirectory() });
+        entries.push(entry);
     }
 
     return { entries, more: false };
 }
 
-/** The files under `cwd`, nearest first, without skipped folders: at most `max`, found within `ms`. */
-async function walkFiles(
+/** The files under `cwd`, nearest first, without skipped folders: at most `max`, found within `ms`. In a helper. */
+export async function walkFiles(
     cwd: string,
     max: number,
     ms: number,
-    access: FolderAccess,
+    access: FolderAccess = localAccess,
 ): Promise<{ files: string[]; truncated: boolean }> {
     // Walk only if the computer cannot list files itself in one round trip.
     const listed = await access.listFiles?.(cwd, { exclude: [...SKIP], max, timeoutMs: ms });
@@ -313,36 +320,57 @@ function nearest(files: string[], max: number): { files: string[]; truncated: bo
 
 type WalkEntry = { name: string; dir: boolean };
 
+/** Up to `limit` entries of a folder, or each of `names` that is there, else undefined. In a helper. */
+export async function readListed(
+    dir: string,
+    limit: number,
+    names?: readonly string[],
+): Promise<(WalkEntry | undefined)[]> {
+    if (names === undefined) {
+        return (await readSome(dir, limit)).entries.map((entry) => ({
+            name: entry.name,
+            dir: entry.isDirectory(),
+        }));
+    }
+
+    return names.map((name) => {
+        try {
+            return { name, dir: lstatSync(join(dir, name)).isDirectory() };
+        } catch {
+            return undefined;
+        }
+    });
+}
+
 /** A partial directory is never opened. Even a missing candidate consumes one unit of scan work. */
 async function* candidates(
+    root: string,
     dir: string,
     known: readonly string[] | undefined,
 ): AsyncGenerator<WalkEntry | undefined> {
     if (known === undefined) {
-        const folder = await opendir(dir, { bufferSize: 256 });
-
-        for await (const entry of folder) {
-            yield { name: entry.name, dir: entry.isDirectory() };
-        }
+        yield* await folders.read(root, "listed", dir, SCAN_ENTRIES + 1);
     } else {
-        const seen = new Set<string>();
+        // One that is no plain name, or named twice, is work without a result.
+        const names = known.map((name, index) =>
+            !name ||
+            basename(name) !== name ||
+            name === "." ||
+            name === ".." ||
+            known.indexOf(name) !== index
+                ? undefined
+                : name,
+        );
+        const there = await folders.read(
+            root,
+            "listed",
+            dir,
+            0,
+            names.map((name) => name ?? ""),
+        );
 
-        for (const name of known) {
-            if (
-                !name ||
-                basename(name) !== name ||
-                name === "." ||
-                name === ".." ||
-                seen.has(name)
-            ) {
-                yield undefined;
-                continue;
-            }
-
-            seen.add(name);
-            const info = await lstat(join(dir, name)).catch(() => undefined);
-
-            yield info && { name, dir: info.isDirectory() };
+        for (const [index, name] of names.entries()) {
+            yield name === undefined ? undefined : there[index];
         }
     }
 }
@@ -351,9 +379,17 @@ async function* candidates(
 async function ignoredFiles(dir: string, names: string[], deadline: number): Promise<Set<string>> {
     const command = exec(
         "git",
-        ["--no-literal-pathspecs", "-c", "core.fsmonitor=false", "check-ignore", "-z", "--stdin"],
+        [
+            "-C",
+            dir,
+            "--no-literal-pathspecs",
+            "-c",
+            "core.fsmonitor=false",
+            "check-ignore",
+            "-z",
+            "--stdin",
+        ],
         {
-            cwd: dir,
             timeout: Math.max(1, deadline - Date.now()),
             env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
         },
@@ -383,7 +419,7 @@ async function filteredFiles(cwd: string, max: number, filter: FileFilter) {
     const root = resolve(cwd);
     const home = homedir();
 
-    if (filter.children(root)?.length === 0) {
+    if ((await filter.children(root))?.length === 0) {
         return { files, truncated: false };
     }
 
@@ -404,7 +440,7 @@ async function filteredFiles(cwd: string, max: number, filter: FileFilter) {
 
         const prefix = queue[i]!;
         const dir = join(root, prefix);
-        const known = filter.children(dir);
+        const known = await filter.children(dir);
 
         if (known?.length === 0) {
             continue;
@@ -415,7 +451,7 @@ async function filteredFiles(cwd: string, max: number, filter: FileFilter) {
             repository &&
             prefix !== "" &&
             known === undefined &&
-            (await lstat(join(dir, ".git")).catch(() => undefined))
+            (await folders.read(root, "listed", dir, 1, [".git"]))[0] !== undefined
         ) {
             continue;
         }
@@ -456,7 +492,7 @@ async function filteredFiles(cwd: string, max: number, filter: FileFilter) {
         };
 
         try {
-            for await (const entry of candidates(dir, known)) {
+            for await (const entry of candidates(root, dir, known)) {
                 if (++scanned > SCAN_ENTRIES || Date.now() > deadline) {
                     await flush();
 
@@ -475,7 +511,7 @@ async function filteredFiles(cwd: string, max: number, filter: FileFilter) {
                         continue;
                     }
 
-                    if (filter.children(join(dir, entry.name))?.length === 0) {
+                    if ((await filter.children(join(dir, entry.name)))?.length === 0) {
                         continue;
                     }
                 } else if (!(await filter.allow(join(dir, entry.name)))) {
@@ -519,35 +555,29 @@ async function filteredFiles(cwd: string, max: number, filter: FileFilter) {
 async function fromGit(output: string, root: string, max: number, filter?: FileFilter) {
     const files = new Set<string>();
     const deadline = Date.now() + WALK_MS;
-    let scanned = 0;
-    let start = 0;
+    const listed = output.split("\0").slice(0, -1);
+    // Each batch waits for the check's process, which gives other requests a turn.
+    const batch = filter === undefined ? listed.length : filter.allowEach === undefined ? 1 : 256;
 
-    while (start < output.length) {
-        if (filter !== undefined) {
-            if (++scanned > SCAN_ENTRIES || Date.now() > deadline) {
-                return { files: nearest([...files], max).files, truncated: true };
+    for (let start = 0; start < listed.length; start += batch) {
+        if (filter !== undefined && (start >= SCAN_ENTRIES || Date.now() > deadline)) {
+            return { files: nearest([...files], max).files, truncated: true };
+        }
+
+        const names = listed.slice(start, start + batch);
+        const paths = names.map((name) => join(root, name));
+        const allowed =
+            filter === undefined
+                ? undefined
+                : await (filter.allowEach?.(paths) ??
+                      Promise.all(paths.map((each) => filter.allow(each))));
+
+        for (const [index, name] of names.entries()) {
+            if (allowed === undefined || allowed[index]) {
+                // A conflicted file is listed once per stage.
+                files.add(name);
             }
-
-            // The filesystem boundary check is synchronous. Give other requests a turn between batches.
-            if (scanned % 256 === 0) {
-                await setImmediate();
-            }
         }
-
-        const end = output.indexOf("\0", start);
-
-        if (end === -1) {
-            break;
-        }
-
-        const path = output.slice(start, end);
-
-        if (!filter || (await filter.allow(join(root, path)))) {
-            // A conflicted file is listed once per stage.
-            files.add(path);
-        }
-
-        start = end + 1;
     }
 
     return nearest([...files], max);
@@ -577,7 +607,8 @@ export async function listFiles(
 
     const root = access === localAccess ? resolve(cwd) : cwd;
     const ordinary =
-        filter === undefined || (filter.ordinaryTree && filter.children(root) === undefined);
+        filter === undefined ||
+        (filter.ordinaryTree && (await filter.children(root)) === undefined);
     // A walk reads paths Git can ignore, so it must not start until the Git list falls back.
     const listed = ordinary ? await gitFiles(root, access, filter && WALK_MS) : undefined;
     const { files, truncated } =
@@ -585,7 +616,9 @@ export async function listFiles(
             ? await fromGit(listed, root, max, filter)
             : filter !== undefined
               ? await filteredFiles(root, ordinary ? Math.min(max, WALK_FILES) : max, filter)
-              : await walkFiles(root, Math.min(max, WALK_FILES), WALK_MS, access);
+              : access === localAccess
+                ? await folders.read(root, "walkFiles", root, Math.min(max, WALK_FILES), WALK_MS)
+                : await walkFiles(root, Math.min(max, WALK_FILES), WALK_MS, access);
 
     const version = createHash("sha1")
         .update(files.join("\0"))
@@ -605,17 +638,22 @@ export class FileLists {
         this.#now = now;
     }
 
-    /** Only unrestricted callers on the same computer share an in-flight or cached list. */
+    /**
+     * Unrestricted callers on the same computer share an in-flight or cached list. One with a filter is made anew,
+     * unless `share` names who may share it: it then holds the session, the person, and the folder, and the caller
+     * checks each name again.
+     */
     get(
         cwd: string,
         access: FolderAccess = localAccess,
         filter?: FileFilter,
+        share?: string,
     ): Promise<FileListing> {
-        if (filter !== undefined) {
+        if (filter !== undefined && share === undefined) {
             return this.#make(cwd, access, filter);
         }
 
-        const key = `${access.id}\0${cwd}`;
+        const key = filter === undefined ? `${access.id}\0${cwd}` : `\0\0${share}`;
         const kept = this.#lists.get(key);
         const now = this.#now();
 
@@ -626,18 +664,18 @@ export class FileLists {
         const entry: Entry = {
             at: now,
             freshFor: Number.POSITIVE_INFINITY,
-            listing: this.#make(cwd, access),
+            listing: this.#make(cwd, access, filter),
         };
 
         this.#lists.delete(key);
         this.#lists.set(key, entry);
 
-        for (const key of this.#lists.keys()) {
+        for (const oldest of this.#lists.keys()) {
             if (this.#lists.size <= KEEP) {
                 break;
             }
 
-            this.#lists.delete(key);
+            this.#lists.delete(oldest);
         }
 
         // Fresh from when it is done, for ten times what it took; a failure is not kept.
@@ -689,7 +727,74 @@ function viewBytes(file: string, buffer: Buffer, size = buffer.length): FileView
     return { kind: "text", size, text: bytes.toString("utf8"), truncated: size > bytes.length };
 }
 
-/** What the viewer shows of `file`. A bound upload is verified on this server before its bytes are used. */
+/** What the viewer shows of a path on this machine. In a helper. */
+export async function readView(path: string, limit: number): Promise<FileView> {
+    const info = statSync(path);
+
+    if (info.isDirectory()) {
+        const { entries, more } = await readSome(path, limit);
+
+        return {
+            kind: "folder",
+            entries: entries.map((entry) => ({ name: entry.name, dir: entry.isDirectory() })),
+            truncated: more,
+        };
+    }
+
+    // A pipe or a device would never finish reading: only regular files are opened.
+    if (!info.isFile()) {
+        return { kind: "other", size: info.size };
+    }
+
+    if (IMAGE_EXTENSIONS.test(path)) {
+        return { kind: "image", size: info.size };
+    }
+
+    const fd = openSync(path, "r");
+
+    try {
+        const buffer = Buffer.alloc(Math.min(info.size, VIEW_BYTES));
+
+        return viewBytes(
+            path,
+            buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)),
+            info.size,
+        );
+    } finally {
+        closeSync(fd);
+    }
+}
+
+/** What the viewer shows of `file` on another computer. */
+async function viewRemote(file: string, access: FolderAccess): Promise<FileView> {
+    // An image loads through the image route: only its size is needed here.
+    const peek = await access.peek(file, IMAGE_EXTENSIONS.test(file) ? 0 : VIEW_BYTES);
+
+    if (peek.kind === "directory") {
+        const { entries, more } = await access.list(file, VIEW_ENTRIES);
+
+        return {
+            kind: "folder",
+            entries: entries
+                .map(({ name, dir }) => ({ name, dir }))
+                .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)),
+            truncated: more,
+        };
+    }
+
+    if (peek.kind !== "file") {
+        return { kind: "other", size: peek.size };
+    }
+
+    return IMAGE_EXTENSIONS.test(file)
+        ? { kind: "image", size: peek.size }
+        : viewBytes(file, peek.bytes, peek.size);
+}
+
+/**
+ * What the viewer shows of `file`, on the machine `access` reaches. Throws when it is not there, and when its folder
+ * does not answer. A bound upload is verified on this server before its bytes are used.
+ */
 export async function viewFile(
     file: ReadableFile,
     access: FolderAccess = localAccess,
@@ -699,38 +804,144 @@ export async function viewFile(
         return withUploadBytes(file, async (bytes) => viewBytes(file.path, bytes));
     }
 
-    if (allow !== undefined && access !== localAccess) {
-        throw new Error("A server file filter cannot be used on a linked computer.");
+    if (access !== localAccess) {
+        if (allow !== undefined) {
+            throw new Error("A server file filter cannot be used on a linked computer.");
+        }
+
+        return viewRemote(file, access);
     }
 
-    // An image loads through the image route: only its size is needed here.
-    const peek = await access.peek(file, IMAGE_EXTENSIONS.test(file) ? 0 : VIEW_BYTES);
+    const path = resolve(file);
+    const view = await folders.read(
+        dirname(path),
+        "view",
+        path,
+        allow === undefined ? VIEW_ENTRIES : SCAN_ENTRIES,
+    );
 
-    if (peek.kind === "directory") {
-        // Filter before taking a result slot, not after limiting the listing.
-        const { entries, more } =
-            allow === undefined
-                ? await access.list(file, VIEW_ENTRIES)
-                : await readFilteredDirectory(
-                      resolve(file),
-                      VIEW_ENTRIES,
-                      Date.now() + WALK_MS,
-                      allow,
-                  );
-        const listed = entries.sort(
-            (a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name),
+    if (view.kind !== "folder") {
+        return view;
+    }
+
+    const deadline = Date.now() + WALK_MS;
+    const entries: { name: string; dir: boolean }[] = [];
+    let { truncated } = view;
+
+    for (const entry of view.entries) {
+        if (allow !== undefined) {
+            if (Date.now() > deadline) {
+                truncated = true;
+                break;
+            }
+
+            if (!(await allow(join(path, entry.name)))) {
+                continue;
+            }
+        }
+
+        if (entries.length >= VIEW_ENTRIES) {
+            truncated = true;
+            break;
+        }
+
+        entries.push(entry);
+    }
+
+    entries.sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
+
+    return { kind: "folder", entries, truncated };
+}
+
+/** What a file is, before its parts are read: `id` tells it from another put at the same path. */
+export type FileHead = { id: string; size: number; mtimeMs: number; head: Buffer };
+
+/** How much of a file one read takes. */
+const PART_BYTES = 1024 * 1024;
+
+/** Run `use` with a regular file open; `follow`: also one that a link leads to. */
+function withOpen<T>(path: string, follow: boolean, use: (fd: number) => T): T {
+    if (!(follow ? statSync(path) : lstatSync(path)).isFile()) {
+        throw new Error(`${path} is not a file.`);
+    }
+
+    const fd = follow ? openSync(path, "r") : openNoFollowSync(path);
+
+    try {
+        return use(fd);
+    } finally {
+        closeSync(fd);
+    }
+}
+
+function partOf(fd: number, from: number, length: number): Buffer {
+    const buffer = Buffer.alloc(length);
+
+    return buffer.subarray(0, readSync(fd, buffer, 0, length, from));
+}
+
+const idOf = (fd: number) => {
+    const { dev, ino } = fstatSync(fd, { bigint: true });
+
+    return `${String(dev)}:${String(ino)}`;
+};
+
+/** In a helper. */
+export function readHead(path: string, follow: boolean): FileHead {
+    return withOpen(path, follow, (fd) => {
+        const { size, mtimeMs } = fstatSync(fd);
+
+        return { id: idOf(fd), size, mtimeMs, head: partOf(fd, 0, 1024) };
+    });
+}
+
+/** In a helper. */
+export function readPart(
+    path: string,
+    follow: boolean,
+    id: string,
+    from: number,
+    length: number,
+): Buffer {
+    return withOpen(path, follow, (fd) => {
+        if (idOf(fd) !== id) {
+            throw new Error(`${path} was replaced while it was read.`);
+        }
+
+        return partOf(fd, from, length);
+    });
+}
+
+/** The bytes of a file, part by part, so that each read has a time limit. */
+export async function* fileParts(
+    path: string,
+    { id, size }: FileHead,
+    follow: boolean,
+): AsyncGenerator<Buffer> {
+    for (let from = 0; from < size;) {
+        const part = Buffer.from(
+            await folders.read(
+                dirname(path),
+                "filePart",
+                path,
+                follow,
+                id,
+                from,
+                Math.min(PART_BYTES, size - from),
+            ),
         );
 
-        return { kind: "folder", entries: listed, truncated: more };
-    }
+        if (part.length === 0) {
+            throw new Error(`${path} became shorter while it was read.`);
+        }
 
-    // A pipe or a device would never finish reading: only regular files are opened.
-    if (peek.kind !== "file") {
-        return { kind: "other", size: peek.size };
+        from += part.length;
+        yield part;
     }
-
-    return viewBytes(file, peek.bytes, peek.size);
 }
+
+export const fileHead = (path: string, follow: boolean) =>
+    folders.read(dirname(path), "fileHead", path, follow);
 
 /**
  * The files `@` mentions in a message name, as the message box writes them: `@src/app.ts`, or `@"my file.txt"` with

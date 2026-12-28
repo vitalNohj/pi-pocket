@@ -241,6 +241,18 @@ for (const [name, viewport] of [
             `with a long draft, still at most 65%: ${drafted.composer} of ${drafted.window}`,
         );
 
+        // And it stays so: the dock does not go back and forth between two heights.
+        const heights = await inPage<number[]>(`
+            const seen = new Set();
+            for (let frame = 0; frame < 12; frame++) {
+                await new Promise((resolve) => requestAnimationFrame(resolve));
+                seen.add(document.querySelector(".composer-wrap").getBoundingClientRect().height);
+            }
+            return JSON.stringify([...seen]);
+        `);
+
+        assert.deepEqual(heights, [drafted.composer], "the message box and its dock keep still");
+
         // Show less, at the end of the words: back to one line.
         await page.evaluate(`
             const queue = document.querySelector(".inbox");

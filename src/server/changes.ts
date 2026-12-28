@@ -761,7 +761,8 @@ export async function repoChangesIn(
 
 /**
  * A repository's changes with the files Pi edited according to `entries` (`piEditsInRepo`). With `onlyHere`, a file Pi
- * edited outside the folder on this server is left out, as the changes outside it are.
+ * edited outside the folder on this server is left out, as the changes outside it are. It follows links, so the server
+ * calls it through `folders.ts` for a folder of its own.
  */
 export async function attachPiEdits(
     snapshot: RepoChanges | undefined,

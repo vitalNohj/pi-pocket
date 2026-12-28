@@ -12,6 +12,7 @@ import {
     signInAnswered,
     store,
 } from "../store.js";
+import { delegationOn } from "../features.js";
 import { motionLevel } from "../theme.js";
 import { DESKTOP, html, Icon, Loader, MODEL_SEARCH_AT, Sheet } from "../ui.js";
 import { RefreshModelsButton, RefreshModelsStatus } from "../model-refresh.js";
@@ -464,14 +465,10 @@ function AccountWindows({ account }) {
     </span>`;
 }
 
-export function ProvidersSheet() {
-    const { auth } = store.state;
+/** The providers as the server lists them (null until it answers), read again as the models change. */
+export function useProviders() {
     const [providers, setProviders] = useState(null);
-    const [accounts, setAccounts] = useState([]);
     const [loadError, setLoadError] = useState(null);
-    const [query, setQuery] = useState("");
-    const [split, setSplit] = useState(SPLIT.matches);
-    const loginButton = useRef(null);
 
     const load = async () => {
         setLoadError(null);
@@ -486,13 +483,20 @@ export function ProvidersSheet() {
     useEffect(() => {
         load();
     }, [store.state.models]);
-    useEffect(() => {
-        const change = () => setSplit(SPLIT.matches);
 
-        SPLIT.addEventListener("change", change);
+    return { providers, loadError, load };
+}
 
-        return () => SPLIT.removeEventListener("change", change);
-    }, []);
+/**
+ * Every provider by state, with its sign-in under its row: in the Providers sheet and the first-run walkthrough.
+ * `children` go between a sign-in that has no row and the search.
+ */
+export function ProviderList({ providers, loadError, load, children }) {
+    const { auth } = store.state;
+    const [accounts, setAccounts] = useState([]);
+    const [query, setQuery] = useState("");
+    const loginButton = useRef(null);
+
     useLayoutEffect(() => {
         if (!auth) {
             loginButton.current?.focus();
@@ -787,15 +791,72 @@ export function ProvidersSheet() {
         }
     </div>`;
 
+    return html`${auth && !authInList && html`<${AuthDialog} inline=${true} />`}
+        ${children}
+        <label class="search">
+            <${Icon} name="search" size=${16} />
+            <input
+                type="search"
+                aria-label="Search providers"
+                autofocus=${DESKTOP.matches && !auth}
+                placeholder="Search providers"
+                value=${query}
+                onInput=${(event) => setQuery(event.currentTarget.value)}
+            />
+        </label>
+        ${
+            loadError &&
+            html`<div class="error-box small">
+                ${loadError} <button type="button" class="link" onClick=${load}>Retry</button>
+            </div>`
+        }
+        ${providers === null && !loadError && html`<${Loader} label="Loading providers" />`}
+        ${
+            providers !== null &&
+            list.length === 0 &&
+            needle !== "" &&
+            html`<div class="launcher-empty" role="status">
+                <strong>No providers match “${query.trim()}”.</strong>
+                <button class="button" onClick=${() => setQuery("")}>Clear search</button>
+            </div>`
+        }
+        ${groups.map(
+            ([title, each]) => html`<section class="provider-group" key=${title}>
+                <div class="provider-group-top">
+                    <h3 class="provider-group-head">
+                        ${title} <span class="muted">${each.length}</span>
+                    </h3>
+                    ${title === noteGroup && note}
+                </div>
+                <div class="sheet-list">${each.map(row)}</div>
+            </section>`,
+        )}`;
+}
+
+export function ProvidersSheet() {
+    const [split, setSplit] = useState(SPLIT.matches);
+    const listed = useProviders();
+    const { providers } = listed;
+    const canManageServer = managesServer();
+
+    useEffect(() => {
+        const change = () => setSplit(SPLIT.matches);
+
+        SPLIT.addEventListener("change", change);
+
+        return () => SPLIT.removeEventListener("change", change);
+    }, []);
     const names = Object.fromEntries((providers ?? []).map((each) => [each.id, each.name]));
+    // Subagents and linked sessions use the list: with neither on, it does nothing.
+    const delegates = delegationOn() && Array.isArray(store.state.server?.subagentModels);
+    const side = canManageServer && delegates;
     // The classifier model is the owner's alone; the rest, anyone who manages this server's settings.
     const settings = [
-        canManageServer &&
-            Array.isArray(store.state.server?.subagentModels) && [
-                "providers-subagents",
-                "Subagent models",
-                html`<${SubagentModels} names=${names} />`,
-            ],
+        side && [
+            "providers-subagents",
+            "Subagent models",
+            html`<${SubagentModels} names=${names} />`,
+        ],
         isOwner(store.state.me) &&
             store.state.server?.classifierModel !== undefined && [
                 "providers-classifier",
@@ -814,13 +875,13 @@ export function ProvidersSheet() {
 
     return html`<${Sheet}
         title="Providers"
-        size=${canManageServer ? "wide" : "list"}
+        size=${side ? "wide" : "list"}
         onClose=${closeSheet}
-        className=${`providers-sheet ${canManageServer ? "with-side" : ""}`}
+        className=${`providers-sheet ${side ? "with-side" : ""}`}
     >
         <div class="providers-layout">
             ${
-                canManageServer &&
+                side &&
                 split &&
                 html`<aside class="providers-side" aria-label="Subagent models">
                     <${SubagentModels} names=${names} />
@@ -843,55 +904,18 @@ export function ProvidersSheet() {
                         )}
                     </nav>`
                 }
-                ${auth && !authInList && html`<${AuthDialog} inline=${true} />`}
-                ${
-                    split &&
-                    defaults.length > 0 &&
-                    (DESKTOP.matches
-                        ? html`<details class="provider-defaults">
-                              <summary>${defaults.map(([, label]) => label).join(" · ")}</summary>
-                              ${defaults.map(([, , body]) => body)}
-                          </details>`
-                        : defaults.map(([, , body]) => body))
-                }
-                <label class="search">
-                    <${Icon} name="search" size=${16} />
-                    <input
-                        type="search"
-                        aria-label="Search providers"
-                        autofocus=${DESKTOP.matches && !auth}
-                        placeholder="Search providers"
-                        value=${query}
-                        onInput=${(event) => setQuery(event.currentTarget.value)}
-                    />
-                </label>
-                ${
-                    loadError &&
-                    html`<div class="error-box small">
-                        ${loadError} <button type="button" class="link" onClick=${load}>Retry</button>
-                    </div>`
-                }
-                ${providers === null && !loadError && html`<${Loader} label="Loading providers" />`}
-                ${
-                    providers !== null &&
-                    list.length === 0 &&
-                    needle !== "" &&
-                    html`<div class="launcher-empty" role="status">
-                        <strong>No providers match “${query.trim()}”.</strong>
-                        <button class="button" onClick=${() => setQuery("")}>Clear search</button>
-                    </div>`
-                }
-                ${groups.map(
-                    ([title, each]) => html`<section class="provider-group" key=${title}>
-                        <div class="provider-group-top">
-                            <h3 class="provider-group-head">
-                                ${title} <span class="muted">${each.length}</span>
-                            </h3>
-                            ${title === noteGroup && note}
-                        </div>
-                        <div class="sheet-list">${each.map(row)}</div>
-                    </section>`,
-                )}
+                <${ProviderList} ...${listed}>
+                    ${
+                        split &&
+                        defaults.length > 0 &&
+                        (DESKTOP.matches
+                            ? html`<details class="provider-defaults">
+                                  <summary>${defaults.map(([, label]) => label).join(" · ")}</summary>
+                                  ${defaults.map(([, , body]) => body)}
+                              </details>`
+                            : defaults.map(([, , body]) => body))
+                    }
+                <//>
             </div>
             ${
                 below &&

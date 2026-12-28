@@ -10,6 +10,7 @@ import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-
 import type { PocketApp } from "../app.ts";
 import { maxAutoCompactThreshold, minAutoCompactThreshold } from "../compaction.ts";
 import {
+    afterLabel,
     isValidWorktreeCleanupDelayHours,
     type User,
     WORKTREE_CLEANUP_DELAY_CHOICES,
@@ -219,6 +220,11 @@ export async function setExtensionEnabled(
         await internal.refreshClients();
     }
 
+    // Freehand changes the Strict lead indicator but has no browser module to refresh the list.
+    if (file === "freehand.ts") {
+        app.scheduleSessions();
+    }
+
     if (file === GUARD_FILE && enabled) {
         void app.guard.warm().catch(() => {});
     }
@@ -344,6 +350,29 @@ export async function setApprovalRule(
     );
 }
 
+/** The owner finished (or skipped) the first-run walkthrough: it closes in all of their tabs. */
+export async function setOnboarding(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+    status: unknown,
+): Promise<void> {
+    if (!app.policy.isOwner(user)) {
+        throw new HttpError(403, "Only the owner can do that");
+    }
+
+    if (status !== "done") {
+        throw new HttpError(400, "status must be done");
+    }
+
+    if (status === app.config.onboarding) {
+        return;
+    }
+
+    app.config.onboarding = status;
+    await internal.refreshClients((person) => app.policy.isOwner(person));
+}
+
 export async function setWorktreesEnabled(
     app: PocketApp,
     internal: OwnerSettingsAccess,
@@ -431,7 +460,7 @@ export async function setWorktreeCleanupDelayHours(
     await internal.refreshClients();
     app.notice(
         "info",
-        `${user.name} set finished worker worktree cleanup delay to ${hours === 1 ? "1 hour" : `${String(hours)} hours`}.`,
+        `${user.name} set it: a finished worker's worktree now goes ${afterLabel(hours)}.`,
     );
 }
 
@@ -507,6 +536,10 @@ export function setExtensionSettings(app: PocketApp, user: User, module: string,
     // Hidden at once in every session: the new value, and the old one too.
     app.secrets.sync();
     app.webs.settingsChanged(module);
+
+    if (module === "agent-teams") {
+        app.scheduleSessions();
+    }
 
     return shownSettings(fields, next, false);
 }

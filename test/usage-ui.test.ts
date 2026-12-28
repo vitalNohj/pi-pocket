@@ -1,6 +1,6 @@
 // The usage item in the status line, the popover and the phone's sheet it opens, the model sheet's row, and Appearance,
 // in a real Chromium with synthetic headers (no provider is ever called).
-import { cleanUp, home, root, work } from "./helpers.ts";
+import { cleanUp, home, oldProfile, root, work } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -120,6 +120,8 @@ before(async () => {
     faux.setResponses(
         Array.from({ length: 50 }, () => () => fauxAssistantMessage([fauxText("ok")])),
     );
+    // The walkthrough of a new profile would cover the app.
+    await oldProfile(join(root, "data"));
     app = await PocketApp.open({
         dataDir: join(root, "data"),
         defaultCwd: work,

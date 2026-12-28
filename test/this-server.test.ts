@@ -75,7 +75,9 @@ async function call<T = Record<string, unknown>>(
 const TOOLS = { git: true, gh: false, github: false };
 
 before(async () => {
-    app = await openApp(scriptedModel(), undefined, undefined, undefined, async () => TOOLS);
+    app = await openApp(scriptedModel(), undefined, undefined, undefined, {
+        checkTools: async () => TOOLS,
+    });
     alex = person("Alex", "guest");
     vera = person("Vera", "viewer");
     sam = person("Sam", "guest", ["1"]);

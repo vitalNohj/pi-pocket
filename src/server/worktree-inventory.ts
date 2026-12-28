@@ -13,7 +13,9 @@ import { openNoFollow } from "./no-follow.ts";
 import { workspaceScheme } from "./paths.ts";
 import { isEnvFile } from "./secrets.ts";
 import { pendingWorktreeStem, WORKTREE_ROOT_MARKER } from "./worktree-storage.ts";
-import { inWorktree, type Worktree } from "./worktrees.ts";
+import type { WorktreeReleaseStatus } from "./worktree-auto-cleanup.ts";
+import { folders } from "./folders.ts";
+import { inWorktree, leadsTo, lookAtPaths, type Worktree } from "./worktrees.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -84,6 +86,8 @@ export type WorktreeFolderEntry = {
     gitState: WorktreeGitState;
     eligibleForRemoval: boolean;
     protectedReason?: string;
+    /** For a linked worker: when its worktree goes by itself, why it stays, or who can release it. */
+    release?: WorktreeReleaseStatus;
     gitRegistered?: boolean;
     gitLocked?: boolean;
 };
@@ -108,6 +112,8 @@ export type RetainedBranchEntry = {
         | { status: "session"; sessionId: number; title: string; archived: boolean }
         | { status: "removed-session"; sessionId: number; title?: string }
         | { status: "unknown" };
+    /** It is what stayed of a finished worker. `envLeft`: without its env files. `why`: no look was possible. `saved`: where all of its work is. */
+    kept?: { envLeft: boolean; why?: string; saved?: string[] };
 };
 
 export type InspectedRepoSummary = {
@@ -225,19 +231,12 @@ type RepoSnapshot = {
 
 const yieldTurn = (): Promise<void> => new Promise((resolveTurn) => setImmediate(resolveTurn));
 
-/** Normalize a path for identity comparisons without throwing on missing leaf folders. */
-export function canonicalOrResolved(target: string): string {
-    try {
-        return realpathSync.native(target);
-    } catch {
-        const absolute = resolve(target);
-        const parent = dirname(absolute);
-
-        return parent === absolute
-            ? absolute
-            : join(canonicalOrResolved(parent), basename(absolute));
-    }
-}
+/** The folders a worktree's record names. */
+const placesOf = (tree: Partial<Worktree> | undefined) => [
+    tree?.path,
+    tree?.gitDir,
+    ...(tree?.source === undefined ? [] : [tree.source, dirname(resolve(tree.source))]),
+];
 
 function isPathInside(root: string, candidate: string): boolean {
     const prefix = root.endsWith(sep) ? root : root + sep;
@@ -245,13 +244,19 @@ function isPathInside(root: string, candidate: string): boolean {
     return candidate.startsWith(prefix);
 }
 
+const real = (path: string) => folders.read(path, "real", path);
+const realNative = (path: string) => folders.read(path, "realNative", path);
+const at = (path: string) => folders.read(path, "lstat", path);
+
 type PathPresence = "present" | "absent" | "inaccessible";
 
-function probePathPresence(target: string): { state: PathPresence; error?: unknown } {
+async function probePathPresence(
+    target: string,
+): Promise<{ state: PathPresence; error?: unknown }> {
     try {
         return {
             state:
-                lstatSync(target, { throwIfNoEntry: false }) !== undefined ? "present" : "absent",
+                (await folders.read(target, "lstat", target)) !== undefined ? "present" : "absent",
         };
     } catch (error) {
         return { state: "inaccessible", error };
@@ -395,7 +400,15 @@ async function readSmallTextFileNoFollow(
     }
 }
 
-export async function inspectGitLocks(
+export function inspectGitLocks(
+    worktreePath: string,
+    knownCommonDir?: string,
+): Promise<GitLockInspection> {
+    return folders.read(worktreePath, "gitLocks", worktreePath, knownCommonDir);
+}
+
+/** `inspectGitLocks`, in the process that may read the repository (`folder-reads.ts`). */
+export async function readGitLocks(
     worktreePath: string,
     knownCommonDir?: string,
 ): Promise<GitLockInspection> {
@@ -757,7 +770,7 @@ export async function readPendingWorktreeRecords(
                         : fallbackName;
                 const canonicalPath =
                     sanitized.path !== undefined && isAbsolute(sanitized.path)
-                        ? canonicalOrResolved(sanitized.path)
+                        ? await real(sanitized.path).catch(() => resolve(sanitized.path!))
                         : undefined;
 
                 records.push({
@@ -779,7 +792,7 @@ export async function readPendingWorktreeRecords(
     return records;
 }
 
-function parseWorktreeListPorcelain(output: string): PorcelainWorktree[] {
+async function parseWorktreeListPorcelain(output: string): Promise<PorcelainWorktree[]> {
     const entries: PorcelainWorktree[] = [];
     let current: PorcelainWorktree | undefined;
 
@@ -804,7 +817,7 @@ function parseWorktreeListPorcelain(output: string): PorcelainWorktree[] {
 
             current = {
                 path,
-                canonicalPath: canonicalOrResolved(path),
+                canonicalPath: path,
                 bare: false,
                 detached: false,
                 locked: false,
@@ -846,6 +859,13 @@ function parseWorktreeListPorcelain(output: string): PorcelainWorktree[] {
 
     finish();
 
+    if (entries.length > 0) {
+        const paths = entries.map((entry) => entry.path);
+        const leads = await folders.read(paths[0]!, "reals", paths);
+
+        entries.forEach((entry, index) => (entry.canonicalPath = leads[index]!));
+    }
+
     return entries;
 }
 
@@ -875,9 +895,8 @@ async function resolveKnownRepo(
             return undefined;
         }
 
-        const commonDir = canonicalOrResolved(resolve(candidate, commonRaw.trim()));
-        const repoPath =
-            topRaw.trim() !== "" ? canonicalOrResolved(topRaw.trim()) : dirname(commonDir);
+        const commonDir = await real(resolve(candidate, commonRaw.trim()));
+        const repoPath = topRaw.trim() !== "" ? await real(topRaw.trim()) : dirname(commonDir);
 
         return { commonDir, repoPath };
     } catch {
@@ -893,7 +912,7 @@ async function resolveKnownRepo(
                 return undefined;
             }
 
-            const commonDir = canonicalOrResolved(resolve(candidate, out.trim()));
+            const commonDir = await real(resolve(candidate, out.trim()));
 
             return { commonDir, repoPath: dirname(commonDir) };
         } catch {
@@ -907,9 +926,8 @@ async function inspectKnownRepo(
     commonDir: string,
     signal?: AbortSignal,
 ): Promise<RepoSnapshot> {
-    const cwd = lstatSync(repoPath, { throwIfNoEntry: false })?.isDirectory()
-        ? repoPath
-        : commonDir;
+    const at = await folders.read(repoPath, "lstat", repoPath);
+    const cwd = at?.kind === "folder" ? repoPath : commonDir;
     const gitPrefix = cwd === commonDir ? ["--git-dir=."] : [];
     const [wtOut, refOut] = await Promise.all([
         git(cwd, [...gitPrefix, "worktree", "list", "--porcelain"], {
@@ -934,7 +952,7 @@ async function inspectKnownRepo(
         ),
     ]);
 
-    const worktrees = parseWorktreeListPorcelain(wtOut);
+    const worktrees = await parseWorktreeListPorcelain(wtOut);
     const pocketBranches: RepoBranchInfo[] = [];
     const values = refOut.split("\0");
     let branchesTruncated = false;
@@ -959,7 +977,7 @@ async function inspectKnownRepo(
             branch: ref.slice("refs/heads/".length),
             commit,
             ...(Number.isFinite(unix) && unix > 0 ? { lastCommitAt: unix * 1000 } : {}),
-            ...(wtPath === "" ? {} : { worktreePath: canonicalOrResolved(wtPath) }),
+            ...(wtPath === "" ? {} : { worktreePath: await real(wtPath) }),
         });
     }
 
@@ -1005,6 +1023,7 @@ export async function scanWorktreeInventory(
         timedOut: false,
     };
 
+    await app.managedStorage.look();
     const managedRoots = app.managedStorage.worktreeRoots();
     const defaultRoot = managedRoots[0]!;
     const rootPath = defaultRoot.path;
@@ -1026,8 +1045,8 @@ export async function scanWorktreeInventory(
 
         return (
             isUnderAnyManagedRoot(abs) ||
-            isUnderAnyManagedRoot(canonicalOrResolved(dirname(abs))) ||
-            isUnderAnyManagedRoot(canonicalOrResolved(abs))
+            isUnderAnyManagedRoot(leadsTo(dirname(abs))) ||
+            isUnderAnyManagedRoot(leadsTo(abs))
         );
     };
 
@@ -1039,6 +1058,19 @@ export async function scanWorktreeInventory(
 
     const sessions = sessionsDoc?.items ?? {};
     const deleted = deletedDoc?.items ?? {};
+
+    // Where every folder leads that a record names.
+    await lookAtPaths(
+        [
+            app.defaultCwd,
+            ...[...Object.values(sessions), ...Object.values(deleted)].flatMap((each) => [
+                each.cwd,
+                ...placesOf(each.worktree),
+                ...placesOf((each as SessionMeta).worktreeReleased),
+            ]),
+            ...pendingRecords.flatMap(({ worktree }) => placesOf(worktree)),
+        ].filter((path): path is string => path !== undefined && path !== ""),
+    );
 
     const sessionsByCanonical = new Map<string, { id: number; meta: SessionMeta }[]>();
     const sessionsByBranch = new Map<string, { id: number; meta: SessionMeta }[]>();
@@ -1068,7 +1100,7 @@ export async function scanWorktreeInventory(
             return;
         }
 
-        const resolved = canonicalOrResolved(candidate);
+        const resolved = leadsTo(candidate);
 
         // Never treat folders inside any managed worktrees root as known source repos to scan.
         if (isUnderAnyManagedRoot(resolved)) {
@@ -1093,7 +1125,7 @@ export async function scanWorktreeInventory(
             addCandidate(meta.worktree.source);
             addCandidate(meta.worktree.gitDir);
 
-            const canonical = canonicalOrResolved(meta.worktree.path);
+            const canonical = leadsTo(meta.worktree.path);
             const list = sessionsByCanonical.get(canonical) ?? [];
 
             list.push({ id, meta });
@@ -1104,7 +1136,11 @@ export async function scanWorktreeInventory(
             byBranch.push({ id, meta });
             sessionsByBranch.set(meta.worktree.branch, byBranch);
         } else if (meta.worktreeReleased !== undefined) {
-            const { branch, source, state } = meta.worktreeReleased;
+            const { branch, source, state, gitDir } = meta.worktreeReleased;
+
+            if (state === "released") {
+                addCandidate(gitDir);
+            }
 
             if (state === "released" && isAbsolute(source) && !isManagedSource(source)) {
                 addCandidate(source);
@@ -1128,7 +1164,7 @@ export async function scanWorktreeInventory(
             addCandidate(record.worktree.source);
             addCandidate(record.worktree.gitDir);
 
-            const canonical = canonicalOrResolved(record.worktree.path);
+            const canonical = leadsTo(record.worktree.path);
 
             deletedByCanonical.set(canonical, { id, record });
             const byBranch = deletedByBranch.get(record.worktree.branch) ?? [];
@@ -1343,7 +1379,7 @@ export async function scanWorktreeInventory(
                 let realPath: string;
 
                 try {
-                    realPath = realpathSync.native(fullPath);
+                    realPath = await realNative(fullPath);
                 } catch {
                     folders.push({
                         name,
@@ -1564,6 +1600,8 @@ export async function scanWorktreeInventory(
 
             for (const { id, meta } of list) {
                 const worktree = meta.worktree!;
+
+                await app.managedStorage.look(worktree.path);
                 const ownerRoot =
                     managedRootFor(canonical) ??
                     app.managedStorage.worktreeRootState(worktree.path);
@@ -1579,7 +1617,7 @@ export async function scanWorktreeInventory(
                 const untrustedRoot = ownerRoot?.state === "untrusted";
 
                 if (!unavailableRoot && !untrustedRoot && probe === undefined) {
-                    probe = probePathPresence(canonical);
+                    probe = await probePathPresence(canonical);
 
                     if (probe.state === "inaccessible") {
                         addError(`Could not inspect ${worktree.path}: ${describe(probe.error)}`);
@@ -1652,7 +1690,7 @@ export async function scanWorktreeInventory(
             const probe =
                 underUnavailableRoot || underUntrustedRoot
                     ? undefined
-                    : probePathPresence(wt.canonicalPath);
+                    : await probePathPresence(wt.canonicalPath);
 
             if (probe?.state === "inaccessible") {
                 addError(
@@ -1714,21 +1752,17 @@ export async function scanWorktreeInventory(
 
     const matchesRepo = (worktree: Worktree, snapshot: RepoSnapshot): boolean => {
         if (worktree.gitDir !== undefined) {
-            return canonicalOrResolved(worktree.gitDir) === snapshot.commonDir;
+            return leadsTo(worktree.gitDir) === snapshot.commonDir;
         }
 
-        const source = canonicalOrResolved(worktree.source);
+        const source = leadsTo(worktree.source);
 
         return source === snapshot.repoPath || isPathInside(snapshot.repoPath, source);
     };
 
     const resolvedReleasedSource = new Map<string, string | null>();
 
-    const resolveReleasedCommonDir = (source: string): string | null => {
-        if (resolvedReleasedSource.has(source)) {
-            return resolvedReleasedSource.get(source)!;
-        }
-
+    const readReleasedCommonDir = async (source: string): Promise<string | null> => {
         let commonDir: string | null = null;
 
         if (source !== "" && isAbsolute(source) && workspaceScheme(source) === undefined) {
@@ -1736,7 +1770,7 @@ export async function scanWorktreeInventory(
                 commonDir = resolvedCandidateCommonDir.get(source) ?? null;
             } else {
                 const abs = resolve(source);
-                const canonical = canonicalOrResolved(abs);
+                const canonical = leadsTo(abs);
 
                 if (abs === canonical && verifiedManagedCommonDir.has(canonical)) {
                     commonDir = verifiedManagedCommonDir.get(canonical)!;
@@ -1747,13 +1781,12 @@ export async function scanWorktreeInventory(
                         }
 
                         try {
-                            if (lstatSync(canonical, { throwIfNoEntry: false })?.isDirectory()) {
+                            if ((await at(canonical))?.kind === "folder") {
                                 let cur = canonical;
 
                                 while (
                                     cur !== wtPath &&
-                                    lstatSync(join(cur, ".git"), { throwIfNoEntry: false }) ===
-                                        undefined
+                                    (await at(join(cur, ".git"))) === undefined
                                 ) {
                                     cur = dirname(cur);
                                 }
@@ -1772,10 +1805,19 @@ export async function scanWorktreeInventory(
             }
         }
 
-        resolvedReleasedSource.set(source, commonDir);
-
         return commonDir;
     };
+
+    for (const source of [
+        ...pendingRecords.map(({ worktree }) => worktree?.source),
+        ...[...releasedByBranch.values()].flat().map(({ meta }) => meta.worktreeReleased?.source),
+    ]) {
+        if (source !== undefined && !resolvedReleasedSource.has(source)) {
+            resolvedReleasedSource.set(source, await readReleasedCommonDir(source));
+        }
+    }
+
+    const resolveReleasedCommonDir = (source: string) => resolvedReleasedSource.get(source) ?? null;
 
     const findReleasedMatch = (info: RepoBranchInfo, snapshot: RepoSnapshot) => {
         const candidates =
@@ -1788,7 +1830,7 @@ export async function scanWorktreeInventory(
                 (p) =>
                     p.worktree?.branch === info.branch &&
                     ((p.worktree.gitDir !== undefined &&
-                        canonicalOrResolved(p.worktree.gitDir) === snapshot.commonDir) ||
+                        leadsTo(p.worktree.gitDir) === snapshot.commonDir) ||
                         (p.worktree.source !== undefined &&
                             resolveReleasedCommonDir(p.worktree.source) === snapshot.commonDir)),
             )
@@ -1799,7 +1841,8 @@ export async function scanWorktreeInventory(
         const matches = candidates.filter(
             ({ meta }) =>
                 meta.worktreeReleased !== undefined &&
-                resolveReleasedCommonDir(meta.worktreeReleased.source) === snapshot.commonDir,
+                (meta.worktreeReleased.gitDir ??
+                    resolveReleasedCommonDir(meta.worktreeReleased.source)) === snapshot.commonDir,
         );
 
         return matches.length === 1 && matches[0]?.meta.worktreeReleased?.state === "released"
@@ -1837,7 +1880,7 @@ export async function scanWorktreeInventory(
                     ) {
                         branchState = "unknown";
                     } else {
-                        const probe = probePathPresence(info.worktreePath);
+                        const probe = await probePathPresence(info.worktreePath);
 
                         if (probe.state === "present") {
                             branchState = "active-worktree";
@@ -1857,6 +1900,20 @@ export async function scanWorktreeInventory(
                     ...(info.lastCommitAt === undefined ? {} : { lastCommitAt: info.lastCommitAt }),
                     ...(info.worktreePath === undefined ? {} : { checkedOutIn: info.worktreePath }),
                     state: branchState,
+                    ...(ownerSession.meta.worktreeReleased?.branchWork === "kept" &&
+                    branchState === "retained"
+                        ? {
+                              kept: {
+                                  envLeft: ownerSession.meta.worktreeReleased.envLeft === true,
+                                  ...(ownerSession.meta.worktreeReleased.kept === undefined
+                                      ? {}
+                                      : { why: ownerSession.meta.worktreeReleased.kept }),
+                                  ...(ownerSession.meta.worktreeReleased.saved === undefined
+                                      ? {}
+                                      : { saved: [...ownerSession.meta.worktreeReleased.saved] }),
+                              },
+                          }
+                        : {}),
                     ownership: {
                         status: "session",
                         sessionId: ownerSession.id,
@@ -2038,6 +2095,8 @@ async function inspectOwnedSessionFolder(params: {
     // Verify managedStorage pin before trusting folder for git commands.
     let verifiedFolder: string | undefined;
 
+    await app.managedStorage.look(worktree.path);
+
     try {
         verifiedFolder = app.managedStorage.worktreeFolder(worktree.path);
     } catch {
@@ -2124,6 +2183,7 @@ async function inspectOwnedSessionFolder(params: {
 
     const gitState: WorktreeGitState = gitLocked ? "locked" : detached ? "detached" : status.state;
 
+    const release = await app.sessionCleanup.autoWorktreeCleanup.releaseStatus(id, meta, signal);
     let protectedReason: string | undefined;
 
     if (deletedByCanonical.has(fullPath)) {
@@ -2186,6 +2246,7 @@ async function inspectOwnedSessionFolder(params: {
         bytes: sized.bytes,
         ...(sized.truncated ? { bytesTruncated: true } : {}),
         gitState,
+        ...(release === undefined ? {} : { release }),
         eligibleForRemoval: protectedReason === undefined,
         ...(protectedReason === undefined ? {} : { protectedReason }),
         gitRegistered: gitReg !== undefined,

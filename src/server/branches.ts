@@ -4,11 +4,11 @@
  * not yet committed go along to the other branch, and git refuses when the switch would overwrite them.
  */
 import { randomUUID } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
 import { parseStatus } from "./changes.ts";
 import { type FolderAccess, localAccess } from "./folder-access.ts";
+import { folders } from "./folders.ts";
 import {
+    CHECKOUT_TIMEOUT_MS,
     FilterRefusedError,
     GitError,
     gitWithoutRepoFilters,
@@ -61,56 +61,6 @@ const MAX_BRANCHES = 1000;
 const GIT_TIMEOUT_MS = 15_000;
 const gitIn = (access: FolderAccess) => (cwd: string, args: string[]) =>
     access.git(cwd, args, { timeoutMs: GIT_TIMEOUT_MS });
-
-/**
- * Where a folder's repository keeps its files: `.git` in it or a folder above, or where a worktree's `.git` file says.
- * Never throws: views ask on every update, and a folder that cannot be read (no permission, a link in a loop, a lost
- * mount) is in no repository as far as they can tell.
- */
-export function gitDirOf(cwd: string): string | undefined {
-    for (let folder = cwd; ; folder = dirname(folder)) {
-        const dotGit = join(folder, ".git");
-
-        try {
-            const found = statSync(dotGit, { throwIfNoEntry: false });
-
-            if (found?.isDirectory()) {
-                return dotGit;
-            }
-
-            if (found?.isFile()) {
-                const pointer = /^gitdir: (.+)$/m.exec(readFileSync(dotGit, "utf8"));
-
-                return pointer ? resolve(folder, pointer[1]!.trim()) : undefined;
-            }
-        } catch {
-            return undefined;
-        }
-
-        if (dirname(folder) === folder) {
-            return undefined;
-        }
-    }
-}
-
-/** What a repository has checked out, from its HEAD file, without running git. */
-export function headOf(gitDir: string): Head | undefined {
-    let head: string;
-
-    try {
-        head = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
-    } catch {
-        return undefined;
-    }
-
-    const ref = /^ref: refs\/heads\/(.+)$/.exec(head);
-
-    if (ref) {
-        return { branch: ref[1]! };
-    }
-
-    return /^[0-9a-f]{40,64}$/.test(head) ? { detached: head.slice(0, 7) } : undefined;
-}
 
 /**
  * What a folder has checked out, asked of git: for a folder on another computer, whose HEAD file is not here to read.
@@ -176,11 +126,11 @@ export async function branchesIn(
     access: FolderAccess = localAccess,
 ): Promise<Branches> {
     const git = gitIn(access);
-    // Here the HEAD file is read; elsewhere git says, along with the rest.
-    const here = access.id === localAccess.id;
-    const gitDir = here ? gitDirOf(cwd) : undefined;
     const [head, refs, status] = await Promise.all([
-        here ? (gitDir === undefined ? undefined : headOf(gitDir)) : headIn(cwd, access),
+        // Here the HEAD file is read; elsewhere git says, along with the rest.
+        access.id === localAccess.id
+            ? folders.read(cwd, "headIn", cwd).then((found) => found.head)
+            : headIn(cwd, access),
         git(cwd, [
             "for-each-ref",
             "--sort=-committerdate",
@@ -335,8 +285,10 @@ export async function switchBranch(
 
         // Then `check` (who may still switch it), with nothing awaited before git.
         check?.();
+        // Stopped halfway, it would leave files of both branches.
         await access.git(cwd, [...switchFiltersOff(names), ...args], {
-            timeoutMs: GIT_TIMEOUT_MS,
+            timeoutMs: CHECKOUT_TIMEOUT_MS,
+            purpose: "switch the branch",
             env: { ...REPO_FILTERS_OFF_ENV },
         });
     } catch (error) {

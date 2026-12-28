@@ -1,5 +1,6 @@
 // Slash commands in the message box ("/compact", "/model sonnet", …). They run here in the app and are never sent to Pi.
 import { browserAvailable, openInBrowser, toggleBrowser } from "./browser.js";
+import { artifactsAvailable, featureOn } from "./features.js";
 import { filesAvailable, toggleFiles } from "./files-panel.js";
 import { branchAvailable } from "./branch-board.js";
 import { memoryAvailable, remember } from "./sheets/memory.js";
@@ -38,6 +39,8 @@ export const planAvailable = () => store.state.server?.extensions?.includes("poc
 /** Scheduled messages need theirs, and a session; so do goals. */
 export const schedulesAvailable = () =>
     isSession() && store.state.server?.extensions?.includes("pocket-schedules") === true;
+export const freehandOn = () =>
+    store.state.server?.extensions?.includes("pocket-freehand") === true;
 const goalsAvailable = () =>
     isSession() && store.state.server?.extensions?.includes("pocket-goals") === true;
 
@@ -245,7 +248,8 @@ function showSession() {
 }
 
 /**
- * `args` in brackets is optional. `available` hides a command where it does not apply. Keep the names the same as
+ * `args` in brackets is optional. `available` hides a command where it does not apply;
+ * `feature` names the extension it needs, and that feature for people. Keep the names the same as
  * `BUILT_IN_COMMANDS` in `src/server/extension-web.ts`, which keeps them from extensions' commands.
  */
 const COMMANDS = [
@@ -299,6 +303,7 @@ const COMMANDS = [
     },
     {
         name: "plan",
+        feature: ["plan", "Plan mode"],
         description: "Plan mode on or off: Pi reads and proposes, and changes nothing",
         available: () => planAvailable() && isSession(),
         run: async () => {
@@ -315,6 +320,7 @@ const COMMANDS = [
     },
     {
         name: "schedule",
+        feature: ["schedules", "Scheduled messages"],
         args: "[agentic] <when> <message>",
         description:
             "Send Pi a message later or on repeat: in 2h …, tomorrow 9:00 …, every weekday 8:00 …; agentic first, and a model writes each one",
@@ -343,6 +349,7 @@ const COMMANDS = [
     },
     {
         name: "remember",
+        feature: ["memory", "Memory"],
         args: "<lesson>",
         description: "Keep a lesson for Pi in every session of this project",
         available: () => memoryAvailable() && !isViewer(store.state.me),
@@ -363,6 +370,7 @@ const COMMANDS = [
     },
     {
         name: "until",
+        feature: ["goals", "Done when"],
         args: "<command>",
         description: "Pi keeps going until a check passes, such as npm test (5 checks at most)",
         available: goalsAvailable,
@@ -377,6 +385,7 @@ const COMMANDS = [
     },
     {
         name: "watch",
+        feature: ["triggers", "Triggers"],
         args: "[PR number or URL]",
         description:
             "Watch this session's pull request: Pi fixes failed checks and answers reviews until it is merged",
@@ -410,6 +419,7 @@ const COMMANDS = [
     },
     {
         name: "browser",
+        feature: ["browser", "Browser"],
         args: "[address]",
         description: "Open the browser Pi uses, or an address in it, such as localhost:5173",
         available: browserAvailable,
@@ -436,6 +446,7 @@ const COMMANDS = [
     },
     {
         name: "pip",
+        feature: ["pip", "PiP"],
         args: "[message]",
         description: "Open PiP, your assistant over every session, or ask it something",
         available: pipAvailable,
@@ -449,7 +460,9 @@ const COMMANDS = [
     },
     {
         name: "artifacts",
+        feature: ["artifacts", "Artifacts"],
         description: "Show artifacts",
+        available: artifactsAvailable,
         run: () => openSheet({ type: "artifacts" }),
     },
     {
@@ -571,6 +584,14 @@ export function parseCommand(text) {
     return command ? { command, arg: (match[2] ?? "").trim() } : null;
 }
 
+/** The feature that the command `name` needs, when that feature is off: its name for people. */
+export function offFeature(name) {
+    const [extension, title] =
+        COMMANDS.find((command) => command.name === name.toLowerCase())?.feature ?? [];
+
+    return extension !== undefined && !featureOn(extension) ? title : undefined;
+}
+
 export function templatesKnown() {
     const cached = store.state.templates;
 
@@ -600,10 +621,13 @@ export function suggestCommands(text) {
     }
 
     const prefix = match[1].toLowerCase();
-    const own = available();
+    // Still parse a typed /until so the server explains the pause instead of sending the command to Pi.
+    // A template named until stays hidden too, since it would offer the command that parseCommand rejects.
+    const all = available();
+    const own = all.filter((command) => command.name !== "until" || !freehandOn());
     const commands = [
         ...own,
-        ...templates().filter((template) => !own.some((command) => command.name === template.name)),
+        ...templates().filter((template) => !all.some((command) => command.name === template.name)),
     ];
     const starts = commands.filter((each) => each.name.startsWith(prefix));
     // Two letters or more also find names that contain them: "/py" finds /copy.

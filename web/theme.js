@@ -7,6 +7,8 @@ import { THEMES } from "./themes.js";
 import { pinMoves, placedPin } from "./pin-order.js";
 import { onSafeModeEnd, safeMode } from "./safe-mode.js";
 import { api, managesServer, notify, store } from "./store.js";
+import { knownFromPage } from "./view-cache.js";
+import { LIST_OVER, WIDE } from "./wide.js";
 
 const KEY = "pocket.appearance";
 const CACHE = "pocket.themeCache";
@@ -50,8 +52,6 @@ const DEFAULTS = {
     theme: DEFAULT_COLORS,
     /** The theme: a theme folder's id, or "pocket", the app's own look. */
     look: BASE_LOOK,
-    /** Wide screens: the sidebar and the conversation as Hyprland windows, with gaps and borders. */
-    tiling: true,
     /** The desktop's wallpaper in the gaps, when following the desktop. */
     wallpaper: false,
     /**
@@ -63,6 +63,8 @@ const DEFAULTS = {
     text: 15,
     /** How much room the spacing takes: "comfortable", "compact", or "tight". Font sizes stay. */
     density: "comfortable",
+    /** The folder and tags under each title in the session list. Off, a session is one line, and its tooltip has them. */
+    sessionDetails: false,
     /**
      * How wide the conversation and the message box are on a wide screen: "comfortable" (the theme's width, which grows
      * with the pane), "wide" (most of the pane), or "full" (all of it).
@@ -82,6 +84,8 @@ const DEFAULTS = {
     pip: "floating",
     /** How the session list groups: "priority" (by what needs you), "recent" (by day), or "folder". */
     group: "recent",
+    /** What the list's third tab groups by: "folder", or "workspace" (`workspaces.js`), which also adds the switcher. */
+    sessionsBy: "folder",
     /** Other sessions' live work as peek tiles beside the session (a strip on narrow screens). Off until turned on. */
     peeks: false,
     /** How fast the last answer came, in the status line under the message box. Off until turned on. */
@@ -123,7 +127,7 @@ const DEFAULTS = {
     /** This browser's own layout of each slot (`slots.js`): `{ [slot]: { order: [ids], hidden: { [id]: boolean } } }`. */
     layout: {},
     /** Shortcut ids pinned directly to the rail (`ext:<module>:<id>` or `core:<id>`), in pin order. */
-    railPins: [],
+    railPins: ["core:widgets"],
     /** Assistant mode: hold its shortcut to talk to PiP in a dimmed voice overlay. On by default. */
     assistantMode: true,
     /**
@@ -155,6 +159,8 @@ const RAIL_KEY = "pocket.railBeside";
 const SOFT_KEY = "pocket.softTiles";
 /** Set once this browser's saved look has the narrow sidebar again, after 0.31's wide one. */
 const NARROW_KEY = "pocket.narrowSidebar";
+/** Set once this browser has the default rail pins: an empty list saved after it is the person's own choice. */
+const PINS_KEY = "pocket.railPinsVersion";
 
 /**
  * What this browser saved. The sidebar's usual width was 300 before the rail went beside the list, then 324, 312 with
@@ -170,6 +176,20 @@ function savedPrefs() {
     if (typeof saved.showThinking === "boolean") {
         saved.showThinking = saved.showThinking ? "open" : "off";
         localStorage.setItem(KEY, JSON.stringify(saved));
+    }
+
+    // Until there were default pins, every browser saved an empty list with its first choice of anything.
+    if (localStorage.getItem(PINS_KEY) === null) {
+        if (!Array.isArray(saved.railPins) || saved.railPins.length === 0) {
+            delete saved.railPins;
+        }
+
+        try {
+            localStorage.setItem(KEY, JSON.stringify(saved));
+            localStorage.setItem(PINS_KEY, "1");
+        } catch {
+            // Storage is full: this page has the choices, and the next start tries again.
+        }
     }
 
     const version = localStorage.getItem(SOFT_KEY);
@@ -246,13 +266,37 @@ const DEFAULT_CACHE = "pocket.themeDefault";
 const ownerDefault = (state = store.state) =>
     state.server ? (state.server.themeDefault ?? null) : readJson(DEFAULT_CACHE, null);
 
-/** The look in force: this browser's own, with the owner's default theme and colors where its person chose none. */
+/** A tiling tap before the server said who this is, `of` the saved view's person: only theirs once it did (`startTheme`). */
+let unnamed;
+
+/**
+ * Whether windows tile (wide screens' sidebar and conversation with gaps and borders) for the person signed in. What they
+ * choose is saved by their id (`tilingBy`), so nobody gets another's choice. `tiling` is what a browser saved before that:
+ * it counts only for a person from before, for whom windows tile with nothing saved. A person the server says starts
+ * without them (`tilingOff` in `helloUser`) does. Before the server says who this is, as tapped since, or as this browser
+ * showed last.
+ */
+function tiled(state = store.state) {
+    const { me } = state;
+
+    if (!me) {
+        return unnamed?.tiling ?? readJson(CACHE, null)?.attrs?.tiling !== "off";
+    }
+
+    return own.tilingBy?.[me.id] ?? (!me.tilingOff && (own.tiling ?? true));
+}
+
+/**
+ * The look in force: this browser's own, with the owner's default theme and colors where its person chose none, and
+ * that person's tiling.
+ */
 function inForce() {
     const fallback = ownerDefault();
 
     return {
         ...own,
         sidebarWidth: own.sidebarWidth ?? SIDEBAR_WIDTH,
+        tiling: tiled(),
         ...(fallback && !chosen.look ? { look: fallback.look } : {}),
         // Colors nobody chose are the owner's default, or else the app's: what this browser saved before it chose none
         // (the desktop's colors, once the default) does not stand.
@@ -338,6 +382,13 @@ function morph(change) {
     return true;
 }
 
+/** The rail pins as another tab can have saved them since this one started. */
+function latestPins() {
+    const { railPins: saved } = readJson(KEY, {});
+
+    return Array.isArray(saved) ? saved : railPins();
+}
+
 export function setPrefs(patch) {
     const moved = Object.keys(patch).some((key) => MORPHS.has(key) && patch[key] !== prefs()[key]);
 
@@ -345,7 +396,22 @@ export function setPrefs(patch) {
         return;
     }
 
-    own = { ...own, ...patch };
+    // Only a change of the pins writes them.
+    const { tiling, ...rest } = patch;
+
+    // The choices of tiling as saved now: another tab can have made one since this one started.
+    own = { ...own, tilingBy: readJson(KEY, {}).tilingBy, railPins: latestPins(), ...rest };
+
+    // Tiling is its person's, not the browser's (`tiled`): the `tiling` saved before stays as it was.
+    if (tiling !== undefined) {
+        const { me } = store.state;
+
+        if (me) {
+            own.tilingBy = { ...own.tilingBy, [me.id]: tiling };
+        } else {
+            unnamed = { tiling, of: knownFromPage()?.user.id };
+        }
+    }
 
     // Choosing the theme or the colors makes them this browser's own: the owner's default no longer moves them.
     for (const key of ["look", "theme"]) {
@@ -549,6 +615,18 @@ addEventListener("storage", (event) => {
         store.set({ pinSyncFor: event.newValue });
     }
 });
+/** Whether the rail stands alone: the person folded the list, or there is no room for it beside the conversation. */
+export const listFolded = () => LIST_OVER.matches || prefs().sidebar === "rail";
+
+/** Show or hide the session list: beside the conversation, or over it where there is no room (the drawer). */
+export function toggleList() {
+    if (WIDE.matches && !LIST_OVER.matches) {
+        setPrefs({ sidebar: prefs().sidebar === "rail" ? "open" : "rail" });
+    } else {
+        store.set({ drawer: !store.state.drawer });
+    }
+}
+
 // ─── Pinned rail shortcuts (this browser) ────────────────────────────────────────
 
 /** Shortcut ids pinned to the rail, in pin order. */
@@ -565,10 +643,10 @@ export function isRailPinned(id) {
 
 /** Pin or unpin shortcut `id` on the rail. */
 export function toggleRailPin(id) {
-    const current = railPins();
-    const next = current.includes(id) ? current.filter((each) => each !== id) : [...current, id];
+    const others = latestPins().filter((each) => each !== id);
 
-    setPrefs({ railPins: next });
+    // What this tab shows decides which of the two the tap meant.
+    setPrefs({ railPins: isRailPinned(id) ? others : [...others, id] });
 }
 
 // ─── Palettes ───────────────────────────────────────────────────────────────────
@@ -670,6 +748,9 @@ function themeSheets() {
 /** Settles once the newest theme's stylesheets loaded (or failed to). */
 let sheetsLoaded = Promise.resolve();
 
+/** Whether the newest theme's stylesheet is the only one in the page. */
+const sheetsSettled = () => document.querySelectorAll("style[data-urls]").length <= 1;
+
 /**
  * Put a theme's stylesheets in the theme layer: the new ones load beside the old, which go once they did, so nothing
  * shows the app without a theme between two. The element holding them is `#pocket-theme`, as index.html names the one
@@ -708,14 +789,51 @@ function loadSheets(urls) {
     }
 
     sheetsLoaded = new Promise((resolve) => {
-        next.addEventListener("load", resolve, { once: true });
-        next.addEventListener("error", resolve, { once: true });
-        // A server that does not answer: show what there is.
-        setTimeout(resolve, 4000);
-    }).then(() => {
-        old();
-        // What reads where things are laid out (`useSide`) looks again.
-        document.dispatchEvent(new Event("pocket:theme"));
+        let settled = false;
+        let late = false;
+
+        const update = () => {
+            old();
+            // What reads where things are laid out (`useSide`) looks again.
+            document.dispatchEvent(new Event("pocket:theme"));
+        };
+
+        const cleanup = () => {
+            clearTimeout(timer);
+            next.removeEventListener("load", real);
+            next.removeEventListener("error", real);
+        };
+
+        const real = () => {
+            if (!settled) {
+                settled = true;
+                cleanup();
+                update();
+                resolve();
+            } else if (late) {
+                late = false;
+                cleanup();
+
+                if (next === document.getElementById("pocket-theme")) {
+                    update();
+                }
+            }
+        };
+
+        // A server that does not answer: show what there is, and let a late load update it again.
+        const timer = setTimeout(() => {
+            if (settled) {
+                return;
+            }
+
+            settled = true;
+            late = true;
+            update();
+            resolve();
+        }, 4000);
+
+        next.addEventListener("load", real);
+        next.addEventListener("error", real);
     });
     document.head.append(next);
 
@@ -865,6 +983,105 @@ export function motionLevel() {
 
 const reducedMotion = () => motionLevel() === "reduced";
 
+let previewing = null;
+
+/** The `--o-bg` of the palette on show: the preview's while previewing, else this browser's colors. */
+function paletteBackground() {
+    const id = previewing ?? prefs().theme;
+    const palette = paletteKnown(id) ? paletteOf(id) : null;
+
+    if (palette) {
+        return themeVars(palette)["--o-bg"];
+    }
+
+    const cached = readJson(CACHE, null);
+    const half = cached?.pair?.[lightQuery.matches ? "light" : "dark"];
+
+    return half?.palette?.["--o-bg"] ?? cached?.palette?.["--o-bg"];
+}
+
+/** Keep the browser's theme-color and color-scheme tags in step with the resolved background and mode. */
+function syncBrowserTheme(fallback) {
+    const root = document.documentElement;
+    const resolved = getComputedStyle(root).getPropertyValue("--bg").trim();
+    const color = resolved || fallback;
+
+    if (color) {
+        document.querySelector('meta[name="theme-color"]')?.setAttribute("content", color);
+    }
+
+    document
+        .querySelector('meta[name="color-scheme"]')
+        ?.setAttribute("content", root.dataset.mode || "dark");
+
+    return resolved;
+}
+
+/** Whether the cached colors belong to this tab's palette, look, palette values, and stylesheets. */
+function cacheIsOurs(cached) {
+    const palette = paletteKnown(prefs().theme) ? paletteOf() : null;
+    const colors = palette?.id ?? prefs().theme;
+    const lookNow = themesListed() ? lookOf() : null;
+    const look = themesListed() ? (lookNow?.id ?? BASE_LOOK) : (cached.attrs?.theme ?? BASE_LOOK);
+    const pairVars = cached.pair?.[lightQuery.matches ? "light" : "dark"]?.palette;
+    const vars = palette ? themeVars(palette) : (pairVars ?? cached.palette);
+    const css = themesListed() ? (lookNow?.css ?? []) : (cached.css ?? []);
+    const sameVars =
+        JSON.stringify(cached.palette) === JSON.stringify(vars) ||
+        (pairVars !== undefined && JSON.stringify(pairVars) === JSON.stringify(vars));
+
+    return (
+        cached.attrs?.colors === colors &&
+        cached.attrs?.theme === look &&
+        sameVars &&
+        JSON.stringify(cached.css ?? []) === JSON.stringify(css)
+    );
+}
+
+/** Remember the color the page resolved to, so the next first paint starts with it. */
+function rememberColor(resolved) {
+    const cached = readJson(CACHE, null);
+
+    if (!cached || typeof cached !== "object" || !cacheIsOurs(cached)) {
+        return;
+    }
+
+    const mode = document.documentElement.dataset.mode === "light" ? "light" : "dark";
+    const half = cached.pair?.[mode];
+
+    if (half) {
+        if (half.color === resolved && cached.color === resolved) {
+            return;
+        }
+
+        half.color = resolved;
+        cached.color = resolved;
+    } else {
+        if (cached.color === resolved) {
+            return;
+        }
+
+        cached.color = resolved;
+    }
+
+    localStorage.setItem(CACHE, JSON.stringify(cached));
+}
+
+document.addEventListener("pocket:theme", () => {
+    const fallback = paletteBackground();
+    const resolved = syncBrowserTheme(fallback);
+
+    if (previewing !== null || safeMode() || !sheetsSettled()) {
+        return;
+    }
+
+    const color = resolved || fallback;
+
+    if (color) {
+        rememberColor(color);
+    }
+});
+
 /** Put the current look on the page: variables, mode, and the switches style.css reads from data attributes. */
 let markdownLook;
 let lookRevision = 0;
@@ -878,11 +1095,14 @@ export function apply() {
     const cached = readJson(CACHE, {});
     // Colors of a theme folder before the server listed them: keep what index.html put on the page from the cache.
     const palette = paletteKnown(p.theme) ? paletteOf() : null;
+    const systemMode = lightQuery.matches ? "light" : "dark";
+    // A pair before the list: the half the system asks for, as index.html painted from the cache.
+    const pairHalf = palette || !cached.pair ? null : cached.pair[systemMode];
     const vars = palette
         ? themeVars(palette)
-        : (cached.palette ?? themeVars(paletteOf(DEFAULT_COLORS)));
+        : (pairHalf?.palette ?? cached.palette ?? themeVars(paletteOf(DEFAULT_COLORS)));
 
-    if (palette) {
+    if (palette || pairHalf) {
         setPalette(vars);
     }
 
@@ -922,13 +1142,13 @@ export function apply() {
     }
 
     const attrs = {
-        mode: palette ? modeOf(palette) : (cached.attrs?.mode ?? "dark"),
+        mode: palette ? modeOf(palette) : pairHalf ? systemMode : (cached.attrs?.mode ?? "dark"),
         // Before the list, the theme index.html painted from the cache stays named, as its stylesheets stay.
         theme: sheets === null ? (cached.attrs?.theme ?? BASE_LOOK) : (lookOf()?.id ?? BASE_LOOK),
         colors: palette?.id ?? cached.attrs?.colors ?? p.theme,
         tiling: p.tiling ? "on" : "off",
         motion: motionLevel(),
-        rail: p.sidebar === "rail" ? "on" : "off",
+        rail: p.sidebar === "rail" || LIST_OVER.matches ? "on" : "off",
         density: p.density,
         width: WIDTHS[p.width] ? p.width : "comfortable",
     };
@@ -948,20 +1168,41 @@ export function apply() {
         queueMicrotask(() => store.set({}));
     }
 
+    previewing = null;
     Object.assign(root.dataset, attrs);
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", vars["--o-bg"]);
-    document.querySelector('meta[name="color-scheme"]')?.setAttribute("content", attrs.mode);
+
+    const resolvedBg = syncBrowserTheme(vars["--o-bg"]);
+
     applyIcons(vars);
     // In safe mode, or before the list, the theme's stylesheets stay as the cache has them, for the next load.
     const css = sheets === null || safeMode() ? (cached.css ?? []) : sheets;
     const fonts = sheets === null || safeMode() ? (cached.fonts ?? []) : (lookOf()?.fonts ?? []);
+    const settled = !safeMode() && sheetsSettled();
+    const cachedColor = settled && resolvedBg ? resolvedBg : vars["--o-bg"];
     // A pair of palettes: both halves, so the first paint takes the one the system's light or dark asks for.
+    const sameLook =
+        cached.attrs?.theme === attrs.theme &&
+        cached.attrs?.colors === attrs.colors &&
+        JSON.stringify(cached.css ?? []) === JSON.stringify(css);
     const pair = palette?.pair
         ? Object.fromEntries(
               ["dark", "light"].map((half) => {
                   const each = themeVars(paletteOf(`${palette.id}@${half}`));
+                  const saved = cached.pair?.[half];
+                  const keep =
+                      sameLook &&
+                      JSON.stringify(saved?.palette) === JSON.stringify(each) &&
+                      typeof saved?.color === "string"
+                          ? saved.color
+                          : null;
+                  const halfColor =
+                      settled && half === attrs.mode && resolvedBg
+                          ? resolvedBg
+                          : half !== attrs.mode && keep
+                            ? keep
+                            : each["--o-bg"];
 
-                  return [half, { palette: each, color: each["--o-bg"] }];
+                  return [half, { palette: each, color: halfColor }];
               }),
           )
         : palette
@@ -974,7 +1215,7 @@ export function apply() {
             palette: vars,
             vars: inline,
             attrs,
-            color: vars["--o-bg"],
+            color: cachedColor,
             css,
             fonts,
             ...(pair ? { pair } : {}),
@@ -1044,8 +1285,6 @@ export function chooseTheme(id, event) {
 }
 
 /** Look at a theme without choosing it, as the launcher does while arrowing through themes. null goes back. */
-let previewing = null;
-
 export function preview(id) {
     if (id === previewing) {
         return;
@@ -1053,9 +1292,15 @@ export function preview(id) {
 
     previewing = id;
     const palette = id === null ? paletteOf() : paletteOf(id);
+    const paletteVars = themeVars(palette);
 
-    setPalette(themeVars(palette));
+    setPalette(paletteVars);
     document.documentElement.dataset.mode = modeOf(palette);
+    const resolved = syncBrowserTheme(paletteVars["--o-bg"]);
+
+    if (id === null && !safeMode() && sheetsSettled()) {
+        rememberColor(resolved || paletteVars["--o-bg"]);
+    }
 }
 
 // ─── Follow desktop ─────────────────────────────────────────────────────────────
@@ -1111,17 +1356,31 @@ export function startTheme() {
     started = true;
     reduceQuery.addEventListener?.("change", apply);
     lightQuery.addEventListener?.("change", apply);
+    LIST_OVER.addEventListener("change", apply);
     onSafeModeEnd(apply);
     // The server's list of theme folders came or changed (a theme's new version, or one that went), or the owner's
-    // default did.
+    // default did; or the server said who this is, and so how their windows start.
     let list = store.state.themeList;
-    let fallback = JSON.stringify(ownerDefault());
+    const defaults = (state) =>
+        JSON.stringify([ownerDefault(state), state.me?.id, state.me?.tilingOff]);
+    let fallback = defaults(store.state);
 
     store.subscribe((state) => {
-        const next = JSON.stringify(ownerDefault(state));
+        if (state.me && unnamed !== undefined) {
+            const { tiling, of } = unnamed;
 
-        if (state.server && localStorage.getItem(DEFAULT_CACHE) !== next) {
-            localStorage.setItem(DEFAULT_CACHE, next);
+            unnamed = undefined;
+
+            if (state.me.id === of) {
+                setPrefs({ tiling });
+            }
+        }
+
+        const owners = JSON.stringify(ownerDefault(state));
+        const next = defaults(state);
+
+        if (state.server && localStorage.getItem(DEFAULT_CACHE) !== owners) {
+            localStorage.setItem(DEFAULT_CACHE, owners);
         }
 
         if (next !== fallback) {

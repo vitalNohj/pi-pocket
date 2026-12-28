@@ -288,7 +288,7 @@ test("PiP's tool results hide core's secrets too", async () => {
     assertHidden(transcript, S.apiKey, S.newApiKey, app.config.ownerToken, S.previewSecret);
 });
 
-test("Lancet Guard blocks each way to read a file core keeps secrets in, without its package, model, or settings", () => {
+test("Lancet Guard blocks each way to read a file core keeps secrets in, without its package, model, or settings", async () => {
     const blocked = (tool: string, args: Record<string, unknown>, cwd = work) =>
         app.secrets.blocked(tool, args, cwd);
     const config = join(dataDir, "config.json");
@@ -334,7 +334,7 @@ test("Lancet Guard blocks each way to read a file core keeps secrets in, without
     ];
 
     for (const [tool, args, cwd] of cases) {
-        const why = blocked(tool, args, cwd);
+        const why = await blocked(tool, args, cwd);
 
         assert.ok(why !== undefined, `${tool} ${JSON.stringify(args)} is blocked`);
         // The reason names the file, never what it holds.
@@ -342,7 +342,7 @@ test("Lancet Guard blocks each way to read a file core keeps secrets in, without
     }
 });
 
-test("ordinary work goes on: other files, a project's config.json, templates, and the environment", () => {
+test("ordinary work goes on: other files, a project's config.json, templates, and the environment", async () => {
     const allowed = (tool: string, args: Record<string, unknown>, cwd = work) =>
         app.secrets.blocked(tool, args, cwd);
 
@@ -366,24 +366,28 @@ test("ordinary work goes on: other files, a project's config.json, templates, an
     ];
 
     for (const [tool, args, cwd] of cases) {
-        assert.equal(allowed(tool, args, cwd), undefined, `${tool} ${JSON.stringify(args)} runs`);
+        assert.equal(
+            await allowed(tool, args, cwd),
+            undefined,
+            `${tool} ${JSON.stringify(args)} runs`,
+        );
     }
 
     assert.ok(isEnvFile(".env") && isEnvFile(".env.production") && isEnvFile(".plane.env"));
     assert.ok(!isEnvFile(".env.example") && !isEnvFile("environment.ts") && !isEnvFile("env"));
 });
 
-test("a word that cannot be a path (too long, under a file) is not a secret's file, and the call goes on", () => {
+test("a word that cannot be a path (too long, under a file) is not a secret's file, and the call goes on", async () => {
     for (const command of [
         `curl -H "Authorization: Bearer ${"a".repeat(400)}" https://example.com`,
         `ls ${import.meta.filename}/x`,
     ]) {
         // ENAMETOOLONG and ENOTDIR threw out of the rule: the call failed with a raw fs error.
-        assert.equal(app.secrets.blocked("bash", { command }, work), undefined);
+        assert.equal(await app.secrets.blocked("bash", { command }, work), undefined);
     }
 });
 
-test("a glob of every file, a name as text, and a write to .env are not reads of a secret", () => {
+test("a glob of every file, a name as text, and a write to .env are not reads of a secret", async () => {
     for (const command of [
         "ls *",
         "du -sh *",
@@ -395,7 +399,7 @@ test("a glob of every file, a name as text, and a write to .env are not reads of
         "tar --exclude=.env -czf out.tgz .",
         "cat > .env <<EOF\nA=1\nEOF",
     ]) {
-        assert.equal(app.secrets.blocked("bash", { command }, work), undefined, command);
+        assert.equal(await app.secrets.blocked("bash", { command }, work), undefined, command);
     }
 
     for (const command of [
@@ -407,16 +411,16 @@ test("a glob of every file, a name as text, and a write to .env are not reads of
         "sed -e p .env",
         "bash <<EOF\ncat .env\nEOF",
     ]) {
-        assert.ok(app.secrets.blocked("bash", { command }, work) !== undefined, command);
+        assert.ok((await app.secrets.blocked("bash", { command }, work)) !== undefined, command);
     }
 });
 
-test("a long command is judged at once: each word is not checked again for each folder it names", (t) => {
+test("a long command is judged at once: each word is not checked again for each folder it names", async (t) => {
     const words = Array.from({ length: 1000 }, (_, at) => `${join(work, `missing${at}`)} rel${at}`);
     const files = t.mock.method(app.secrets, "files");
 
     assert.equal(
-        app.secrets.blocked("bash", { command: `ls ${words.join(" ")}` }, work),
+        await app.secrets.blocked("bash", { command: `ls ${words.join(" ")}` }, work),
         undefined,
     );
     assert.equal(files.mock.callCount(), 1, "collect protected files once for the command");
@@ -442,7 +446,7 @@ test("a long command is judged at once: each word is not checked again for each 
     };
 
     try {
-        verdict = app.secrets.blocked(
+        verdict = await app.secrets.blocked(
             "bash",
             { command: `ls ${folders.join(" ")}; node -e '${code.join("\n")}'` },
             work,
@@ -458,7 +462,7 @@ test("a long command is judged at once: each word is not checked again for each 
     assert.ok(checked <= bound, `${checked} named folder checks, expected at most ${bound}`);
 });
 
-test("with home in the data folder (as an installation's service has), ~ and $HOME name core's files", () => {
+test("with home in the data folder (as an installation's service has), ~ and $HOME name core's files", async () => {
     const home = process.env.HOME;
 
     process.env.HOME = dataDir;
@@ -470,11 +474,16 @@ test("with home in the data folder (as an installation's service has), ~ and $HO
             "cat ${HOME}/preview-secret",
             "ls ~/x.vault",
         ]) {
-            assert.ok(app.secrets.blocked("bash", { command }, work) !== undefined, command);
+            assert.ok(
+                (await app.secrets.blocked("bash", { command }, work)) !== undefined,
+                command,
+            );
         }
 
-        assert.ok(app.secrets.blocked("read", { path: "~/config.json" }, work) !== undefined);
-        assert.equal(app.secrets.blocked("bash", { command: "ls ~" }, work), undefined);
+        assert.ok(
+            (await app.secrets.blocked("read", { path: "~/config.json" }, work)) !== undefined,
+        );
+        assert.equal(await app.secrets.blocked("bash", { command: "ls ~" }, work), undefined);
     } finally {
         process.env.HOME = home;
     }

@@ -22,7 +22,7 @@ import {
     viewSynced,
 } from "./store.js";
 import { motionLevel, prefs } from "./theme.js";
-import { itemsOf, rowsBefore, says, STOPPED } from "./turns.js";
+import { itemsOf, loadedSkills, rowsBefore, says, STOPPED } from "./turns.js";
 import { Boot, html, Icon, shortPath, Spinner, usePresence } from "./ui.js";
 import { agentsKey, COARSE, Memo, settle } from "./transcript-shared.js";
 import { ApprovalCard, pendingLabel } from "./transcript-approvals.js";
@@ -41,10 +41,13 @@ import { firstNear, nearSpacer } from "./near-rows.js";
 import { sendStatus } from "./outbox.js";
 import { noteTabPlace, scheduleAheadIdle, viewReadAhead } from "./store.js";
 import { BASE_LOOK } from "./theme.js";
+import { workspaceOf, workspacesOn } from "./workspaces.js";
 export { LESSON_CARDS } from "./transcript-activity.js";
 
 function EmptyHint({ view }) {
     const { conversation, agent } = view;
+    const session = store.state.sessions.find((each) => each.id === conversation.id);
+    const workspace = workspacesOn() && session ? workspaceOf(session) : undefined;
     const path = shortPath(agent?.cwd ?? conversation.cwd, store.state.server?.home);
 
     return html`<div class="empty hint">
@@ -52,7 +55,11 @@ function EmptyHint({ view }) {
         ${
             conversation.kind !== "session" || !path
                 ? html`<p>No messages yet.</p>`
-                : html`<h2>Session in <bdi>${nameOf(path)}</bdi></h2>
+                : html`<h2>
+                        Session in${" "}
+                        <bdi>${workspace?.name ?? nameOf(path)}</bdi>
+                    </h2>
+                    ${workspace && html`<p class="workspace-where"><bdi>${path}</bdi></p>`}
                     ${
                         store.state.me &&
                         canSteer() &&
@@ -422,12 +429,18 @@ function Items({ items, skip = 0, results, slots, approvals, busy, past = false,
         }
     });
 
+    const seenSkills = new Set();
+
     return items.flatMap((item, index) => {
         if (index < skip) {
             return [];
         }
 
         if (item.type === "row") {
+            if (item.entry.kind === "user") {
+                seenSkills.clear();
+            }
+
             return html`<${Memo} key=${item.key} deps=${rowDeps(item.entry)}>
                 <${EntryView} entry=${item.entry} />
             <//>`;
@@ -485,7 +498,17 @@ function Items({ items, skip = 0, results, slots, approvals, busy, past = false,
         // When what came before it was stored: a group still streaming began about then, also before a reload.
         const before = items[index - 1];
         const after = before?.entry?.at ?? before?.step?.entry?.at;
+        const skills = [];
+
+        for (const name of loadedSkills([...item.before, ...item.steps], results, slots)) {
+            if (!seenSkills.has(name)) {
+                seenSkills.add(name);
+                skills.push(name);
+            }
+        }
+
         const deps = [
+            skills.join(),
             item.steps.length,
             item.before.length,
             item.before[0]?.block,
@@ -521,6 +544,7 @@ function Items({ items, skip = 0, results, slots, approvals, busy, past = false,
         const group = html`<${Memo} key=${item.key} deps=${deps}>
             <${ActivityGroup}
                 item=${item}
+                skills=${skills}
                 live=${live}
                 newest=${newest}
                 after=${after}
