@@ -5587,3 +5587,46 @@ test(
         }
     },
 );
+
+test(
+    "edits of elements whose selectors are too long to keep whole are each reverted",
+    { skip: findBrowser() === undefined, timeout: 30_000 },
+    async () => {
+        const id = "long-ids";
+        const path = "c/" + session + "/render/sessions";
+        const long = "x".repeat(600);
+        const content = `<!doctype html><body><p data-pid="p1" id="${long}1">First</p><p data-pid="p2" id="${long}2">Second</p></body>`;
+
+        await publishDesign(app, session, { id, title: "Long ids", content });
+        const created = await call("owner", path, { id, viewport: "mobile" });
+
+        assert.equal(created.status, 200);
+        const sid = path + "/" + created.data!.sessionId;
+
+        const edit = async (body: Record<string, unknown>) => {
+            const answer = await call("owner", sid + "/commands", { type: "edit-text", ...body });
+
+            assert.equal(answer.status, 200);
+
+            return answer.data!.result;
+        };
+
+        const editBoth = async () => {
+            await edit({ pid: "p1", text: "Changed" });
+            await edit({ pid: "p2", text: "Changed too" });
+        };
+
+        const texts = (result: any) => result.items.map((item: any) => item.after);
+
+        try {
+            await edit({ enabled: true });
+            await editBoth();
+            assert.deepEqual(texts(await edit({ pid: "p1", revert: true })), ["First"]);
+            assert.deepEqual(texts(await edit({ pid: "p2", revert: true })), ["Second"]);
+            await editBoth();
+            assert.deepEqual(texts(await edit({ revert: true })), ["Second", "First"]);
+        } finally {
+            await call("owner", sid, undefined, "DELETE");
+        }
+    },
+);

@@ -466,7 +466,8 @@ test("what an earlier server left is gone before work goes on", async (t) => {
 });
 
 test("a program of a person whose command line looks like an agent's process is not ended", async (t) => {
-    const data = join(root, "own-sweep");
+    const data = join(root, "own sweep");
+    const worker = join(import.meta.dirname, "..", "src", "server", "agent-worker.ts");
     const log: string[] = [];
     const script = join(root, "notes", "agent-worker.ts");
     const wait = "setTimeout(() => {}, 60000);\n";
@@ -477,7 +478,13 @@ test("a program of a person whose command line looks like an agent's process is 
     const others = [
         ["-e", wait, "notes/agent-worker.ts", data],
         ["--disable-warning=ExperimentalWarning", script, data],
-    ].map((args) => childProcess.spawn(process.execPath, args, { stdio: "ignore" }));
+        // One argument more, which a list of processes does not show.
+        ["--disable-warning=ExperimentalWarning", worker, ...data.split(" ")],
+        // An older version started it.
+        ["--disable-warning=ExperimentalWarning", worker, data],
+    ].map((args) =>
+        childProcess.spawn(process.execPath, args, { stdio: ["pipe", "ignore", "ignore"] }),
+    );
 
     t.after(() => others.forEach((other) => other.kill("SIGKILL")));
     await Promise.all(others.map((other) => once(other, "spawn")));
@@ -485,7 +492,7 @@ test("a program of a person whose command line looks like an agent's process is 
     assert.deepEqual(log, []);
     assert.deepEqual(
         others.map((other) => alive(other.pid!)),
-        [true, true],
+        [true, true, true, true],
     );
 });
 

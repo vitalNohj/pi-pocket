@@ -846,6 +846,7 @@ export class RenderSession {
     #pins: OverlayPinSpec[] = [];
     #hoverRef: OverlayRef | null = null;
     #pickedRef: OverlayRef | null = null;
+    /** By the edit's own id: two elements can have the same selector once it is cut. */
     #textOverrides = new Map<
         string,
         { selector: string; pid?: string; originalText: string; currentText: string }
@@ -2600,7 +2601,7 @@ export class RenderSession {
                 }
 
                 const outcome = await revertTextEditInPage(this.#handle.page, {
-                    selector: entry.selector,
+                    editId: key,
                 });
 
                 if (!outcome.held) {
@@ -2664,10 +2665,11 @@ export class RenderSession {
             );
         }
 
-        const alreadyEdited =
-            (selector !== undefined && this.#textOverrides.has(selector)) ||
-            (pid !== undefined &&
-                [...this.#textOverrides.values()].some((entry) => entry.pid === pid));
+        const alreadyEdited = [...this.#textOverrides.values()].some(
+            (entry) =>
+                (selector !== undefined && entry.selector === selector) ||
+                (pid !== undefined && entry.pid === pid),
+        );
 
         this.#unpublishedMutation = true;
         const edited = await applyTextEditInPage(this.#handle.page, {
@@ -2687,7 +2689,7 @@ export class RenderSession {
             throw this.#web.error(400, "Target element is not an editable text block.");
         }
 
-        const key = edited.target.selector;
+        const key = edited.editId;
         const existingOverride = this.#textOverrides.get(key);
 
         if (existingOverride === undefined) {

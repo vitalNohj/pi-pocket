@@ -1,5 +1,6 @@
 /** Starts Pi Pocket's own code in another process: the helpers that read folders, and the processes of agents. */
 import { type ChildProcess, spawn, type SpawnOptions } from "node:child_process";
+import { createHash } from "node:crypto";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { APP_ROOT } from "./config.ts";
@@ -22,6 +23,15 @@ const argsOf = (file: URL, args: readonly string[]) => [
     fileURLToPath(file),
     ...args,
 ];
+
+/**
+ * A last argument that only a process of Pi Pocket's has, to know it by later. A list of processes does not say where
+ * an argument ends, so it is made of the whole list of them: other arguments that read the same give another one.
+ */
+export const ownMark = (file: URL, args: readonly string[]): string =>
+    `pi-pocket-${createHash("sha256")
+        .update(JSON.stringify([process.execPath, ...argsOf(file, args)]))
+        .digest("hex")}`;
 
 /** The whole command line of a process that `startOwnProcess` starts, as a list of processes shows it, without quotes. */
 export const ownCommand = (file: URL, args: readonly string[]): string =>

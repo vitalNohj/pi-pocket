@@ -5,7 +5,7 @@
  * - `edit-text` plain-text live override & revert (never `innerHTML`, never mutates stored artifacts)
  * - Design-only page bridge shim (`parent.postMessage` <-> `Runtime.addBinding`) for HTML Run state & follow-ups
  */
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
     cleanPoint,
     type DesignTarget,
@@ -55,6 +55,8 @@ export interface GotoDomResult {
 
 export interface EditTextDomResult {
     status: "ok" | "not_found" | "not_editable";
+    /** What a revert knows the edited element by: the same for each edit of it. */
+    editId: string;
     target: DesignTarget | null;
     textBlock: DesignTextBlock | null;
     before: string;
@@ -582,25 +584,23 @@ ${DOM_HELPERS_SOURCE}
     const originalText = String(el.textContent ?? "");
     const before = squash(originalText);
 
-    // What a revert puts back, and the selectors that the edits of it were known by. The page cannot see it: it is in
-    // this world's own globals, which go with the document.
+    // What a revert puts back, by the element. The page cannot see it: it is in this world's own globals, which go with
+    // the document.
     const edits = (globalThis.pocketEdits ??= new Map());
 
     if (!edits.has(el)) {
-        edits.set(el, { nodes: [...el.childNodes], selectors: new Set() });
+        edits.set(el, { id: input.newId, nodes: [...el.childNodes] });
     }
 
     // Plain-text update only — never innerHTML.
     el.textContent = input.text;
 
     const after = squash(el.textContent);
-    const target = targetOf(el);
-
-    edits.get(el).selectors.add(target.selector);
 
     return {
         status: "ok",
-        target,
+        editId: edits.get(el).id,
+        target: targetOf(el),
         textBlock: textBlockOf(el),
         before,
         after,
@@ -613,9 +613,9 @@ const REVERT_TEXT_SCRIPT = String.raw`((input) => {
     "use strict";
 ${DOM_HELPERS_SOURCE}
 
-    // The element itself: another one can have its selector or its pid now.
+    // The element itself: another one can have its selector or its pid now, and a long selector is cut on its way.
     const edits = globalThis.pocketEdits ?? new Map();
-    const [el, edit] = [...edits].find(([, each]) => each.selectors.has(input.selector)) ?? [];
+    const [el, edit] = [...edits].find(([, each]) => each.id === input.editId) ?? [];
     // An edit around it took it out of the page, and gives it back when it is reverted itself.
     const held =
         el !== undefined &&
@@ -1077,12 +1077,15 @@ export async function applyTextEditInPage(
     page: DesignPage,
     input: { selector?: string; pid?: string; text: string; alreadyEdited: boolean },
 ): Promise<EditTextDomResult> {
-    const raw = (await page.evaluateIsolated(`(${EDIT_TEXT_SCRIPT})(${JSON.stringify(input)})`)) as
-        Record<string, unknown> | undefined;
+    const newId = randomUUID();
+    const raw = (await page.evaluateIsolated(
+        `(${EDIT_TEXT_SCRIPT})(${JSON.stringify({ ...input, newId })})`,
+    )) as Record<string, unknown> | undefined;
 
     if (typeof raw !== "object" || raw === null) {
         return {
             status: "not_found",
+            editId: newId,
             target: null,
             textBlock: null,
             before: "",
@@ -1096,6 +1099,7 @@ export async function applyTextEditInPage(
 
     return {
         status,
+        editId: typeof raw.editId === "string" ? raw.editId : newId,
         target: sanitizeTarget(raw.target),
         textBlock: sanitizeTextBlock(raw.textBlock),
         before: typeof raw.before === "string" ? raw.before.slice(0, 2000) : "",
@@ -1107,7 +1111,7 @@ export async function applyTextEditInPage(
 
 export async function revertTextEditInPage(
     page: DesignPage,
-    input: { selector: string },
+    input: { editId: string },
 ): Promise<RevertTextDomResult> {
     const raw = (await page.evaluateIsolated(
         `(${REVERT_TEXT_SCRIPT})(${JSON.stringify(input)})`,
