@@ -1536,19 +1536,21 @@ export class SessionCleanup {
         let why: string | undefined;
 
         for (const each of app.conversationsOf(id)) {
-            authorize();
-            const tasks = await app.background.list(each);
+            // The stop checks each task afresh. Reading its record does not need the runner.
+            const tasks = (await app.harness.snapshot(BackgroundDoc, each, context))?.items ?? {};
+            const ids = Object.keys(tasks);
 
-            taskIds.set(
-                each,
-                tasks.map((task) => task.id),
-            );
+            if (ids.length === 0) {
+                continue;
+            }
 
-            for (const task of tasks) {
+            taskIds.set(each, ids);
+
+            for (const task of ids) {
                 authorize();
 
                 try {
-                    const stopped = await app.background.stop(each, task.id, "pi", authorize);
+                    const stopped = await app.background.stop(each, task, "pi", authorize);
 
                     if (
                         stopped !== undefined &&
@@ -1585,6 +1587,7 @@ export class SessionCleanup {
         }
 
         if (worktree !== undefined) {
+            authorize();
             await app.commands.removeWorktree(id, user, false, {
                 expected: worktree,
                 check: authorize,
@@ -1636,6 +1639,21 @@ export class SessionCleanup {
 
         let worktreeAccess: FolderAccess | undefined = localAccess;
 
+        const requireRunnerOnline = () => {
+            if (runner === undefined) {
+                return;
+            }
+
+            const link = app.runners.link(runner);
+
+            if (!link.online) {
+                throw new HttpError(
+                    409,
+                    `${link.name} is offline. Start its runner, then try again.`,
+                );
+            }
+        };
+
         if (runner !== undefined) {
             const authorize = () => {
                 this.#requireCharge(this.#user(user.id), [id]);
@@ -1677,17 +1695,9 @@ export class SessionCleanup {
                     throw new HttpError(409, "The session worktree changed during cleanup.");
                 }
 
-                const link = app.runners.link(runner);
-
                 await this.#clearThere(id, user, worktree, () => {
                     authorize();
-
-                    if (!link.online) {
-                        throw new HttpError(
-                            409,
-                            `${link.name} is offline. Start its runner, then try again.`,
-                        );
-                    }
+                    requireRunnerOnline();
                 });
 
                 if (worktree !== undefined) {
@@ -1745,12 +1755,17 @@ export class SessionCleanup {
             // the worktree stays, and the oldest of them owns it from now on, in this same commit, so a stop never
             // leaves it with no owner or with two. The last of them to go removes it.
             const own = meta.worktree;
-            const sharers =
-                own === undefined ||
-                worktreeAccess === undefined ||
-                (clean === undefined && plan.worktree?.state !== "shared")
-                    ? []
-                    : await this.#sharers(sessions.items, own, numbers, runner, worktreeAccess);
+            let sharers: [string, SessionMeta][] = [];
+
+            if (
+                own !== undefined &&
+                worktreeAccess !== undefined &&
+                (clean !== undefined || plan.worktree?.state === "shared")
+            ) {
+                requireRunnerOnline();
+                sharers = await this.#sharers(sessions.items, own, numbers, runner, worktreeAccess);
+            }
+
             // An heir is on the worktree's computer, and has no worktree of its own or one being released.
             const heir = sharers.find(
                 ([, other]) => other.runner === runner && canInheritWorktree(other),
