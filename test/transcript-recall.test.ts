@@ -811,6 +811,7 @@ test("recall looks up a recent input without paging through all submissions", as
 test("recall retries input attribution past 10,000 newer submissions without returning unverified text", async (t) => {
     const { app, id } = await recallSession(openApps, "recall-input-beyond-scan");
     const input = await app.harness.commit(async (tx) => {
+        const older = await tx.appendEntry(id, assistantTurn("OLDER_VERIFIED_ASSISTANT"));
         const same = await tx.appendEntry(id, userTurn("DEEP_SAME_PROVIDER"));
         const other = await tx.appendEntry(id, userTurn("DEEP_OTHER_PROVIDER"));
         const unanswered = await tx.appendEntry(id, userTurn("DEEP_UNANSWERED"));
@@ -826,6 +827,7 @@ test("recall retries input attribution past 10,000 newer submissions without ret
         await recordAnswer(app, tx, id, sameAnswer.id, filler.id);
 
         return {
+            older: Number(older.id),
             same: Number(same.id),
             other: Number(other.id),
             unanswered: Number(unanswered.id),
@@ -905,13 +907,11 @@ test("recall retries input attribution past 10,000 newer submissions without ret
 
     assert.deepEqual(firstSearch.details.hits, []);
     assert.match(firstSearch.text, /attribution is incomplete.*retry/i);
+    assert.equal(firstSearch.details.providerAttributionIncomplete, true);
+    assert.equal(firstSearch.details.nextBeforeEntryId, undefined);
     const retriedSearch = await app.transcriptRecall.search(
         id,
-        {
-            ...args,
-            beforeEntryId: firstSearch.details.nextBeforeEntryId!,
-            snapshotEntryId: firstSearch.details.snapshotEntryId!,
-        },
+        { ...args, snapshotEntryId: firstSearch.details.snapshotEntryId! },
         { turnKey: "deep-search-retry" },
     );
 
@@ -919,6 +919,20 @@ test("recall retries input attribution past 10,000 newer submissions without ret
         retriedSearch.details.hits.map((hit) => hit.entryId),
         [input.same],
     );
+
+    const verified = await app.transcriptRecall.search(
+        id,
+        { query: "OLDER_VERIFIED_ASSISTANT", beforeEntryId: input.unanswered + 1 },
+        { turnKey: "deep-search-older-verified" },
+    );
+
+    assert.deepEqual(
+        verified.details.hits.map((hit) => hit.entryId),
+        [input.older],
+    );
+    assert.equal(verified.details.providerAttributionIncomplete, true);
+    assert.match(verified.text, /retry with transcript_read/i);
+    assert.doesNotMatch(verified.text, /DEEP_(SAME_PROVIDER|OTHER_PROVIDER|UNANSWERED)/);
 });
 
 test("with crossProviderRecall turned off, a provider switch withholds earlier-provider turns until it is on again", async () => {

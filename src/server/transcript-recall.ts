@@ -1317,6 +1317,7 @@ export class TranscriptRecall {
             let cursor = saved ?? scan.cursor;
             let complete = scan.complete;
             let answer = scan.answers.get(entry.id);
+            let advanced = false;
 
             // A resumed seek is only for this input. It must not advance the shared scan.
             while (answer === undefined && !complete && remaining > 0) {
@@ -1344,6 +1345,7 @@ export class TranscriptRecall {
                 }
 
                 remaining -= page.items.length;
+                advanced = true;
                 cursor = page.next;
                 complete = cursor === undefined;
 
@@ -1357,7 +1359,7 @@ export class TranscriptRecall {
 
             // A concurrent request or module disable can supersede the cursor read above.
             if (this.#epoch === epoch && this.#inputAttributionCursors.get(key) === saved) {
-                if (pending && cursor !== undefined) {
+                if (pending && advanced && cursor !== undefined) {
                     this.#inputAttributionCursors.set(key, cursor);
 
                     if (this.#inputAttributionCursors.size > MAX_INPUT_ATTRIBUTION_CURSORS) {
@@ -1365,7 +1367,7 @@ export class TranscriptRecall {
                             this.#inputAttributionCursors.keys().next().value!,
                         );
                     }
-                } else {
+                } else if (!pending) {
                     this.#inputAttributionCursors.delete(key);
                 }
             }
@@ -2067,7 +2069,6 @@ export class TranscriptRecall {
             beforeEntryId === undefined ? pageCeiling : Math.min(pageCeiling, beforeEntryId - 1);
 
         const initialProvider = (await this.#app.agentState(id))?.model?.provider;
-        const initialCrossProvider = this.crossProviderEnabled();
         const providerFor = this.#providerResolver(
             id,
             indexResult.state.providers,
@@ -2139,16 +2140,6 @@ export class TranscriptRecall {
 
                     if (normalized !== undefined) {
                         scannedCandidates.push(normalized);
-
-                        if (
-                            !initialCrossProvider &&
-                            normalized.providerAttributionIncomplete === true &&
-                            (role === "all" || role === normalized.role)
-                        ) {
-                            stop = true;
-                            truncatedByScan = true;
-                            break;
-                        }
                     }
                 }
 
@@ -2207,8 +2198,9 @@ export class TranscriptRecall {
                 normalized.providerAttributionIncomplete === true &&
                 (role === "all" || role === normalized.role)
             ) {
-                pendingEntryId = normalized.entryId;
-                break;
+                // Do not match unverified text or let it hide other verified results.
+                pendingEntryId ??= normalized.entryId;
+                continue;
             }
 
             if (isWithheld(normalized, currentProvider, crossProvider)) {
@@ -2255,15 +2247,12 @@ export class TranscriptRecall {
 
         const maxInnerChars = innerCharsFor(budget, RECALL_MAX_SEARCH_RESPONSE_CHARS);
         const effectiveMinId = Math.max(minId, indexResult.effectiveResetId + 1);
-        // A retry must include the unverified entry, not skip it as an ordinary scan limit would.
         const scanContinuation =
-            pendingEntryId !== undefined
-                ? pendingEntryId + 1
-                : truncatedByScan &&
-                    lastScannedEntryId !== undefined &&
-                    lastScannedEntryId > effectiveMinId
-                  ? lastScannedEntryId
-                  : undefined;
+            truncatedByScan &&
+            lastScannedEntryId !== undefined &&
+            lastScannedEntryId > effectiveMinId
+                ? lastScannedEntryId
+                : undefined;
 
         const buildHeader = (shownCount: number, isTruncated: boolean, nextBefore?: number) => {
             const headerParts = [
@@ -2283,7 +2272,9 @@ export class TranscriptRecall {
             }
 
             if (pendingEntryId !== undefined) {
-                headerParts.push(PROVIDER_PENDING_MESSAGE);
+                headerParts.push(
+                    `Provider attribution is incomplete. Retry with transcript_read({ entryId: ${String(pendingEntryId)}, before: 0, after: 0 }) to continue verification.`,
+                );
             }
 
             if (sawProviderWithheld) {
@@ -2338,11 +2329,11 @@ export class TranscriptRecall {
                 snapshotEntryId: pageCeiling,
             })})`;
         const empty =
-            pendingEntryId !== undefined
-                ? `No verified matches on this page yet. Continue with ${nextCall()}.`
-                : nextBeforeEntryId === undefined
-                  ? "No matching entries found."
-                  : `No matches in e#${String(nextBeforeEntryId)}–e#${String(maxId)}. Entries before e#${String(nextBeforeEntryId)} were not searched yet, so this is not evidence that they do not match. Continue with ${nextCall()}.`;
+            nextBeforeEntryId === undefined
+                ? pendingEntryId === undefined
+                    ? "No matching entries found."
+                    : "No verified matches on this page yet."
+                : `No matches in e#${String(nextBeforeEntryId)}–e#${String(maxId)}. Entries before e#${String(nextBeforeEntryId)} were not searched yet, so this is not evidence that they do not match. Continue with ${nextCall()}.`;
         let inner =
             hitLines.length === 0
                 ? `${finalHeader}\n\n${empty}`
