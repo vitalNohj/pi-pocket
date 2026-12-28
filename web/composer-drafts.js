@@ -172,7 +172,9 @@ export const chipOf = (attachment) => ({
     name: attachment.name,
     size: attachment.size,
     state: "done",
-    preview: /^image\/(?!heic|heif)/.test(attachment.mime ?? "") ? fileUrl(attachment.path) : null,
+    preview: /^image\/(?!heic|heif)/.test(attachment.mime ?? "")
+        ? fileUrl(attachment.path, undefined, true)
+        : null,
     attachment,
 });
 

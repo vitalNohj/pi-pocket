@@ -1024,6 +1024,18 @@ export class AccessChanges {
                 }
 
                 check((await this.#app.harness.snapshot(GoalDoc, conversation, context))?.goal?.by);
+
+                const background = await this.#app.harness.snapshot(
+                    BackgroundDoc,
+                    conversation,
+                    context,
+                );
+
+                for (const task of Object.values(background?.items ?? {})) {
+                    if (task.toldAt === undefined && task.batch === undefined) {
+                        check(task.requestedBy);
+                    }
+                }
             }
         }
 

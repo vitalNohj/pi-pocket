@@ -134,6 +134,20 @@ test("validateAndNormalizeSummary handles valid, clipped, dedup, bounds, invalid
     assert.ok(!capped.summary.includes("[src: e#61]"));
 });
 
+test("stripping the history footer keeps footer-shaped text inside a fence", () => {
+    const body = [
+        "A summary",
+        "~~~text",
+        "---",
+        "_History index: example",
+        "~~~",
+        "Keep this too",
+    ].join("\n");
+
+    assert.equal(stripHistoryFooter(body), body);
+    assert.equal(stripHistoryFooter(body + "\n\n---\n_History index: generated"), body);
+});
+
 test("stripHistoryFooter and formatHistoryFooter are idempotent and O(1)-bounded across 30 compactions", () => {
     const baseSummary = "## Goal\n- Ship feature [src: e#4]\n\n## Next Steps\n1. Run tests";
     const epochs: CompactionEpochMarker[] = [];

@@ -175,6 +175,18 @@ test("a removal a restart cut short is finished at the next start", async () => 
     assert.equal(await scheduleBy(his, "carl-schedule"), owner(app).id, "and its schedule");
 });
 
+test("startup hands over a pending command even if it is the only reference to a removed person", async () => {
+    const person = app.config.addUser("Command creator", "guest").user;
+    const session = await newSession(app);
+
+    await commandOf("pending-only", person.id, session);
+    app.config.removeUser(person.id);
+    await app.close();
+
+    app = await openApp(scriptedModel(), data);
+    assert.equal(await commandBy(session, "pending-only"), owner(app).id);
+});
+
 test("Pi works for who has the session now, and a linked session still starts", async () => {
     const dana = app.config.addUser("Dana", "guest").user;
 

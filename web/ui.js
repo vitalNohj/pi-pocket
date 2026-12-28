@@ -36,8 +36,8 @@ export const html = htm.bind(function () {
 const currentConversation = () => store.state.view.conversation?.id;
 
 /** An image file on the server (absolute, `~/…`, or relative to the session's folder), shown through the app. */
-export const fileUrl = (path, conversationId = currentConversation()) =>
-    `/api/c/${conversationId}/file?path=${encodeURIComponent(path)}`;
+export const fileUrl = (path, conversationId = currentConversation(), uploaded = false) =>
+    `/api/c/${conversationId}/file?path=${encodeURIComponent(path)}${uploaded ? "&source=upload" : ""}`;
 
 /** A regular file saved to this device, with the same access checks as the file viewer. */
 export const downloadUrl = (path, conversationId = currentConversation()) =>
@@ -80,7 +80,7 @@ export function attachedPictureSrc(file, files, entry, conversationId) {
     }
 
     if (!HEIC_TYPES.has(file.mime)) {
-        return fileUrl(file.path, conversationId);
+        return fileUrl(file.path, conversationId, true);
     }
 
     const sent = files.filter(

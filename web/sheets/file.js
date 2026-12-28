@@ -210,7 +210,7 @@ export function FileView({
         }
         ${
             file?.kind === "image" &&
-            html`<img class="file-image" src=${fileUrl(file.path)} alt=${name} />`
+            html`<img class="file-image" src=${fileUrl(file.path, undefined, file.uploaded)} alt=${name} />`
         }
         ${file?.kind === "binary" && html`<p class="muted">Binary file.</p>`}
         ${file?.kind === "other" && html`<p class="muted">Cannot preview non-regular file.</p>`}

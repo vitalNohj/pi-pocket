@@ -136,20 +136,32 @@ function boardTask(run, task, listed) {
 }
 
 // A model call and the tool call it made are one piece of work: a subagent shows once, timed from the model call.
-function oneLineEach(tasks) {
-    const of = (kind) =>
-        new Map(
-            tasks.filter((task) => task.kind === kind).map((task) => [task.conversationId, task]),
-        );
-    const tools = of("pi.tool");
-    const asked = of("pi.generation");
+export function oneLineEach(tasks) {
+    const tools = tasks.filter((task) => task.kind === "pi.tool");
+    const toolConversations = new Set(tools.map((task) => task.conversationId));
+    const toolRuns = new Set(tools.map((task) => task.runId));
+    const asked = new Map(
+        tasks
+            .filter((task) => task.kind === "pi.generation")
+            .map((task) => [task.conversationId, task]),
+    );
 
     return tasks.flatMap((task) => {
-        if (task.kind === "pi.generation" && tools.has(task.conversationId)) {
+        // Folding a generation must keep its Stop available on a tool from that same run.
+        if (
+            task.kind === "pi.generation" &&
+            (task.runId === undefined
+                ? toolConversations.has(task.conversationId)
+                : toolRuns.has(task.runId))
+        ) {
             return [];
         }
 
-        const since = asked.get(task.conversationId)?.since;
+        const generation = asked.get(task.conversationId);
+        const since =
+            generation?.runId === undefined || generation.runId === task.runId
+                ? generation?.since
+                : undefined;
 
         return [
             task.kind === "pi.tool" && since !== undefined
@@ -793,7 +805,7 @@ export function RunningBoard() {
             if (STOPPABLE[task.kind]) {
                 await api(`c/${task.conversationId}/${STOPPABLE[task.kind]}/${task.id}/stop`, {});
             } else {
-                await api(`c/${task.conversationId}/abort`, {});
+                await api(`c/${task.conversationId}/abort?run=${task.runId}`, {});
             }
 
             notify("info", `Stopped ${task.subagent ?? `“${task.label}”`}.`);
@@ -802,9 +814,9 @@ export function RunningBoard() {
             return true;
         });
 
-    const stopRun = (id, title) =>
+    const stopRun = (id, title, runId) =>
         attempt(async () => {
-            await api(`c/${id}/abort`, {});
+            await api(`c/${id}/abort?run=${runId}`, {});
             notify("info", `Stopped the run in “${title}”.`);
             await reload();
 
@@ -1527,8 +1539,8 @@ function Row({
     const confirmActive =
         confirm !== null &&
         (confirm.key === "run"
-            ? Boolean(run?.busy)
-            : tasks.some((task) => task.id === confirm.key));
+            ? run?.busy === true && run.runId !== undefined && run.runId === confirm.runId
+            : tasks.some((task) => task.id === confirm.key && task.runId === confirm.runId));
     const keptConfirm = useRef(confirm);
 
     if (confirmActive) {
@@ -1597,20 +1609,22 @@ function Row({
             ${
                 steer &&
                 run?.busy &&
+                run.runId !== undefined &&
                 html`<button
                     class="rb-stop"
                     title="Stop the run"
                     aria-label=${`Stop the run in ${row.title}`}
-                    aria-expanded=${confirm?.key === "run"}
+                    aria-expanded=${confirmActive && confirm.key === "run"}
                     onClick=${() =>
                         setConfirm(
-                            confirm?.key === "run"
+                            confirmActive && confirm.key === "run"
                                 ? null
                                 : {
                                       key: "run",
                                       title: `Stop “${row.title}”?`,
                                       text: "Pi will be notified and won’t retry it.",
-                                      stop: () => onStopRun(row.id, row.title),
+                                      runId: run.runId,
+                                      stop: () => onStopRun(row.id, row.title, run.runId),
                                   },
                         )}
                 >
@@ -1639,9 +1653,7 @@ function Row({
                           const label = task.label;
                           const stoppable =
                               steer &&
-                              (STOPPABLE[task.kind] !== undefined ||
-                                  (task.subagent !== undefined &&
-                                      (task.kind === "pi.generation" || task.kind === "pi.tool")));
+                              (STOPPABLE[task.kind] !== undefined || task.runId !== undefined);
 
                           return html`<div class="rb-task" key=${task.id} title=${label}>
                               ${
@@ -1698,6 +1710,7 @@ function Row({
                                                         ? null
                                                         : {
                                                               key: task.id,
+                                                              runId: task.runId,
                                                               title: task.subagent
                                                                   ? `Stop ${task.subagent}?`
                                                                   : `Stop “${task.label}”?`,

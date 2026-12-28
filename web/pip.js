@@ -580,8 +580,10 @@ function pipRequest(id, words, text, paths, about) {
         return unsent.requestId;
     }
 
-    if (text === words && paths.length === 0 && keptRequest(PIP_REQUEST)?.words === mark) {
-        return keptRequest(PIP_REQUEST).requestId;
+    const kept = keptRequest(PIP_REQUEST);
+
+    if (unsent === null && text === words && paths.length === 0 && kept?.words === mark) {
+        return kept.requestId;
     }
 
     return requestFor(PIP_REQUEST, message, { words: mark });

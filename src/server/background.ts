@@ -2344,7 +2344,10 @@ export class BackgroundTasks {
     async #removeFiles(
         conversationId: ConversationId,
         ids: readonly string[] | undefined,
+        authorize?: () => void,
     ): Promise<void> {
+        authorize?.();
+
         if (ids === undefined || ids.length === 0) {
             return;
         }
@@ -2369,6 +2372,7 @@ export class BackgroundTasks {
                         (file.name.startsWith(`${id}.log.`) &&
                             SEGMENT_NAME.test(file.name.slice(`${id}.log.`.length)))
                     ) {
+                        authorize?.();
                         await remote.remove(file.path);
                     }
                 }
@@ -2394,8 +2398,12 @@ export class BackgroundTasks {
     }
 
     /** Remove the files of tasks (their logs, their exit codes), here or on the session's computer. */
-    forgetFiles(conversationId: ConversationId, ids: readonly string[]): Promise<void> {
-        return this.#removeFiles(conversationId, ids);
+    forgetFiles(
+        conversationId: ConversationId,
+        ids: readonly string[],
+        authorize?: () => void,
+    ): Promise<void> {
+        return this.#removeFiles(conversationId, ids, authorize);
     }
 
     /**
@@ -2404,7 +2412,7 @@ export class BackgroundTasks {
      * a watch or a stop would take their process ids for this machine's. Recorded first, so that the watches' aborts
      * find nothing to stop.
      */
-    async abandon(conversationId: ConversationId): Promise<void> {
+    async abandon(conversationId: ConversationId, authorize: () => void): Promise<void> {
         const unfinished = (item: BackgroundTask) =>
             item.status === "running" || item.status === "starting";
         const items =
@@ -2417,7 +2425,11 @@ export class BackgroundTasks {
         const watches: TaskId[] = [];
 
         await this.#app.harness.commit(async (tx) => {
-            for (const item of Object.values((await tx.doc(BackgroundDoc, conversationId)).items)) {
+            const stored = (await tx.doc(BackgroundDoc, conversationId)).items;
+
+            authorize();
+
+            for (const item of Object.values(stored)) {
                 if (unfinished(item)) {
                     item.status = "lost";
                     item.endedAt = this.#app.now();
@@ -3321,8 +3333,9 @@ export class BackgroundTasks {
         conversationId: ConversationId,
         id: string,
         by: "pi" | "person" = "pi",
+        authorize?: () => void,
     ): Promise<BackgroundTask | undefined> {
-        return this.#stop(conversationId, id, by);
+        return this.#stop(conversationId, id, by, authorize);
     }
 
     async #stop(

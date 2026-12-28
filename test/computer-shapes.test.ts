@@ -18,7 +18,7 @@ import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { after, before, beforeEach, describe, it } from "node:test";
+import { after, before, beforeEach, describe, it, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { THIS_SERVER } from "../src/server/access.ts";
 import { ConfigStore, type User } from "../src/server/config.ts";
@@ -316,6 +316,24 @@ describe("choosing a computer's shape", () => {
             app.config.setServerName(null);
         }
     });
+});
+
+test("computer settings recheck management rights after reading the request", async (t) => {
+    const requireManage = app.policy.requireManage.bind(app.policy);
+    const shape = app.config.computerShape(THIS_SERVER);
+    const next = shape === "pill" ? "hexagon" : "pill";
+    let reads = 0;
+
+    t.mock.method(app.policy, "requireManage", (user: User, computer: string) => {
+        requireManage(++reads === 1 ? user : guest, computer);
+    });
+
+    try {
+        assert.equal((await choose(manager, next)).status, 403);
+        assert.equal(app.config.computerShape(THIS_SERVER), shape);
+    } finally {
+        app.config.setComputerShape(THIS_SERVER, shape ?? null);
+    }
 });
 
 describe("Stop asking shares the shape setting's access check", () => {

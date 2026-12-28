@@ -1366,8 +1366,6 @@ export class ManagedStorage {
                 try {
                     // Atomic create-only publish: refuses to clobber a concurrently created registry.
                     linkSync(tmp, registryFile);
-                    unlinkSync(tmp);
-                    tmpWritten = false;
                 } catch (error) {
                     const code = (error as NodeJS.ErrnoException | undefined)?.code;
 
@@ -1389,6 +1387,15 @@ export class ManagedStorage {
                 }
             } else {
                 renameSync(tmp, registryFile);
+                tmpWritten = false;
+            }
+
+            // The registry is public now. A failure to remove its temporary hard link must not undo the root.
+            if (tmpWritten) {
+                try {
+                    unlinkSync(tmp);
+                } catch {}
+
                 tmpWritten = false;
             }
 
