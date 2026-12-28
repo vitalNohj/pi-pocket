@@ -24,6 +24,7 @@ import {
 } from "./docs.ts";
 import { HttpError } from "./errors.ts";
 import { DAY_MS } from "./folder-approvals.ts";
+import { rotateHookSecret } from "./hooks.ts";
 import { COMPUTER_RIGHTS, declared, isRight, PERSON_RIGHTS } from "./rights.ts";
 import { isGivenRole, rolePrompts, type GivenRole } from "./roles.ts";
 
@@ -834,7 +835,13 @@ export class AccessChanges {
         };
 
         for (const hook of Object.values((await tx.doc(HooksDoc)).items)) {
+            const previousOwner = hook.by;
+
             swap(hook.target, hook);
+
+            if (hook.by !== previousOwner) {
+                rotateHookSecret(hook);
+            }
         }
 
         for (const watch of Object.values((await tx.doc(RepoWatchesDoc)).items)) {

@@ -9,6 +9,11 @@ import { isViewer } from "../roles.js";
 /** A hook's full address: the server's public one when it has one, else the one this browser uses. */
 const addressOf = (base, hook) => `${(base ?? location.origin).replace(/\/$/, "")}${hook.path}`;
 
+const replaceAtService = (hook) =>
+    hook.signed
+        ? "Paste the new one into GitHub's Secret for it."
+        : "Give the new address to whatever posts to it.";
+
 function copy(text, what) {
     copyText(text).then(
         () => notify("info", what),
@@ -306,13 +311,9 @@ export function HooksSheet() {
         });
     const rotate = (hook) =>
         attempt(async () => {
-            const where = hook.signed
-                ? "Paste the new one into GitHub's Secret for it."
-                : "Give the new address to whatever posts to it.";
-
             if (
                 !confirm(
-                    `A new secret for “${hook.name}”: posts with the old one stop getting in. ${where}`,
+                    `A new secret for “${hook.name}”: posts with the old one stop getting in. ${replaceAtService(hook)}`,
                 )
             ) {
                 return;
@@ -470,13 +471,22 @@ export function HooksSheet() {
                 base=${list.base}
                 fresh=${hook.id === fresh}
                 editable=${steer}
-                onSaved=${(updated) =>
+                onSaved=${({ secretRotated, ...updated }) => {
                     setList((current) => ({
                         ...current,
                         hooks: current.hooks.map((each) =>
                             each.id === updated.id ? { ...each, ...updated } : each,
                         ),
-                    }))}
+                    }));
+
+                    if (secretRotated) {
+                        setFresh(updated.id);
+                        notify(
+                            "info",
+                            `The webhook has a new owner and secret. ${replaceAtService(updated)}`,
+                        );
+                    }
+                }}
                 onRemove=${() => remove(hook)}
                 onRotate=${() => rotate(hook)}
             />`,
@@ -484,6 +494,12 @@ export function HooksSheet() {
         ${
             list &&
             html`<p class="muted small">To watch a repository without a webhook URL, ask PiP.</p>
+                ${
+                    list.hooks.length > 0 &&
+                    html`<p class="muted small">
+                    If a webhook changes owner, update its secret or address in the connected service.
+                </p>`
+                }
                 ${
                     !list.base &&
                     html`<p class="muted small">

@@ -143,6 +143,13 @@ test("a person no longer chosen hands over the tasks they set up on a session sh
         "and so does the schedule",
     );
     assert.equal(await hookBy("bea-own"), bea.id);
+    const hooks = (await app.harness.snapshot(HooksDoc, context))!.items;
+
+    assert.ok(
+        hooks["alex-on-beas"]?.secret !== "alex-on-beas-secret",
+        "transfer changes the secret",
+    );
+    assert.ok(hooks["bea-own"]?.secret === "bea-own-secret", "an unchanged owner keeps the secret");
 
     // A task on a session still shared with the person stays theirs.
     const kept = await newSession(app);
