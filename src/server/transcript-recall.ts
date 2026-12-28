@@ -947,6 +947,8 @@ export class TranscriptRecall {
     readonly #app: PocketApp;
     readonly #budgets = new Map<string, TurnBudget>();
     readonly #controls = new Map<ConversationId, Control>();
+    // Linked sessions need the same controls when Recall is off, but must not write the Recall index.
+    readonly #linkedControls = new Map<ConversationId, RecallIndexState>();
     readonly #busy = new Map<ConversationId, Promise<void>>();
     #epoch = 0;
 
@@ -964,6 +966,7 @@ export class TranscriptRecall {
     onDisabled(): void {
         this.#epoch++;
         this.#controls.clear();
+        this.#linkedControls.clear();
         this.#busy.clear();
     }
 
@@ -1743,7 +1746,12 @@ export class TranscriptRecall {
         const body = limited
             ? `Total Recall is unavailable for this session epoch because its control metadata reached the supported safety ceiling (${formatLimitReason(limitReason)}). Retrying will not advance indexing; do not loop. Recall resumes automatically after a session reset, or verify live state directly.`
             : `Historical control metadata is still being indexed across a large unindexed gap (through e#${String(indexResult.indexedThrough)} of e#${String(controlTail)}). Call transcript_search again with the same parameters and snapshotEntryId=${String(pageCeiling)} to continue.`;
-        const text = wrapEvidence(`${header}\n\n${body}`);
+        const inner = `${header}\n\n${body}`;
+        const max = innerCharsFor(budget, RECALL_MAX_SEARCH_RESPONSE_CHARS);
+        const short = limited
+            ? "Control limit reached. Do not retry."
+            : "Search is still indexing. See the result details.";
+        const text = wrapEvidence(defang(inner).length <= max ? inner : short);
 
         budget.chars += text.length;
 
@@ -1783,11 +1791,14 @@ export class TranscriptRecall {
         const { targetEntryId, controlTail, indexResult } = params;
         const limitReason = indexResult.limitReason ?? "control_metadata";
         const limited = indexResult.limitExceeded === true;
-        const text = wrapEvidence(
-            limited
-                ? `--- e#${String(targetEntryId)} [unsupported control limit] ---\nstatus=limit_exceeded | limitReason=${limitReason} | snapshotEntryId=${String(controlTail)}\nTotal Recall is unavailable for this session epoch because its control metadata reached the supported safety ceiling (${formatLimitReason(limitReason)}). Retrying will not advance verification; do not loop. Recall resumes automatically after a session reset, or verify live state directly.`
-                : `--- e#${String(targetEntryId)} [indexing in progress] ---\nstatus=incomplete | indexedThrough=e#${String(indexResult.indexedThrough)} | snapshotEntryId=${String(controlTail)}\nHistorical control metadata (resets, edits, provider boundaries) is still being indexed across a large unindexed gap. Call transcript_read({ entryId: ${String(targetEntryId)} }) again to continue verification.`,
-        );
+        const inner = limited
+            ? `--- e#${String(targetEntryId)} [unsupported control limit] ---\nstatus=limit_exceeded | limitReason=${limitReason} | snapshotEntryId=${String(controlTail)}\nTotal Recall is unavailable for this session epoch because its control metadata reached the supported safety ceiling (${formatLimitReason(limitReason)}). Retrying will not advance verification; do not loop. Recall resumes automatically after a session reset, or verify live state directly.`
+            : `--- e#${String(targetEntryId)} [indexing in progress] ---\nstatus=incomplete | indexedThrough=e#${String(indexResult.indexedThrough)} | snapshotEntryId=${String(controlTail)}\nHistorical control metadata (resets, edits, provider boundaries) is still being indexed across a large unindexed gap. Call transcript_read({ entryId: ${String(targetEntryId)} }) again to continue verification.`;
+        const max = innerCharsFor(budget, RECALL_MAX_READ_CHARS);
+        const short = limited
+            ? "Control limit reached. Do not retry."
+            : "History is still indexing. See the result details.";
+        const text = wrapEvidence(defang(inner).length <= max ? inner : short);
 
         budget.chars += text.length;
 
@@ -2761,6 +2772,7 @@ export class TranscriptRecall {
         let effectiveResetId: number;
 
         if (this.enabled()) {
+            this.#linkedControls.delete(id);
             const indexResult = await this.#ensureControlIndex(
                 id,
                 conversation,
@@ -2786,17 +2798,44 @@ export class TranscriptRecall {
             state = indexResult.state;
             effectiveResetId = indexResult.effectiveResetId;
         } else {
-            state = {
-                ...emptyIndexState(Number(id)),
-                latestResetId: headInfo.latestResetId,
-                watermark: headInfo.latestResetId,
-            };
-            await this.#scanIntoState(conversation, state, liveTail, callContext, () =>
-                this.#isEligibleConversation(id),
-            );
+            const previous = this.#linkedControls.get(id);
+            const epoch = this.#epoch;
+            const active = () =>
+                !this.enabled() && this.#epoch === epoch && this.#isEligibleConversation(id);
 
-            if (!this.#isEligibleConversation(id)) {
-                return { status: "unavailable", reason: "Conversation is no longer eligible." };
+            state =
+                previous !== undefined &&
+                previous.latestResetId === headInfo.latestResetId &&
+                previous.watermark <= liveTail
+                    ? cloneIndexState(previous)
+                    : {
+                          ...emptyIndexState(Number(id)),
+                          latestResetId: headInfo.latestResetId,
+                          watermark: headInfo.latestResetId,
+                      };
+
+            if (state.overflowed !== true) {
+                await this.#scanIntoState(conversation, state, liveTail, callContext, active);
+            }
+
+            callContext.abortSignal?.throwIfAborted();
+
+            if (!active()) {
+                return {
+                    status: "unavailable",
+                    reason: "History controls changed while indexing.",
+                };
+            }
+
+            const newest = this.#linkedControls.get(id);
+
+            if (newest === undefined || newest.watermark <= state.watermark) {
+                this.#linkedControls.delete(id);
+                this.#linkedControls.set(id, state);
+
+                if (this.#linkedControls.size > 16) {
+                    this.#linkedControls.delete(this.#linkedControls.keys().next().value!);
+                }
             }
 
             if (state.overflowed === true) {
@@ -2804,7 +2843,7 @@ export class TranscriptRecall {
             }
 
             if (state.watermark < liveTail) {
-                return { status: "incomplete", retryable: false };
+                return { status: "incomplete", retryable: true };
             }
 
             effectiveResetId = Math.max(headInfo.latestResetId, state.latestResetId);

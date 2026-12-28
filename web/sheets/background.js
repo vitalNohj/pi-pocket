@@ -269,9 +269,11 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
 
                         ended = !isLive(data.item);
                         from.current = data.to;
+
                         if (job) {
                             setError("");
                         }
+
                         setLog((was) => ({
                             attempt: selected,
                             text: ((was?.attempt === selected ? was.text : "") + data.text).slice(
@@ -314,7 +316,12 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
                     },
                     (failure) => {
                         if (open) {
-                            ended = Boolean(job) && failure.status === 404;
+                            ended =
+                                Boolean(job) &&
+                                failure.status >= 400 &&
+                                failure.status < 500 &&
+                                failure.status !== 408 &&
+                                failure.status !== 429;
                             fail(failure);
                         }
                     },

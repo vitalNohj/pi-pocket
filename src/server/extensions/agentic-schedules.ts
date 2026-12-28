@@ -4,7 +4,7 @@
  * read: the session's transcript and its folder's files. It never skips a sending: when it fails, the schedule's
  * own text goes out with a line that says why. While this is off, agentic schedules send their text as it is.
  */
-import { join } from "node:path";
+import { posix, win32 } from "node:path";
 import type {
     AssistantMessage,
     Message,
@@ -74,8 +74,11 @@ const TOOLS: Tool[] = [
     },
     {
         name: "read_file",
-        description: `Read a text file in the session's folder, by a path relative to it. Gives up to ${FILE_LINES} lines from offset (1-based).`,
-        parameters: obj({ path: str(), offset: opt(num()), limit: opt(num()) }, { open: true }),
+        description: `Read a text file in the session's folder by relative path. Gives up to ${FILE_LINES} lines. Use offset (line) and column (character), both 1-based, to continue a page of the redacted file.`,
+        parameters: obj(
+            { path: str(), offset: opt(num()), limit: opt(num()), column: opt(num()) },
+            { open: true },
+        ),
     },
     {
         name: "list_files",
@@ -88,6 +91,66 @@ function cut(text: string, max = RESULT_CHARS): string {
     return text.length > max
         ? `${text.slice(0, max)}\n[… ${text.length - max} more characters]`
         : text;
+}
+
+// Use the canonical root's path syntax, not the server's: the writer may read on another machine.
+export function scheduleFilePaths(root: string) {
+    const paths = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(root) ? win32 : posix;
+
+    return {
+        join: (path: string) => paths.join(root, path),
+        contains: (target: string) => {
+            const rest = paths.relative(root, target);
+
+            if (rest === ".." || rest.startsWith(`..${paths.sep}`) || paths.isAbsolute(rest)) {
+                return false;
+            }
+
+            // Real paths give the stored spelling. Keep the case check on case-sensitive Windows folders too.
+            return paths !== win32 || paths.resolve(root, rest) === paths.resolve(target);
+        },
+    };
+}
+
+export function scheduleFilePage(
+    text: string,
+    offset: number,
+    column: number,
+    limit: number,
+): string {
+    const lines = text.split("\n");
+    const page: string[] = [];
+    let left = RESULT_CHARS - 180; // Leave room for the continuation note.
+    const end = Math.min(lines.length, offset - 1 + limit);
+
+    for (let index = offset - 1; index < end; index++) {
+        const start = index === offset - 1 ? Math.min(column - 1, lines[index]!.length) : 0;
+        const line = lines[index]!.slice(start);
+        const separator = page.length === 0 ? "" : "\n";
+
+        if (separator.length + line.length > left) {
+            if (left <= separator.length) {
+                return `${page.join("")}\n[… continue from offset ${index + 1}, column ${start + 1}]`;
+            }
+
+            let size = left - separator.length;
+
+            if (/[\uD800-\uDBFF]/.test(line[size - 1]!) && /[\uDC00-\uDFFF]/.test(line[size]!)) {
+                size--;
+            }
+
+            page.push(separator, line.slice(0, size));
+
+            return `${page.join("")}\n[… continue from offset ${index + 1}, column ${start + size + 1}]`;
+        }
+
+        page.push(separator, line);
+        left -= separator.length + line.length;
+    }
+
+    const more = lines.length - end;
+
+    return `${page.join("")}${more > 0 ? `\n[… ${more} more lines: read from offset ${end + 1}, column 1]` : ""}`;
 }
 
 /** `promise`, or a rejection once `signal` aborts: a provider that does not hear the abort still misses its deadline. */
@@ -277,13 +340,14 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
             throw new Error(`The session's folder cannot be read: ${root.error.message}`);
         }
 
-        const real = await files(run).canonicalPath(join(root.value, path), context);
+        const scope = scheduleFilePaths(root.value);
+        const real = await files(run).canonicalPath(scope.join(path), context);
 
         if (!real.ok) {
             throw new Error(real.error.message);
         }
 
-        if (real.value !== root.value && !real.value.startsWith(`${root.value}/`)) {
+        if (!scope.contains(real.value)) {
             throw new Error(`${path} is outside the session's folder.`);
         }
 
@@ -328,17 +392,18 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
                 throw new Error(read.error.message);
             }
 
-            const lines = read.value.split("\n");
-            const offset =
-                typeof args.offset === "number" ? Math.max(1, Math.floor(args.offset)) : 1;
-            const limit =
-                typeof args.limit === "number"
-                    ? Math.max(1, Math.min(FILE_LINES, Math.floor(args.limit)))
-                    : FILE_LINES;
-            const shown = lines.slice(offset - 1, offset - 1 + limit);
-            const left = lines.length - (offset - 1 + shown.length);
+            const positive = (value: unknown, fallback = 1) =>
+                typeof value === "number" && Number.isFinite(value)
+                    ? Math.max(1, Math.floor(value))
+                    : fallback;
 
-            return `${shown.join("\n")}${left > 0 ? `\n[… ${left} more lines: read from offset ${offset + shown.length}]` : ""}`;
+            // Redact before slicing so a value split across pages is still hidden.
+            return scheduleFilePage(
+                run.redact(read.value),
+                positive(args.offset),
+                positive(args.column),
+                Math.min(FILE_LINES, positive(args.limit, FILE_LINES)),
+            );
         },
         list_files: async (
             run: ScheduleShapeRun,
@@ -421,7 +486,12 @@ export default function createAgenticSchedules(host: PocketHost, web: ExtensionW
             role: "toolResult",
             toolCallId: toolCall.id,
             toolName: toolCall.name,
-            content: [{ type: "text", text: cut(run.redact(text)) }],
+            content: [
+                {
+                    type: "text",
+                    text: cut(toolCall.name === "read_file" && !isError ? text : run.redact(text)),
+                },
+            ],
             isError,
             timestamp: Date.now(),
         };

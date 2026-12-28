@@ -150,6 +150,8 @@ let base = "";
 let chatA: ConversationId;
 let chatB: ConversationId;
 let chatC: ConversationId;
+let retryRunsFor: ConversationId | undefined;
+let retryRunsRequests = 0;
 let runADone = "";
 let runALive = "";
 let runBLive = "";
@@ -237,9 +239,29 @@ before(async () => {
     );
     runBLive = (await runsOf(chatB)).find((item) => item.status === "running")!.id;
 
-    server = createServer(
-        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-    );
+    const handle = createHandler({
+        app,
+        listen: { host: "127.0.0.1", port: 0 },
+        restart: () => {},
+    });
+
+    server = createServer((request, response) => {
+        if (
+            retryRunsFor !== undefined &&
+            request.url?.split("?", 1)[0]?.endsWith(`/runs/${retryRunsFor}`)
+        ) {
+            retryRunsRequests++;
+
+            if (retryRunsRequests === 1) {
+                response.writeHead(503, { "content-type": "application/json" });
+                response.end(JSON.stringify({ error: "temporary test failure" }));
+
+                return;
+            }
+        }
+
+        void handle(request, response);
+    });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     browsers = new Browsers({
@@ -273,6 +295,35 @@ after(async () => {
     server?.close();
     await app?.close();
     cleanUp();
+});
+
+test("Antigravity retries the first failed runs read without a run event", real, async () => {
+    retryRunsFor = await newSession(app, work);
+    retryRunsRequests = 0;
+
+    try {
+        await page.navigate(`${base}/s/${retryRunsFor}`);
+        await until(
+            () => retryRunsRequests >= 2,
+            "a poll after the first runs request failed",
+            9_000,
+        );
+    } finally {
+        retryRunsFor = undefined;
+    }
+});
+
+test("Antigravity labels sparse model slugs and accepts a UNC executable path", async () => {
+    const { shortModel, validateBinaryPath } = (await import(
+        new URL("../src/server/extensions/antigravity/index.js", import.meta.url).href
+    )) as {
+        shortModel(slug: string): string;
+        validateBinaryPath(raw: string): string | null;
+    };
+
+    assert.equal(shortModel("-gemini--4-neon-xhigh-"), "Neon XHigh");
+    assert.equal(validateBinaryPath(String.raw`\\server\share\agy.exe`), null);
+    assert.notEqual(validateBinaryPath(String.raw`\\server`), null);
 });
 
 test(

@@ -318,6 +318,16 @@ test(
                 "true",
                 "a change clears the peek immediately without opening either session",
             );
+            await until(
+                async () => (await preview()).includes("Peek at draft"),
+                "a new deliberate peek",
+            );
+            await page.evaluate(`
+                [...document.querySelectorAll(".session-menu button")]
+                    .find((button) => button.textContent.includes("Peek at draft")).click();
+            `);
+            assert.match(await preview(), /Nightjar at noon/);
+            assert.doesNotMatch(await preview(), /Nightjar at dusk/);
             assert.ok(app.sessions(owner(app)).every((s) => !s.title?.includes("Nightjar")));
 
             await page.navigate(`${base}/`);

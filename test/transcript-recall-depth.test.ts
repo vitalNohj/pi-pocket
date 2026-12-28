@@ -473,6 +473,87 @@ test("cold unindexed legacy gap returns explicit bounded continuation (never fal
     assert.equal(completeVerify.valid.has(omittedId), false);
 });
 
+test("incomplete search and read diagnostics stay within the remaining turn budget", async () => {
+    const { app, id } = await recallSession(openApps, "recall-incomplete-budget");
+
+    await say(app, id, "Open the station notes.");
+    const [target] = await appendTurns(app, id, [userTurn("station notes ".repeat(1_000))]);
+    const budget = 28_000;
+    // Leave room for the evidence envelope and short status, but not the full diagnostic.
+    const available = 250;
+    const keys = ["incomplete-search", "incomplete-read"] as const;
+    const remaining: number[] = [];
+
+    for (const turnKey of keys) {
+        let used = 0;
+
+        for (let page = 0; page < 4; page++) {
+            const result = await app.transcriptRecall.read(
+                id,
+                {
+                    entryId: target!,
+                    before: 0,
+                    after: 0,
+                    maxChars: Math.min(8_000, budget - available - used),
+                },
+                { turnKey },
+            );
+
+            used += result.text.length;
+        }
+
+        assert.ok(budget - used >= available && budget - used <= available + 10);
+        remaining.push(budget - used);
+    }
+
+    await app.harness.commit(async (tx) => {
+        await tx.appendEntry(id, {
+            ...userTurn("Retire older station notes."),
+            edits: Array.from({ length: 2_050 }, (_, index) => ({
+                target: (900_000 + index) as EntryId,
+                action: "omit",
+            })),
+        });
+    }, context);
+    const search = await app.transcriptRecall.search(
+        id,
+        { query: "station" },
+        { turnKey: keys[0] },
+    );
+    const read = await app.transcriptRecall.read(id, { entryId: target! }, { turnKey: keys[1] });
+
+    assert.equal(search.details.limitExceeded, true);
+    assert.equal(read.details.limitExceeded, true);
+    assert.match(search.text, /Do not retry/);
+    assert.match(read.text, /Do not retry/);
+    assert.ok(search.text.length <= remaining[0]!);
+    assert.ok(read.text.length <= remaining[1]!);
+});
+
+test("linked history resumes bounded control scanning while Total Recall is off", async () => {
+    const { app, id } = await recallSession(openApps, "linked-controls-off");
+
+    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, false);
+    const [hidden] = await appendTurns(app, id, [userTurn("WITHHELD_FROM_LINK")]);
+
+    await appendSyntheticFiller(app, id, RECALL_INDEX_STEP_ENTRIES + 100, { prefix: "linked" });
+    await app.harness.commit(async (tx) => {
+        await tx.appendEntry(id, {
+            kind: FROM_PI_ENTRY,
+            data: {},
+            edits: [{ target: hidden as EntryId, action: "omit" }],
+        });
+    }, context);
+    const before = await app.harness.snapshot(RecallIndexDoc, id, context);
+    const first = await app.transcriptRecall.inspectHistoryControls(id);
+
+    assert.deepEqual(first, { status: "incomplete", retryable: true });
+    const second = await app.transcriptRecall.inspectHistoryControls(id);
+
+    assert.equal(second.status, "ready");
+    assert.deepEqual(await app.harness.snapshot(RecallIndexDoc, id, context), before);
+});
+
 test("provider-switch withholding and pre-match secret redaction hold across 5,000+ entry depth", async () => {
     const providerA = makeSimpleProvider("faux", "faux-1");
     const providerB = makeSimpleProvider("faux-b", "faux-b-1");

@@ -326,7 +326,7 @@ async function refuseFilteredSwitch(
     // both run at the top, so a session in a subfolder checks the same files. `--no-relative`: a `diff.relative`
     // setting changes none of them. `--diff-filter=d`: a file the branch does not have is only deleted, so nothing goes
     // through its filter. A renamed file still counts, by its new name (`--no-renames`).
-    const top = (await run(cwd, ["rev-parse", "--show-toplevel"])).trim();
+    const top = (await run(cwd, ["rev-parse", "--show-toplevel"])).replace(/\r?\n$/, "");
     // Before the first commit there is no `HEAD` to compare with: the switch writes every file of the branch.
     const hasHead = await run(top, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).then(
         () => true,

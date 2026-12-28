@@ -1055,9 +1055,7 @@ function parseFirstMainWorktree(porcelain: string): { path: string; bare: boolea
     let path: string | undefined;
     let bare = false;
 
-    for (const rawLine of porcelain.replace(/\r\n/g, "\n").split("\n")) {
-        const line = rawLine.trimEnd();
-
+    for (const line of porcelain.split("\0")) {
         if (line === "") {
             if (path !== undefined) {
                 return { path, bare };
@@ -1139,11 +1137,11 @@ export async function resolveWorktreeProject(
         );
         const lines = out.replace(/\r\n/g, "\n").split("\n");
 
-        if (lines.length >= 5 && lines[0]!.trim() !== "" && lines[4]!.trim() !== "") {
-            sourceTop = await realOf(lines[0]!.trim());
-            within = lines[1]!.trim();
-            gitDir = await realOf(resolve(sourceCwd, lines[2]!.trim()));
-            commonDir = await realOf(resolve(sourceCwd, lines[3]!.trim()));
+        if (lines.length >= 5 && lines[0] !== "" && lines[4]!.trim() !== "") {
+            sourceTop = await realOf(lines[0]!);
+            within = lines[1]!;
+            gitDir = await realOf(resolve(sourceCwd, lines[2]!));
+            commonDir = await realOf(resolve(sourceCwd, lines[3]!));
             head = lines[4]!.trim();
         }
     } catch {
@@ -1228,7 +1226,7 @@ export async function resolveWorktreeProject(
                         timeoutMs,
                         signal,
                     })
-                ).trim();
+                ).replace(/\r?\n$/, "");
 
                 return candidateCommon !== "" &&
                     (await realOf(resolve(candidate, candidateCommon))) === commonDir
@@ -1243,7 +1241,7 @@ export async function resolveWorktreeProject(
 
         try {
             const first = parseFirstMainWorktree(
-                await git(sourceTop, ["worktree", "list", "--porcelain"], {
+                await git(sourceTop, ["worktree", "list", "--porcelain", "-z"], {
                     safeReadOnly: true,
                     timeoutMs,
                     signal,
@@ -1617,7 +1615,31 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
 
         const canonicalOverride = realStrict(normalizedOverride, ops.realpathSync);
 
-        if (canonicalOverride !== normalizedOverride) {
+        // Windows can return the directory with its stored spelling. Do not confuse casing with a link.
+        const caseOnly =
+            ops.platform === "win32" &&
+            canonicalOverride?.toLowerCase() === normalizedOverride.toLowerCase();
+        let throughLink = false;
+
+        if (caseOnly && canonicalOverride !== normalizedOverride) {
+            for (let component = dirname(normalizedOverride); ; component = dirname(component)) {
+                const result = safeLstat(ops.lstatSync, component);
+
+                if (!result.ok || result.stat === undefined || result.stat.isSymbolicLink()) {
+                    throughLink = true;
+                    break;
+                }
+
+                if (dirname(component) === component) {
+                    break;
+                }
+            }
+        }
+
+        if (
+            canonicalOverride === undefined ||
+            (canonicalOverride !== normalizedOverride && (!caseOnly || throughLink))
+        ) {
             return blockRoot(
                 "override-invalid",
                 `Configured worktrees override ${normalizedOverride} must not pass through symlinks.`,
@@ -1753,7 +1775,7 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
 
     const rootFolderName = externalWorktreeRootName(canonicalDataDir);
     let current = dirname(project.mainCheckout);
-    let lastRejection: RootSelection | undefined;
+    let lastRejection: Extract<RootSelection, { ok: false }> | undefined;
 
     for (let depth = 0; depth < MAX_ANCESTOR_STEPS; depth++) {
         if (current === project.mainCheckout) {
@@ -1801,13 +1823,17 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
             if (
                 checked.ok ||
                 checked.code === "untrusted-existing-root" ||
-                checked.code === "root-limit-reached" ||
-                checked.code === "owner-required-for-new-root"
+                checked.code === "root-limit-reached"
             ) {
                 return checked;
             }
 
-            lastRejection = checked;
+            if (
+                checked.code === "owner-required-for-new-root" ||
+                lastRejection?.code !== "owner-required-for-new-root"
+            ) {
+                lastRejection = checked;
+            }
         }
 
         const next = dirname(current);

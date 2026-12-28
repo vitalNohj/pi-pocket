@@ -166,6 +166,33 @@ function setDeadline(seconds: number): void {
     app.setExtensionSettings(owner(app), MODULE, { deadlineSeconds: seconds });
 }
 
+test("schedule file containment uses the canonical root syntax on both operating systems", async () => {
+    const { scheduleFilePaths } = await import("../src/server/extensions/agentic-schedules.ts");
+    const root = scheduleFilePaths("/");
+
+    assert.equal(root.contains("/file.txt"), true);
+    const windows = scheduleFilePaths(String.raw`C:\Work\Project`);
+
+    assert.equal(windows.join("docs/notes.txt"), String.raw`C:\Work\Project\docs\notes.txt`);
+    assert.equal(windows.contains(String.raw`C:\Work\Project\docs\notes.txt`), true);
+    assert.equal(windows.contains(String.raw`C:\Work\PROJECT\docs\notes.txt`), false);
+    assert.equal(windows.contains(String.raw`C:\Work\Project-other`), false);
+    assert.equal(windows.contains(String.raw`D:\Work\Project\docs\notes.txt`), false);
+});
+
+test("a schedule writer can continue in a long line of a redacted file", async () => {
+    const { scheduleFilePage } = await import("../src/server/extensions/agentic-schedules.ts");
+    const long = `${"a".repeat(35_000)}the rest of the line`;
+    const first = scheduleFilePage(`${long}\nthe next line`, 1, 1, 1);
+    const match = /\n\[… continue from offset (\d+), column (\d+)\]$/.exec(first);
+
+    assert.ok(match, "the first page gives a cursor within the long line");
+    assert.ok(first.length <= 30_000);
+    const next = scheduleFilePage(`${long}\nthe next line`, Number(match[1]), Number(match[2]), 2);
+
+    assert.equal(first.slice(0, match.index) + next, `${long}\nthe next line`);
+});
+
 test("the writer reads the session and the folder, and its answer is the message that goes out", async () => {
     behave = "write";
     writerSaw.length = 0;

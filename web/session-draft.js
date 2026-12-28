@@ -184,6 +184,7 @@ export function DraftPreview({ session, menu }) {
             if (node !== null) {
                 node.textContent = "";
             }
+
             setMode(next);
         };
 
@@ -203,6 +204,12 @@ export function DraftPreview({ session, menu }) {
         let timer;
 
         draftListeners.add(changed);
+
+        if (mode && !allowed(store.state)) {
+            hide(null);
+        } else if (shown && node?.textContent === "") {
+            setMode("ready");
+        }
 
         if (shown && node !== null) {
             const dismiss = (event) => {
@@ -241,7 +248,7 @@ export function DraftPreview({ session, menu }) {
             controller.abort();
             clearTimeout(timer);
         };
-    }, [mode]);
+    }, [mode, id, me, sheet, conversationId, session, sessions]);
 
     if (!mode) {
         return null;

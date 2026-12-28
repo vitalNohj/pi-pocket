@@ -74,6 +74,72 @@ test("--desktop means this device only and no questions, unless --access says ot
     assert.match(socket.stderr, /--desktop cannot be combined with --socket/);
 });
 
+test("the launcher uses the environment for a worktree path so an older child accepts its arguments", async () => {
+    const home = mkdtempSync(join(root, "worktree-launch-"));
+    const preload = join(home, "argv.mjs");
+    const recorded = join(home, "child.json");
+    const path = join(home, "Worktrees ");
+
+    writeFileSync(
+        preload,
+        `
+        import { writeFileSync } from "node:fs";
+        if (process.env.PI_POCKET_LAUNCHER === "1" && process.send) {
+            writeFileSync(${JSON.stringify(recorded)}, JSON.stringify({
+                flags: process.argv.slice(2),
+                path: process.env.PI_POCKET_WORKTREES_DIR,
+            }));
+            process.exit(78);
+        }
+    `,
+    );
+    const proc = spawn(
+        process.execPath,
+        [
+            LAUNCHER,
+            "--desktop",
+            "--port",
+            String(await freePort()),
+            "--cwd",
+            home,
+            "--data",
+            join(home, "data"),
+            "--worktrees",
+            path,
+        ],
+        {
+            env: {
+                ...process.env,
+                HOME: home,
+                USERPROFILE: home,
+                PI_CODING_AGENT_DIR: join(home, "agent"),
+                NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+            },
+            stdio: ["pipe", "ignore", "pipe"],
+        },
+    );
+    let errorOutput = "";
+
+    proc.stderr.on("data", (chunk) => (errorOutput += chunk));
+    const exited = once(proc, "exit");
+
+    try {
+        await until(
+            () => existsSync(recorded) || proc.exitCode !== null || undefined,
+            "the child launch",
+            12_000,
+        );
+        assert.ok(existsSync(recorded), errorOutput);
+        const child = JSON.parse(readFileSync(recorded, "utf8"));
+
+        assert.ok(!child.flags.includes("--worktrees"));
+        assert.equal(child.path, path);
+    } finally {
+        proc.stdin.end();
+        await exited;
+    }
+});
+
 test("launcher-running.json is private, and only the launcher that wrote it removes it", () => {
     const data = mkdtempSync(join(root, "running-"));
 

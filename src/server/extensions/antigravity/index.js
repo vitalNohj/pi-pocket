@@ -702,7 +702,11 @@ export default function setup(pocket) {
     }
 
     const onVisibility = () => {
-        if (!document.hidden && currentSession !== null && currentRuns.some(isActiveRun)) {
+        if (
+            !document.hidden &&
+            currentSession !== null &&
+            (currentError !== null || currentRuns.some(isActiveRun))
+        ) {
             void fetchRuns(currentSession);
         }
     };

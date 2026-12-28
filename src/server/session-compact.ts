@@ -683,6 +683,9 @@ function joinedLength(parts: readonly { text: string }[]): number {
     return len;
 }
 
+const omissionMarker = (count: number) =>
+    `[... ${String(count)} ${count === 1 ? "turn" : "turns"} omitted to fit summarizer context budget ...]`;
+
 /** Collapse contiguous dropped indices into structural omission markers on whole-turn boundaries. */
 function joinWithOmissions(parts: readonly SerializedPart[], dropped: ReadonlySet<number>): string {
     const out: string[] = [];
@@ -690,9 +693,7 @@ function joinWithOmissions(parts: readonly SerializedPart[], dropped: ReadonlySe
 
     const flushSkipped = () => {
         if (skipped > 0) {
-            out.push(
-                `[... ${String(skipped)} ${skipped === 1 ? "turn" : "turns"} omitted to fit summarizer context budget ...]`,
-            );
+            out.push(omissionMarker(skipped));
             skipped = 0;
         }
     };
@@ -868,10 +869,52 @@ function compressParts(
         }
     }
 
+    const serialized = joinWithOmissions(trimmed, finalDropped);
+
+    if (serialized.length <= max) {
+        return { serialized, parts: trimmed, dropped: finalDropped };
+    }
+
+    // Even the protected parts do not fit. Drop whole parts, never a piece of a trust fence.
+    // Count the joined length as each omission run grows. Rebuild the text only once.
+    const allDropped = new Set<number>();
+    const runLengths = new Int32Array(trimmed.length + 2);
+    let length = joinedLength(trimmed);
+
+    const drop = (index: number) => {
+        const at = index + 1;
+        const left = runLengths[at - 1]!;
+        const right = runLengths[at + 1]!;
+        const count = left + 1 + right;
+
+        allDropped.add(index);
+        runLengths[at - left] = count;
+        runLengths[at + right] = count;
+        length += omissionMarker(count).length - trimmed[index]!.text.length;
+
+        if (left > 0) {
+            length -= omissionMarker(left).length + 2;
+        }
+
+        if (right > 0) {
+            length -= omissionMarker(right).length + 2;
+        }
+    };
+
+    for (const index of finalDropped) {
+        drop(index);
+    }
+
+    for (let index = 0; index < trimmed.length && length > max; index++) {
+        if (!allDropped.has(index)) {
+            drop(index);
+        }
+    }
+
     return {
-        serialized: joinWithOmissions(trimmed, finalDropped),
+        serialized: length <= max ? joinWithOmissions(trimmed, allDropped) : "",
         parts: trimmed,
-        dropped: finalDropped,
+        dropped: allDropped,
     };
 }
 

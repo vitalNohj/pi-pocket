@@ -803,9 +803,7 @@ async function parseWorktreeListPorcelain(output: string): Promise<PorcelainWork
         }
     };
 
-    for (const rawLine of output.replace(/\r\n/g, "\n").split("\n")) {
-        const line = rawLine.trimEnd();
-
+    for (const line of output.split("\0")) {
         if (line === "") {
             finish();
             continue;
@@ -930,7 +928,7 @@ async function inspectKnownRepo(
     const cwd = at?.kind === "folder" ? repoPath : commonDir;
     const gitPrefix = cwd === commonDir ? ["--git-dir=."] : [];
     const [wtOut, refOut] = await Promise.all([
-        git(cwd, [...gitPrefix, "worktree", "list", "--porcelain"], {
+        git(cwd, [...gitPrefix, "worktree", "list", "--porcelain", "-z"], {
             safeReadOnly: true,
             timeoutMs: INVENTORY_LIMITS.gitTimeoutMs,
             signal,

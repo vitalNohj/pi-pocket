@@ -787,6 +787,30 @@ test("a long paste is never lost without notice", real, async () => {
     });
 });
 
+test(
+    "literal paste labels do not break an intact pasting and history highlights each offset once",
+    real,
+    async () => {
+        await withComposer(async (page) => {
+            const actual = JSON.parse(
+                await page.evaluate(`
+            const { brokenPastes } = await import("/composer-drafts.js");
+            const { wordHits } = await import("/composer.js");
+            const pastes = { 1: "line\\n".repeat(30) };
+
+            return JSON.stringify([
+                brokenPastes("The label Pasted text #1 means [Pasted text #1 · 30 lines]", pastes),
+                brokenPastes("[Pasted text #1 · 30 lines", pastes),
+                wordHits("Ferry ferry", "ferry FER ferry"),
+            ]);
+        `),
+            );
+
+            assert.deepEqual(actual, [[], ["1"], [0, 1, 2, 3, 4, 6, 7, 8, 9, 10]]);
+        });
+    },
+);
+
 test("Ctrl+R searches what was sent and gives the draft back", real, async () => {
     await withComposer(async (page) => {
         await page.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });

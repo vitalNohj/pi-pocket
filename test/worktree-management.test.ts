@@ -213,6 +213,23 @@ test("owner-only routes and core APIs reject guests; auto-cleanup is disabled by
     );
 });
 
+test("worktree inventory finds Git records for quoted names with trailing spaces", async (t) => {
+    if (process.platform === "win32") {
+        return t.skip("trailing spaces are not ordinary directory names on Windows");
+    }
+
+    await createWorktreeSession("Known repository");
+    const branch = "pocket/spaced-inventory";
+    const folder = join(app.managedStorage.root("worktrees"), "café checkout ");
+
+    gitIn(repo, "worktree", "add", "-q", "-b", branch, folder);
+    const response = await call("/api/x/session-cleanup/worktree-inventory", {});
+    const inventory = response.data.inventory as WorktreeInventory;
+
+    assert.equal(response.status, 200);
+    assert.equal(inventory.folders.find((entry) => entry.path === folder)?.branch, branch);
+});
+
 test("worktree inventory reconciles folders, orphans without invoking untrusted git, symlinks, stale Git records, and Pocket branches", async () => {
     const activeId = await createWorktreeSession("Active work");
     const eligibleId = await createWorktreeSession("Archived clean");

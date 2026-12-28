@@ -308,7 +308,7 @@ async function collectRepoFilters(
         return;
     }
 
-    const top = (await run(cwd, ["rev-parse", "--show-toplevel"], base)).trim();
+    const top = (await run(cwd, ["rev-parse", "--show-toplevel"], base)).replace(/\r?\n$/, "");
     const gitlinks = linked.map((path) => `${top}/${path}`);
 
     // Each submodule's own config, at every depth, in one command.

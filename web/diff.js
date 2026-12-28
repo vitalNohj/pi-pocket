@@ -202,7 +202,7 @@ function useFileText(path, key, wanted, attempt = 0) {
         };
     }, [known, token]);
 
-    const lines = fileTexts.get(id) ?? (settled.current === token ? false : null);
+    const lines = fileTexts.get(id) ?? null;
 
     return {
         lines,

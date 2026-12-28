@@ -46,6 +46,7 @@ import {
 } from "../src/server/compaction-evidence.ts";
 import { CompactionAnchorsDoc, type CompactionEpochAnchor } from "../src/server/docs.ts";
 import { FROM_PI_ENTRY } from "../src/server/entry-format.ts";
+import { serializeSessionConversation } from "../src/server/session-compact.ts";
 import { TRANSCRIPT_RECALL_MODULE } from "../src/server/transcript-recall.ts";
 
 const openApps: App[] = [];
@@ -56,6 +57,46 @@ after(async () => {
     }
 
     cleanUp();
+});
+
+test("the compaction character cap never cuts open an external data fence", () => {
+    const text = `<outside-data>\n${"data".repeat(300)}\n</outside-data>`;
+    const result = serializeSessionConversation(
+        [
+            { role: "user", content: [{ type: "text", text }], timestamp: 0 },
+            { role: "user", content: [{ type: "text", text: "keep the new goal" }], timestamp: 1 },
+        ],
+        120,
+    );
+
+    assert.ok(result.length <= 120);
+    assert.doesNotMatch(result, /outside-data|datadata/);
+    assert.match(result, /keep the new goal/);
+});
+
+test("compaction bounds many earlier summaries without dropping the final requests", () => {
+    const prefix =
+        "The conversation history before this point was compacted into the following summary:";
+    const earlier = Array.from({ length: 8_000 }, (_, timestamp) => ({
+        role: "user" as const,
+        content: `${prefix} Earlier draft ${timestamp}.`,
+        timestamp,
+    }));
+    const serialized = serializeSessionConversation(
+        [
+            ...earlier,
+            { role: "user", content: "Keep the current goal.", timestamp: 8_000 },
+            { role: "user", content: "Check the final draft.", timestamp: 8_001 },
+        ],
+        128,
+    );
+
+    assert.match(serialized, /8000 turns omitted/);
+    assert.match(
+        serialized,
+        /\[User\]: Keep the current goal\.\n\n\[User\]: Check the final draft\.$/,
+    );
+    assert.ok(serialized.length <= 128);
 });
 
 test("validateAndNormalizeSummary handles valid, clipped, dedup, bounds, invalid, and legacy points", () => {

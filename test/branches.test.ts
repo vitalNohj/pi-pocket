@@ -16,6 +16,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { switchBranch } from "../src/server/branches.ts";
 import { localAccess } from "../src/server/folder-access.ts";
 
 let app: App;
@@ -43,6 +44,23 @@ before(async () => {
 after(async () => {
     await app?.close();
     cleanUp();
+});
+
+test("branch preflight works in a repository with a trailing space in its name", async (t) => {
+    if (process.platform === "win32") {
+        return t.skip("trailing spaces are not ordinary directory names on Windows");
+    }
+
+    const spaced = join(root, "worktree space ");
+
+    git(root, "clone", "-q", upstream, spaced);
+    git(spaced, "switch", "-qc", "next");
+    writeFileSync(join(spaced, "a.txt"), "next\n");
+    git(spaced, "commit", "-qam", "next");
+    git(spaced, "switch", "-q", "main");
+    git(spaced, "config", "filter.unused.required", "false");
+    await switchBranch(spaced, { name: "next" });
+    assert.equal(readFileSync(join(spaced, "a.txt"), "utf8"), "next\n");
 });
 
 test("switching from the app changes the branch, tells Pi, and shows in the view", async () => {
