@@ -147,6 +147,21 @@ after(async () => {
 });
 
 describe("files from a session's computer", () => {
+    it("only serves a server upload when the image caller gives its origin", async () => {
+        const directory = app.managedStorage.uploadFolder(Number(id), true)!;
+        const file = join(directory, "upload.png");
+
+        writeFileSync(file, PNG);
+        assert.equal((await image(file, guestToken)).status, 404);
+        const uploaded = await route(
+            `file?path=${encodeURIComponent(file)}&source=upload`,
+            guestToken,
+        );
+
+        assert.equal(uploaded.status, 200);
+        assert.deepEqual(Buffer.from(await uploaded.arrayBuffer()), PNG);
+    });
+
     it("publishes a file with a binary asset through the real runner, as a server-owned snapshot", async () => {
         await call("artifact", {
             id: "computer-page",

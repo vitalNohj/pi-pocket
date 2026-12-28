@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import {
     chmodSync,
     existsSync,
@@ -83,6 +85,37 @@ function pinChild(storage: ManagedStorage, rootPath: string, name = "wt-a") {
 
     return { child, proof };
 }
+
+test("a failed temporary-name cleanup does not roll back a published root", (t) => {
+    const { storage, dataDir } = makeStorageDir(t, "pp-ms-publish-");
+    const parent = makeTempDir(t, "pp-ms-publish-root-", separateParent());
+    const rootPath = join(parent, externalWorktreeRootName(storage.canonicalDataDir));
+    const unlinkSync = fs.unlinkSync;
+    const failing = t.mock.method(fs, "unlinkSync", (name: Parameters<typeof unlinkSync>[0]) => {
+        if (typeof name === "string" && name.startsWith(dataDir) && name.endsWith(".tmp")) {
+            throw Object.assign(new Error("Temporary file could not be removed"), { code: "EIO" });
+        }
+
+        unlinkSync(name);
+    });
+
+    syncBuiltinESMExports();
+
+    try {
+        assert.equal(
+            storage.ensureExternalWorktreeRoot({ rootPath, kind: "project-volume" }),
+            rootPath,
+        );
+    } finally {
+        failing.mock.restore();
+        syncBuiltinESMExports();
+    }
+
+    assert.equal(
+        new ManagedStorage(dataDir).worktreeRoots().find((root) => root.path === rootPath)?.state,
+        "verified",
+    );
+});
 
 test("ManagedStorage registers external roots, isolates v1/v2 proofs, defers missing roots, and protects unreadable registry", (t) => {
     const { dataDir, storage } = makeStorageDir(t, "pp-ms-prof-");

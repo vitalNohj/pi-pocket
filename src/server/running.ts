@@ -65,6 +65,8 @@ export type BoardSession = RunningSession & {
     lead?: number;
     /** When its run started, while it works: from its first entry, so a restart keeps it. */
     runAt?: number;
+    /** Task ID of the live run, used to confirm a Stop. */
+    runId?: number;
     /** The oldest card Pi waits on there, as the session list shows it: it needs a person. */
     card?: { title: string; at: number; conversationId: number };
 };
@@ -544,28 +546,34 @@ export async function runningBoard(app: PocketApp, user: User): Promise<RunningB
     );
     const spentBySession = app.spend.spentBySession();
 
-    const sessions: BoardSession[] = running.map((session, index) => {
-        const meta = listed.get(session.id);
-        const id = session.id as unknown as ConversationId;
-        const pip = app.sessionMeta(id)?.pip !== undefined;
-        const approval = oldest.get(session.id);
-        const prompt = prompts[index];
-        // Only a lead this person may see (the session list hides one they may not).
-        const lead = meta?.linkedFrom?.id;
+    const sessions: BoardSession[] = await Promise.all(
+        running.map(async (session, index) => {
+            const meta = listed.get(session.id);
+            const id = session.id as unknown as ConversationId;
+            const pip = app.sessionMeta(id)?.pip !== undefined;
+            const approval = oldest.get(session.id);
+            const prompt = prompts[index];
+            // Only a lead this person may see (the session list hides one they may not).
+            const lead = meta?.linkedFrom?.id;
+            const task = session.busy
+                ? (await app.harness.snapshot(LiveDoc, id, context))?.run?.taskId
+                : undefined;
 
-        return {
-            ...session,
-            ...(pip ? { title: "PiP" } : {}),
-            ...(meta?.cwd === undefined ? {} : { cwd: meta.cwd }),
-            ...(meta?.model === undefined ? {} : { model: meta.model }),
-            spent: spentBySession.get(id) ?? 0,
-            ...(approval === undefined ? {} : { approval }),
-            ...(prompt === undefined ? {} : { prompt }),
-            ...(lead === undefined ? {} : { lead }),
-            ...(meta?.runAt === undefined ? {} : { runAt: meta.runAt }),
-            ...(meta?.card === undefined ? {} : { card: meta.card }),
-        };
-    });
+            return {
+                ...session,
+                ...(pip ? { title: "PiP" } : {}),
+                ...(meta?.cwd === undefined ? {} : { cwd: meta.cwd }),
+                ...(meta?.model === undefined ? {} : { model: meta.model }),
+                spent: spentBySession.get(id) ?? 0,
+                ...(approval === undefined ? {} : { approval }),
+                ...(prompt === undefined ? {} : { prompt }),
+                ...(lead === undefined ? {} : { lead }),
+                ...(meta?.runAt === undefined ? {} : { runAt: meta.runAt }),
+                ...(task === undefined ? {} : { runId: Number(task) }),
+                ...(meta?.card === undefined ? {} : { card: meta.card }),
+            };
+        }),
+    );
 
     const schedules: BoardSchedule[] = [];
     // Every schedule is a live `pocket.schedule` task in its session: only those sessions are read.

@@ -2467,7 +2467,7 @@ export class PocketApp {
                         conversationId: Number(id),
                         session,
                         ...(busy
-                            ? {}
+                            ? { runId: Number(run.taskId) }
                             : {
                                   outcome,
                                   ...(failure === undefined ? {} : { failure }),
@@ -5101,7 +5101,7 @@ export class PocketApp {
                 this.#requireNotRemoved(from);
                 folderRule();
                 this.requireSteer(user, from);
-                this.#requireLive(from, user);
+                this.requireLiveApproval(from, user);
             },
             // The copy inherits the source's approval; who is in charge gives one on their own clock when it has none.
             keep: (session, cwd) =>
@@ -5847,7 +5847,7 @@ export class PocketApp {
      * While take turns is on, only the driver sends to Pi or changes its settings. And the session's approval must be
      * live (`#requireApproval`), or renewed now. `task`: one of its tasks runs (`tasksMayRun` decides), not a person.
      * With the save `tx`, for a save that must not go through once `user` lost the session or the wheel: the wheel is
-     * read in that save, and nobody waits or is asked: a session whose approval ended is refused (`#requireLive`).
+     * read in that save, and nobody waits or is asked: a session whose approval ended is refused (`requireLiveApproval`).
      */
     async requireDriver(id: ConversationId, user: User, task?: boolean, tx?: Tx): Promise<void> {
         // First, so who may not see the session learns nothing of its computer.
@@ -5860,7 +5860,7 @@ export class PocketApp {
             if (tx === undefined) {
                 await this.#requireApproval(id, user);
             } else {
-                this.#requireLive(id, user);
+                this.requireLiveApproval(id, user);
             }
         } else if (this.fenced(id)) {
             throw new HttpError(409, FENCED);
@@ -5947,7 +5947,7 @@ export class PocketApp {
     }
 
     /** Refuse `user` when session `id`'s approval is not live for them now (`access.ts` `steer`). Nobody is asked. */
-    #requireLive(id: ConversationId, user: User): void {
+    requireLiveApproval(id: ConversationId, user: User): void {
         const root = String(this.rootOf(id));
         const facts = this.policy.session(root);
 
@@ -6001,7 +6001,7 @@ export class PocketApp {
         this.#requireUnblocked(id, user);
 
         if (task !== true) {
-            this.#requireLive(id, user);
+            this.requireLiveApproval(id, user);
         } else if (this.fenced(id)) {
             throw new HttpError(409, FENCED);
         } else if (!this.tasksMayRun(id)) {

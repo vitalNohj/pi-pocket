@@ -1508,17 +1508,28 @@ export class SessionCleanup {
         worktree: WorktreeTarget | undefined,
     ): Promise<void> {
         const app = this.#app;
+        const computer = app.runnerOf(id);
+
+        const authorize = () => {
+            this.#requireCharge(this.#user(user.id), [id]);
+
+            if (app.sessionMeta(id) === undefined || app.runnerOf(id) !== computer) {
+                throw new HttpError(409, "The session computer changed during cleanup.");
+            }
+        };
 
         for (const each of app.conversationsOf(id)) {
+            authorize();
             const tasks = await app.background.list(each);
 
             for (const task of tasks) {
-                await app.background.stop(each, task.id);
+                await app.background.stop(each, task.id, "pi", authorize);
             }
 
             await app.background.forgetFiles(
                 each,
                 tasks.map((task) => task.id),
+                authorize,
             );
         }
 
@@ -1610,6 +1621,7 @@ export class SessionCleanup {
 
             // Tasks on a computer that is `gone` cannot be stopped there, and must not be looked for here.
             for (const each of tree) {
+                this.#requireCharge(this.#user(user.id), [id]);
                 await app.background.abandon(each as unknown as ConversationId);
             }
         }
@@ -1800,6 +1812,8 @@ export class SessionCleanup {
             }
         };
 
+        let backgroundStopped = true;
+
         for (const each of record.conversations) {
             const conversation = each as unknown as ConversationId;
 
@@ -1818,10 +1832,22 @@ export class SessionCleanup {
             // A session that was on another computer has no unfinished task left (`#removeOne`), and none of its
             // tasks' processes are this machine's.
             if (record.runner === undefined) {
+                const previouslyStopped = backgroundStopped;
+
+                backgroundStopped = false;
                 await step("its background tasks", async () => {
                     for (const task of await app.background.list(conversation)) {
-                        await app.background.stop(conversation, task.id);
+                        const stopped = await app.background.stop(conversation, task.id);
+
+                        if (
+                            stopped !== undefined &&
+                            (stopped.processAlive !== false || (stopped.left?.length ?? 0) > 0)
+                        ) {
+                            throw new Error("A background task may still be running.");
+                        }
                     }
+
+                    backgroundStopped = previouslyStopped;
                 });
             }
 
@@ -1842,8 +1868,8 @@ export class SessionCleanup {
                     return;
                 }
 
-                if (await hasIgnoredEnv(folder).catch(() => true)) {
-                    throw new Error(ENV_STAYS);
+                if (!backgroundStopped) {
+                    throw new Error("Its background tasks did not stop.");
                 }
 
                 const size = await sizeOf(folder);
@@ -1856,26 +1882,49 @@ export class SessionCleanup {
                 await app.commands.whileRemoving(
                     tree,
                     async () => {
-                        handed = await this.#handOver(id, tree);
+                        const check = () => {
+                            if (checkedFolder() !== folder) {
+                                throw new Error("The worktree changed during cleanup.");
+                            }
+                        };
+
+                        // Another removal took it while this one waited. There is no folder to hand over.
+                        if (!present(tree.path)) {
+                            gone = true;
+
+                            return;
+                        }
+
+                        check();
+                        handed = await this.#handOver(id, tree, check);
 
                         if (handed) {
                             return;
                         }
 
-                        await removeWorktree(tree, false, localAccess, () => {
-                            if (checkedFolder() === folder) {
-                                return;
-                            }
+                        await removeWorktree(
+                            tree,
+                            false,
+                            localAccess,
+                            () => {
+                                if (checkedFolder() === folder) {
+                                    return;
+                                }
 
-                            // Gone, with nothing in its place: another removal (Remove worktree) took it first.
-                            if (!present(tree.path)) {
-                                gone = true;
+                                if (!present(tree.path)) {
+                                    gone = true;
 
-                                return;
-                            }
+                                    return;
+                                }
 
-                            throw new Error("The worktree changed during cleanup.");
-                        });
+                                throw new Error("The worktree changed during cleanup.");
+                            },
+                            async () => {
+                                if (await hasIgnoredEnv(folder).catch(() => true)) {
+                                    throw new Error(ENV_STAYS);
+                                }
+                            },
+                        );
                     },
                     { again: true },
                 );
@@ -1948,7 +1997,7 @@ export class SessionCleanup {
      * with the removal record, which then no longer holds it. True when it was handed over; a worktree that sessions work
      * in but none can take stays with a note.
      */
-    async #handOver(id: ConversationId, tree: Worktree): Promise<boolean> {
+    async #handOver(id: ConversationId, tree: Worktree, check: () => void): Promise<boolean> {
         const app = this.#app;
         let heir: number | undefined;
 
@@ -1977,6 +2026,7 @@ export class SessionCleanup {
                 );
             }
 
+            check();
             next[1].worktree = { ...tree };
             delete next[1].worktreeAutoRelease;
             delete next[1].worktreeReleaseHandoff;

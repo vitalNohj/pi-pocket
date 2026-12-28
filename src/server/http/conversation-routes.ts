@@ -6,7 +6,7 @@ import type { FileHandle } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
 import { THIS_SERVER } from "../access.ts";
 import { artifactDownload } from "../artifact-download.ts";
 import { readState, writeState } from "../artifact-state.ts";
@@ -300,7 +300,22 @@ export async function conversationRoutes(
     }
 
     if (third === "abort" && method === "POST") {
-        await app.commands.abort(id, user);
+        const target = url.searchParams.get("run");
+        const task = Number(target);
+
+        if (target !== null && (!Number.isSafeInteger(task) || task < 1)) {
+            throw new HttpError(400, "Invalid run ID.");
+        }
+
+        const result = await app.commands.abort(
+            id,
+            user,
+            target === null ? undefined : { by: "person", task: task as unknown as TaskId },
+        );
+
+        if (result.stale) {
+            throw new HttpError(409, "That run ended. Nothing was stopped.");
+        }
 
         return json(response, 200, { ok: true });
     }
@@ -730,7 +745,12 @@ export async function conversationRoutes(
         }
 
         // Images from another computer are kept in uploads first, so the same URL also works offline.
-        const { file } = await app.workspace.imageFile(user, id, requested);
+        const { file } = await app.workspace.imageFile(
+            user,
+            id,
+            requested,
+            url.searchParams.get("source") === "upload",
+        );
 
         return serveImage(request, response, file);
     }
@@ -868,6 +888,8 @@ export async function conversationRoutes(
         }
 
         const file = await artifactDownload(app, id, fourth, version);
+
+        app.requireSee(user, id);
 
         return send(response, 200, file.bytes, file.contentType, {
             "content-disposition": file.disposition,
@@ -1083,26 +1105,25 @@ export async function conversationRoutes(
             }
 
             const until = url.searchParams.get("until");
-
-            return json(
-                response,
-                200,
-                await app.transcripts.historyAround(
-                    id,
-                    around,
-                    until === null ? undefined : Number(until),
-                ),
+            const entries = await app.transcripts.historyAround(
+                id,
+                around,
+                until === null ? undefined : Number(until),
             );
+
+            app.requireSee(user, id);
+
+            return json(response, 200, entries);
         }
 
-        return json(
-            response,
-            200,
-            await app.transcripts.history(
-                id,
-                Number(url.searchParams.get("before") ?? Number.MAX_SAFE_INTEGER),
-            ),
+        const entries = await app.transcripts.history(
+            id,
+            Number(url.searchParams.get("before") ?? Number.MAX_SAFE_INTEGER),
         );
+
+        app.requireSee(user, id);
+
+        return json(response, 200, entries);
     }
 
     // Earlier entries of the active context, for a tab that got only the newest with its view (protocol 4).

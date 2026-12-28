@@ -881,6 +881,16 @@ export class Schedules {
         // paused, or the worktree was released, or a spend limit holds it.
         const stoppedNow = () => this.#stopped(id, schedule)?.why;
 
+        const live = () => {
+            const person = app.steeringUser(id, payer);
+
+            if (person === undefined) {
+                throw new HttpError(403, "The schedule requester can no longer steer here.");
+            }
+
+            app.requireLiveApproval(id, person);
+        };
+
         const refuseWhenStopped = () => {
             const why = stoppedNow();
 
@@ -920,6 +930,7 @@ export class Schedules {
             },
             readSession: async (options) => {
                 refuseWhenStopped();
+                live();
 
                 // Redacted inside, so a bound (`maxChars`) holds for the text as it leaves.
                 return await app.pip.readSession(id, {
@@ -937,6 +948,7 @@ export class Schedules {
                     throw new Error(`${ref.provider}/${ref.modelId} is not a known model.`);
                 }
 
+                live();
                 const reply = await app.models.completeSimple(
                     model,
                     request,
@@ -956,7 +968,19 @@ export class Schedules {
 
                 return reply;
             },
-            heldBack: () => stoppedNow() ?? app.spend.heldBack(id, payer),
+            heldBack: () => {
+                try {
+                    live();
+                } catch (error) {
+                    if (error instanceof HttpError) {
+                        return error.message;
+                    }
+
+                    throw error;
+                }
+
+                return stoppedNow() ?? app.spend.heldBack(id, payer);
+            },
             redact: (text) => app.hidden.replace(text, id),
         };
         let shape: ScheduleShape | undefined;
@@ -970,6 +994,13 @@ export class Schedules {
             outsideWindow(schedule.every, runtime.now(), schedule.zone)
         ) {
             return { ran: false, closed: true };
+        }
+
+        try {
+            live();
+        } catch {
+            // The plain schedule still follows the separate rule for when its tasks may run.
+            return { ran: false };
         }
 
         try {

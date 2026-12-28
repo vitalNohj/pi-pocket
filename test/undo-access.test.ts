@@ -19,7 +19,7 @@ import assert from "node:assert/strict";
 import { realpathSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { THIS_SERVER } from "../src/server/access.ts";
 import type { User } from "../src/server/config.ts";
@@ -125,6 +125,21 @@ after(async () => {
     server?.closeAllConnections();
     await new Promise((resolve) => server?.close(resolve));
     cleanUp();
+});
+
+test("Undo carries worktree release state to the replacement", async () => {
+    const id = await sharedSession();
+    const release = { branch: "worker", source: app.cwdOf(id), at: 1, state: "released" as const };
+
+    await app.commit(async (tx) => {
+        (await app.sessionsIn(tx)).items[String(id)]!.worktreeReleased = release;
+    }, context);
+    const undone = await call<{ id: number }>(owner(app), `sessions/${id}/undo`, {
+        entryId: await lastPrompt(id),
+    });
+
+    assert.equal(undone.status, 200);
+    assert.deepEqual(meta(undone.body.id)?.worktreeReleased, release);
 });
 
 describe("undoing the last message", () => {

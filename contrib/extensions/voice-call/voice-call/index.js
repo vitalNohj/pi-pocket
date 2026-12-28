@@ -218,6 +218,7 @@ export default function setup(pocket) {
             note: "",
             /** Whether Pi works now: null until the call hears a run start or end. */
             working: null,
+            runId: undefined,
             /** The hearer's own state, which shows between answers. */
             hearing: "starting",
             history: [],
@@ -369,7 +370,10 @@ export default function setup(pocket) {
         state.cleanups.push(
             pocket.on("run", (data) => {
                 if (data?.conversationId === conversationId) {
-                    set({ working: data.working === true });
+                    set({
+                        working: data.working === true,
+                        runId: data.working === true ? data.runId : undefined,
+                    });
 
                     // A stop that waits was for the run that went on then: a run that ends, or another that starts,
                     // is not the one the person was asked about.
@@ -425,7 +429,13 @@ export default function setup(pocket) {
             }
 
             if (action.kind === "stop") {
-                const result = await pocket.session.stop();
+                if (action.runId === undefined || action.runId !== state.runId) {
+                    set({ note: "Pi's run changed: ask again to stop it." });
+
+                    return;
+                }
+
+                const result = await pocket.session.stop({ runId: action.runId });
 
                 set({ note: result.ok ? "Pi stopped." : result.reason });
 
@@ -454,6 +464,7 @@ export default function setup(pocket) {
 
         async function answer(mayAct) {
             const stop = new AbortController();
+            const runId = state.runId;
 
             state.stopTalk = stop;
             set({ phase: "thinking", said: "" });
@@ -546,9 +557,13 @@ export default function setup(pocket) {
                     }
                 } else if (acts) {
                     // `readAnswer` drops a SEND beside a STOP.
-                    const action = stopRun ? { kind: "stop" } : { kind: "send", text: send };
+                    const action = stopRun ? { kind: "stop", runId } : { kind: "send", text: send };
 
-                    if (state.heardPi) {
+                    if (stopRun && (runId === undefined || runId !== state.runId)) {
+                        set({
+                            note: "Pi's run is unknown or changed: use the session's Stop button or ask again.",
+                        });
+                    } else if (state.heardPi) {
                         // Pi's words, which come from outside the person, are in what the talker read: they could
                         // have led it to this. The call says the exact action, and the person says yes or taps.
                         const proposal = { ...action, readBack: false };
@@ -749,7 +764,7 @@ export default function setup(pocket) {
 
                     source.onended = () => {
                         // `cancel` stops it before its end: then it was not heard in full.
-                        heard(sources.has(source) && id >= cutoff);
+                        heard(sources.has(source) && id >= cutoff && message.complete === true);
                         sources.delete(source);
                         check();
                     };
@@ -891,7 +906,7 @@ export default function setup(pocket) {
                 on.phase("loading");
             } else if (message.type === "speech") {
                 on.speech();
-            } else if (message.type === "heard") {
+            } else if (message.type === "heard" && !muted && message.epoch === epoch) {
                 on.heard(message.text);
             } else if (message.type === "error") {
                 (message.fatal ? on.fatal : on.error)(`Hearing failed: ${message.message}`);

@@ -2926,13 +2926,25 @@ export class LinkedSessions implements LinkedSessionsApi {
             } while (cursor !== undefined);
         }
 
-        // Final async read for recipient provider, followed immediately by synchronous
-        // authorization, audience, state, secrets, and provider enforcement before returning.
         const finalSourceAgent = await app.agentState(source);
+        // A new entry can omit an old excerpt or reset history. Do not publish results from
+        // stale controls. A retry reads the new tail and rebuilds its controls.
+        const tail = await conversation.entries({}, 1, undefined, context);
         const finalAccess = this.#requireHistoryReadAccess(source, target, requesterId);
 
         if (finalAccess.ceilingEntryId !== ceilingEntryId || finalAccess.branch !== branch) {
             throw new HttpError(409, "Worker release state changed during history read.");
+        }
+
+        if (Number(tail.items[0]?.id ?? 0) !== controls.liveTail) {
+            return {
+                status: "incomplete",
+                branch,
+                ceilingEntryId,
+                items: [],
+                more: false,
+                retryable: true,
+            };
         }
 
         app.secrets?.sync?.();

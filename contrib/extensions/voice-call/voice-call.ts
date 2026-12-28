@@ -65,7 +65,7 @@ for (const [id, pack] of Object.entries(MANIFEST.packs)) {
     }
 }
 
-/** The talker's rules. The call adds the session's title, and whether Pi works now. */
+/** The talker's rules. The call adds only whether Pi works now. */
 const TALKER = `You are the voice of a phone call between a person and Pi, a coding agent that works in a session. You \
 hear the person's words through speech recognition, and your words are spoken aloud.
 
@@ -303,7 +303,7 @@ export default function voiceCall(host: Host, web: Web) {
         async (request: ConversationWebRequest) => {
             const body = request.body as TalkBody;
             const model = String(web.setting("talkerModel") ?? "").trim();
-            const system = `${TALKER}\n\nThe session: "${request.conversation.title}". ${
+            const system = `${TALKER}\n\n${
                 body.working === true
                     ? "Pi works now."
                     : body.working === false
@@ -353,8 +353,8 @@ export default function voiceCall(host: Host, web: Web) {
         { conversation: "source", access: "steer" },
     );
 
-    const offStarted = host.on("run.started", ({ conversationId, session }) => {
-        web.send("run", { conversationId, working: true }, { session });
+    const offStarted = host.on("run.started", ({ conversationId, session, runId }) => {
+        web.send("run", { conversationId, working: true, runId }, { session });
     });
     const offEnded = host.on("run.ended", ({ conversationId, session, outcome }) => {
         web.send("run", { conversationId, working: false, outcome }, { session });

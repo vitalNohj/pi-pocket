@@ -17,6 +17,7 @@ import {
     chmodSync,
     existsSync,
     mkdirSync,
+    readFileSync,
     readdirSync,
     realpathSync,
     rmSync,
@@ -30,7 +31,7 @@ import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { changesIn } from "../src/server/changes.ts";
+import { changesIn, revertFile } from "../src/server/changes.ts";
 import { localAccess } from "../src/server/folder-access.ts";
 
 /** The model edits one file and writes another, as asked. */
@@ -251,6 +252,24 @@ function repository(name: string, files: Record<string, string>): string {
 
     return folder;
 }
+
+test("file revert refuses a filter named by staged attributes", async () => {
+    const folder = repository("staged-filter", {
+        "tracked.txt": "original\n",
+        ".gitattributes": "# no filter\n",
+    });
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: folder });
+    const attributes = join(folder, ".gitattributes");
+    const target = join(folder, "tracked.txt");
+
+    git("config", "filter.fixture.smudge", "cat");
+    writeFileSync(attributes, "tracked.txt filter=fixture\n");
+    git("add", "--", ".gitattributes");
+    writeFileSync(attributes, "# no filter in working copy\n");
+    writeFileSync(target, "saved changes\n");
+    await assert.rejects(revertFile(folder, "tracked.txt"), /does not run/);
+    assert.equal(readFileSync(target, "utf8"), "saved changes\n");
+});
 
 async function savedResults(id: ConversationId, after = 0) {
     const entries = await app.transcripts.allEntries(id, false);

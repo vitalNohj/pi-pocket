@@ -802,9 +802,9 @@ export function RunningBoard() {
             return true;
         });
 
-    const stopRun = (id, title) =>
+    const stopRun = (id, title, runId) =>
         attempt(async () => {
-            await api(`c/${id}/abort`, {});
+            await api(`c/${id}/abort?run=${runId}`, {});
             notify("info", `Stopped the run in “${title}”.`);
             await reload();
 
@@ -1527,7 +1527,7 @@ function Row({
     const confirmActive =
         confirm !== null &&
         (confirm.key === "run"
-            ? Boolean(run?.busy)
+            ? run?.busy === true && run.runId !== undefined && run.runId === confirm.runId
             : tasks.some((task) => task.id === confirm.key));
     const keptConfirm = useRef(confirm);
 
@@ -1597,20 +1597,22 @@ function Row({
             ${
                 steer &&
                 run?.busy &&
+                run.runId !== undefined &&
                 html`<button
                     class="rb-stop"
                     title="Stop the run"
                     aria-label=${`Stop the run in ${row.title}`}
-                    aria-expanded=${confirm?.key === "run"}
+                    aria-expanded=${confirmActive && confirm.key === "run"}
                     onClick=${() =>
                         setConfirm(
-                            confirm?.key === "run"
+                            confirmActive && confirm.key === "run"
                                 ? null
                                 : {
                                       key: "run",
                                       title: `Stop “${row.title}”?`,
                                       text: "Pi will be notified and won’t retry it.",
-                                      stop: () => onStopRun(row.id, row.title),
+                                      runId: run.runId,
+                                      stop: () => onStopRun(row.id, row.title, run.runId),
                                   },
                         )}
                 >

@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { after, test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { fileProblem, LIMITS } from "../src/server/gallery/entry.ts";
 
@@ -233,6 +234,183 @@ test("the call acts only on an answer that says it ended well, and reads SEND an
     });
 });
 
+test("the call binds Stop to its run and only accepts a current yes after a complete readback", async (t) => {
+    type RunEvent = {
+        conversationId: number;
+        working?: boolean;
+        runId?: number;
+        final?: boolean;
+        text?: string;
+    };
+    const workers = new Map<string, { heard: (text: string, at: number) => void }>();
+    const events = new Map<string, (event: RunEvent) => void>();
+    const stopped: number[] = [];
+    const sent: string[] = [];
+    const responses: Promise<Response>[] = [];
+    let epoch = 0;
+    let complete = true;
+    let panel: () => { templates: TemplateStringsArray; values: unknown[] };
+
+    const globals = {
+        localStorage: {
+            "voice-call:choices": JSON.stringify({ hear: "moonshine", speak: "kokoro" }),
+        },
+        navigator: {
+            language: "en",
+            mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) },
+        },
+        MessageChannel: class {
+            port1 = {};
+            port2 = {};
+        },
+        AudioWorkletNode: class {
+            port = {
+                postMessage: (data: { epoch?: number }) => {
+                    epoch = data.epoch ?? epoch;
+                },
+            };
+        },
+        AudioContext: class {
+            currentTime = 0;
+            destination = {};
+            audioWorklet = { addModule: async () => {} };
+            createMediaStreamSource() {
+                return { connect() {} };
+            }
+            createBuffer() {
+                return { duration: 0, copyToChannel() {} };
+            }
+            createBufferSource() {
+                const source = {
+                    onended: () => {},
+                    connect() {},
+                    start() {
+                        queueMicrotask(() => source.onended());
+                    },
+                };
+
+                return source;
+            }
+            async close() {}
+        },
+        Worker: class {
+            onmessage: (event: { data: Record<string, unknown> }) => void = () => {};
+            constructor(url: URL) {
+                workers.set(url.pathname.split("/").at(-1)!, {
+                    heard: (text, at) =>
+                        this.onmessage({ data: { type: "heard", text, epoch: at } }),
+                });
+            }
+            postMessage(data: { type: string; id?: number }) {
+                queueMicrotask(() => {
+                    if (data.type === "load") {
+                        this.onmessage({ data: { type: "ready" } });
+                    } else if (data.type === "say") {
+                        this.onmessage({
+                            data: {
+                                type: "audio",
+                                id: data.id,
+                                complete,
+                                audio: new Float32Array(1),
+                                rate: 24_000,
+                            },
+                        });
+                    }
+                });
+            }
+        },
+    };
+
+    for (const [key, value] of Object.entries(globals)) {
+        const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+
+        Object.defineProperty(globalThis, key, { value, configurable: true });
+        t.after(() => {
+            if (previous === undefined) {
+                Reflect.deleteProperty(globalThis, key);
+            } else {
+                Object.defineProperty(globalThis, key, previous);
+            }
+        });
+    }
+
+    const talker = t.mock.method(
+        globalThis,
+        "fetch",
+        () => responses.shift() ?? Promise.reject(new Error("Unexpected turn")),
+    );
+    const { default: setup } = await import(join(folder, "voice-call", "index.js"));
+
+    setup({
+        module: "voice-call",
+        html: (templates: TemplateStringsArray, ...values: unknown[]) => ({ templates, values }),
+        useState: (seed: unknown) => [typeof seed === "function" ? seed() : seed, () => {}],
+        useEffect: () => {},
+        on: (name: string, listener: (event: RunEvent) => void) => {
+            events.set(name, listener);
+
+            return () => events.delete(name);
+        },
+        panel: ({ component }: { component: typeof panel }) => {
+            panel = component;
+        },
+        composerButton: () => {},
+        style: () => {},
+        onDispose: () => {},
+        conversationId: () => 1,
+        session: {
+            grant: () => ({ ok: true }),
+            stop: async ({ runId }: { runId: number }) => {
+                stopped.push(runId);
+
+                return { ok: true };
+            },
+            send: async (text: string) => {
+                sent.push(text);
+
+                return { ok: true };
+            },
+        },
+    });
+    (panel!().values.find((value) => typeof value === "function") as () => void)();
+    await setImmediate();
+    const heard = workers.get("listen-worker.js")!.heard;
+    const run = (runId: number) => events.get("run")!({ conversationId: 1, working: true, runId });
+    const reply = (text: string) => Promise.resolve(new Response(`${text}\n\u001estop`));
+    const delayed = Promise.withResolvers<Response>();
+
+    run(1);
+    responses.push(delayed.promise);
+    heard("stop", epoch);
+    run(2);
+    delayed.resolve(await reply("STOP"));
+    await setImmediate();
+    assert.deepEqual(stopped, [], "a delayed answer cannot stop the replacement run");
+    responses.push(reply("STOP"));
+    heard("stop", epoch);
+    await setImmediate();
+    assert.deepEqual(stopped, [2]);
+
+    responses.push(reply(""));
+    events.get("pi")!({ conversationId: 1, final: true, text: "done" });
+    await setImmediate();
+    responses.push(reply("SEND: fixture note"));
+    heard("send a note", epoch);
+    await setImmediate();
+    heard("yes", epoch - 1);
+    assert.deepEqual(sent, [], "an earlier capture cannot confirm a new action");
+    assert.equal(talker.mock.callCount(), 4);
+    heard("yes", epoch);
+    assert.deepEqual(sent, ["fixture note"]);
+
+    complete = false;
+    responses.push(reply("SEND: another fixture note"));
+    heard("send another note", epoch);
+    await setImmediate();
+    heard("yes", epoch);
+    assert.deepEqual(sent, ["fixture note"], "incomplete playback requires the button");
+});
+
 test("the package fits a gallery entry, and pins every download to a version or a commit by SHA-256", () => {
     const walk = (dir: string): string[] =>
         readdirSync(dir).flatMap((name) =>
@@ -386,7 +564,8 @@ test("the talker streams one model call for the person, with the call's lines an
     assert.equal(response.headers.get("x-model"), "faux/faux-1");
     assert.deepEqual(asked!.messages, [{ role: "user", text: "run the tests" }]);
     assert.match(String(asked!.system), /SEND:/);
-    assert.match(String(asked!.system), /"Shop"\. Pi works now\./);
+    assert.match(String(asked!.system), /Pi works now\./);
+    assert.doesNotMatch(String(asked!.system), /Shop/);
     assert.equal(asked!.model, undefined, "the session's model by default");
 
     settings.talkerModel = "faux/faux-2";

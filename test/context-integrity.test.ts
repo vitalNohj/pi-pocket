@@ -1787,7 +1787,7 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
                                   ? controlFailures[hooks.controlsStatus]
                                   : {
                                         status: "ready" as const,
-                                        liveTail: 600,
+                                        liveTail: storedEntries[0]?.id ?? 0,
                                         effectiveResetId: 0,
                                         resolveEffective: async (entry: { model?: Message[] }) => ({
                                             edit: undefined,
@@ -1799,7 +1799,7 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
             agentState: async (id: ConversationId) => {
                 counts.agentState++;
 
-                // The final await in readHistory is `app.agentState(source)` (3rd call: target, initial source, final source).
+                // Fire at the final provider read (3rd call: target, initial source, final source).
                 if (Number(id) === Number(sourceId) && counts.agentState >= 3) {
                     hooks.onFinalAgentState?.();
                 }
@@ -1890,6 +1890,24 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
             (err: unknown) =>
                 err instanceof HttpError && (err.status === 403 || err.status === 409),
         );
+    }
+
+    {
+        const entries = [
+            {
+                id: 1,
+                kind: "pi.user",
+                model: [{ role: "user" as const, content: "before reset", timestamp: 1 }],
+            },
+        ];
+        const h = createHistoryHarness({
+            entries,
+            onFinalAgentState: () => entries.unshift({ id: 2, kind: "pi.reset", model: [] }),
+        });
+        const result = await h.linked.readHistory(sourceId, { to: "session-worker" });
+
+        assert.equal(result.status, "incomplete");
+        assert.deepEqual(result.items, []);
     }
 
     {

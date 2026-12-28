@@ -286,12 +286,18 @@ export function filePolicy(options: {
             const extNames = rootNames(ext.named, ext.resolved);
 
             if (under(extNames)) {
-                // The session's folder, or another folder it may work in (`workspaceRoots`), inside that root.
-                const workspaceInRoot = workspace.some((each) =>
-                    extNames.some((root) => inside(root, protectedName(each))),
-                );
+                const namedInside = extNames.some((root) => inside(root, named));
+                const inWorkspace = workspace.some((each) => {
+                    const scope = protectedName(each);
 
-                if (!workspaceInRoot) {
+                    return (
+                        extNames.some((root) => inside(root, scope)) &&
+                        inside(each, target) &&
+                        (!namedInside || inside(each, resolve(path)))
+                    );
+                });
+
+                if (!inWorkspace) {
                     return denied;
                 }
             }

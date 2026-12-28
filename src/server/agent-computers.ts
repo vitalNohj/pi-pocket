@@ -118,14 +118,23 @@ export function startable(app: PocketApp, user: Pick<User, "id">): string[] {
 export function computerNamed(app: PocketApp, user: Pick<User, "id">, named: string): string {
     const open = startable(app, user);
     const fold = (text: string) => plain(text).toLowerCase();
-    // Two computers can have names that read alike: then only the exact name finds one.
-    const alike = open.filter((id) => fold(app.computerTitle(id)) === fold(named));
+
+    if (open.includes(named)) {
+        return named;
+    }
+
+    // Prefer an exact title over a folded one, but never pick the first of several matches.
+    const exact = open.filter((id) => app.computerTitle(id) === named);
+    const alike =
+        exact.length > 0 ? exact : open.filter((id) => fold(app.computerTitle(id)) === fold(named));
     const found =
-        open.find((id) => id === named || app.computerTitle(id) === named) ??
-        (alike.length === 1 ? alike[0] : undefined) ??
-        (fold(named) === fold(UNNAMED_SERVER.name) && open.includes(THIS_SERVER)
-            ? THIS_SERVER
-            : undefined);
+        alike.length === 1
+            ? alike[0]
+            : alike.length === 0 &&
+                fold(named) === fold(UNNAMED_SERVER.name) &&
+                open.includes(THIS_SERVER)
+              ? THIS_SERVER
+              : undefined;
 
     if (found === undefined) {
         throw noComputer(named);

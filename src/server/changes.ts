@@ -1244,13 +1244,19 @@ export async function revertFile(
     // Putting the file back writes it out through its filter (smudge), which stays off here: a file whose filter the
     // repository names would come back as git stores it, not as it was. Git, which runs the filter, is the place.
     // The filters are read last, once, both to refuse the file and to keep them off in git.
-    const filter = (await git(root, ["check-attr", "-z", "filter", "--", path])).split("\0")[2];
     const names = await repoFilterNames(access.git, root, { timeoutMs: GIT_TIMEOUT_MS });
 
-    if (filter !== undefined && names.has(filter)) {
-        throw new Error(
-            `This file goes through the repository's "${filter}" filter, which Pocket does not run: undo it with git.`,
-        );
+    // A checkout uses the index before the worktree for attributes. Check both before writing either one.
+    for (const source of [[], ["--cached"]]) {
+        const filter = (
+            await git(root, ["check-attr", ...source, "-z", "filter", "--", path])
+        ).split("\0")[2];
+
+        if (filter !== undefined && names.has(filter)) {
+            throw new Error(
+                `This file goes through the repository's "${filter}" filter, which Pocket does not run: undo it with git.`,
+            );
+        }
     }
 
     check();

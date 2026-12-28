@@ -1752,6 +1752,8 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 change.downloads = body.downloads;
             }
 
+            app.policy.requireManage(user, second);
+
             // First, since it alone can still refuse (a linked computer has the name): nothing is saved then.
             if (name !== undefined) {
                 app.nameServer(user, name);

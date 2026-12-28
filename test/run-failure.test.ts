@@ -20,6 +20,8 @@ import { after, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { RunQueue } from "../src/server/commands/queue.ts";
+import { StopUnderway } from "../src/server/resend.ts";
 import { RunFailureDoc } from "../src/server/docs.ts";
 import type { AppEvents } from "../src/server/host.ts";
 import type { LimitTuning } from "../src/server/limit-gate.ts";
@@ -316,7 +318,7 @@ test("a limit the provider then clears is not a failure", async () => {
     assert.equal(await stored(app, id), undefined);
 });
 
-test("a Continue that answers clears the failure, also after a restart", async () => {
+test("a Continue that answers clears the failure, also after a restart", async (t) => {
     let calls = 0;
     const dir = join(root, "run-failure-continue");
     // The first request fails; the Continue's, in the same context, answers.
@@ -339,7 +341,43 @@ test("a Continue that answers clears the failure, also after a restart", async (
     await until(async () => (await stored(app, id)) !== undefined, "the stored line");
     const usedBefore = app.sessionMeta(id)?.usedBy?.[owner(app).id] ?? 0;
 
+    const release = {
+        branch: "worker",
+        source: app.cwdOf(id),
+        at: 1,
+        state: "released" as const,
+    };
+
+    await app.commit(async (tx) => {
+        (await app.sessionsIn(tx)).items[String(id)]!.worktreeReleased = release;
+    }, context);
+    await assert.rejects(
+        app.commands.continueTurn(id, owner(app), "released"),
+        /worktree.*released/i,
+    );
+    await app.commit(async (tx) => {
+        delete (await app.sessionsIn(tx)).items[String(id)]!.worktreeReleased;
+    }, context);
+
+    const gate = RunQueue.prototype.gate;
+    let waited = false;
+    const mock = t.mock.method(
+        RunQueue.prototype,
+        "gate",
+        function (this: RunQueue, ...args: Parameters<typeof gate>) {
+            if (!waited) {
+                throw new StopUnderway(async () => {
+                    waited = true;
+                });
+            }
+
+            return gate.apply(this, args);
+        },
+    );
     const { submissionId } = await app.commands.continueTurn(id, owner(app), "continue-1");
+
+    assert.equal(waited, true, "Continue waits for an in-flight stop or interrupt");
+    mock.mock.restore();
     const settled = await (await app.harness.submission(submissionId, context))!.wait(context);
 
     assert.equal(settled.status, "done");

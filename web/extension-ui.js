@@ -1181,7 +1181,7 @@ function sessionApiFor(record, live) {
             }
         },
         /** Stop the run of the session the tab shows, as the Stop button does, after a tap or with a grant. */
-        async stop() {
+        async stop(options) {
             tick(record);
 
             const refused = sendRefusal(record, live);
@@ -1191,7 +1191,15 @@ function sessionApiFor(record, live) {
             }
 
             try {
-                await api(`c/${store.state.conversationId}/abort`, {});
+                const run = options?.runId;
+
+                if (run !== undefined && (!Number.isSafeInteger(run) || run < 1)) {
+                    return { ok: false, reason: "Invalid run ID" };
+                }
+
+                const query = run === undefined ? "" : `?run=${run}`;
+
+                await api(`c/${store.state.conversationId}/abort${query}`, {});
 
                 return { ok: true };
             } catch (error) {

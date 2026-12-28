@@ -422,7 +422,7 @@ export function EndpointForm({ editing, onDone, onCancel }) {
         const body = {
             name,
             baseUrl,
-            api: format,
+            ...(editing === undefined || format !== editing.api ? { api: format } : {}),
             models,
             ...(noKey ? { noKey: true } : apiKey.trim() === "" ? {} : { apiKey }),
         };
