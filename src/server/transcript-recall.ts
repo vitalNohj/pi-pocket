@@ -202,7 +202,7 @@ export type HistoryControls =
               entry: EntryRecord,
               messages: readonly Message[],
               fallbackProvider: string | undefined,
-          ) => string | undefined;
+          ) => Promise<string | undefined>;
       }
     | { readonly status: "incomplete"; readonly retryable: boolean }
     | { readonly status: "limit_exceeded"; readonly reason: string }
@@ -253,13 +253,14 @@ const MAX_INDEXED_EDITS = 2_048;
 const MAX_INDEXED_PROVIDERS = 1_024;
 const MAX_INDEX_CACHE_CONVERSATIONS = 256;
 const MAX_NEIGHBOR_SEEK_ENTRIES = 256;
+const MAX_INPUT_SUBMISSIONS = 10_000;
 const PERSIST_WATERMARK_DELTA = 64;
 const MAX_TOOL_ARG_VALUE_CHARS = 200;
 const MAX_TOOL_CALL_CHARS = 600;
 const MAX_META_VALUE_CHARS = 80;
 
 const PROVIDER_WITHHELD_MESSAGE =
-    "Entry unavailable: recorded under a different model provider while cross-provider recall is off. The owner can allow cross-provider recall in Menu → Extensions → Total Recall.";
+    "Entry unavailable: recorded under a different model provider, or its provider is unknown, while cross-provider recall is off. The owner can allow cross-provider recall in Menu → Extensions → Total Recall.";
 
 function yieldToEventLoop(): Promise<void> {
     return new Promise((resolve) => {
@@ -520,9 +521,9 @@ function effectiveEditMapAt(
 const EDITED_PROVIDER = "unknown (edited history)";
 
 /**
- * The provider an entry was recorded under: its own assistant provider, else the nearest assistant run's. A tool
- * result follows its call, so it takes the run before it; a user turn takes the run that answered it. A neighbor
- * replaced with an assistant message can change that, so such an entry gets `EDITED_PROVIDER` (withheld).
+ * Provider attribution for entries other than user inputs: use the recorded assistant provider or nearby run
+ * metadata. A tool result follows its call, so prefer the preceding run. An edited assistant can change that
+ * inference, so use `EDITED_PROVIDER` in that case (withheld).
  */
 function resolveEntryProvider(
     entry: EntryRecord,
@@ -935,8 +936,15 @@ function isWithheld(
     currentProvider: string | undefined,
     crossProvider: boolean,
 ): boolean {
+    if (crossProvider) {
+        return false;
+    }
+
+    if (entry.role === "user") {
+        return currentProvider === undefined || entry.providerAtTime !== currentProvider;
+    }
+
     return (
-        !crossProvider &&
         currentProvider !== undefined &&
         entry.providerAtTime !== undefined &&
         entry.providerAtTime !== currentProvider
@@ -1255,6 +1263,84 @@ export class TranscriptRecall {
         const stored = await this.#storage().entry(id, entryId as unknown as EntryId, callContext);
 
         return stored?.entry;
+    }
+
+    /** A submission's own recorded answer establishes its run provider. A nearby answer is not proof. */
+    #providerResolver(
+        id: ConversationId,
+        spans: readonly RecallProviderSpan[],
+        editMap: ReadonlyMap<number, RecallEditRef>,
+        tail: number,
+        callContext: typeof background,
+    ): (
+        entry: EntryRecord,
+        messages: readonly Message[],
+        fallback: string | undefined,
+    ) => Promise<string | undefined> {
+        const submissions = new Map<ConversationId, Map<EntryId, EntryId>>();
+        const answerProviders = new Map<EntryId, string | undefined>();
+        let remaining = MAX_INPUT_SUBMISSIONS;
+
+        return async (entry, messages, fallback) => {
+            if (!isCitableEntry(entry) || !messages.some((message) => message.role === "user")) {
+                return resolveEntryProvider(entry, messages, spans, editMap, tail, fallback);
+            }
+
+            let answers = submissions.get(entry.conversationId);
+
+            if (answers === undefined) {
+                answers = new Map();
+                const storage = this.#storage();
+                let cursor: Cursor | undefined;
+
+                while (remaining > 0) {
+                    const page = await storage.scanSubmissions(
+                        {
+                            conversationId: entry.conversationId,
+                            status: "done",
+                            order: "descending",
+                        },
+                        Math.min(RECALL_SCAN_PAGE_SIZE, remaining),
+                        cursor,
+                        callContext,
+                    );
+
+                    for (const record of page.items) {
+                        if (
+                            record.type === "input" &&
+                            record.status === "done" &&
+                            Number(record.answer) <= tail
+                        ) {
+                            answers.set(record.entry, record.answer);
+                        }
+                    }
+
+                    remaining -= page.items.length;
+                    cursor = page.next;
+
+                    if (cursor === undefined) {
+                        break;
+                    }
+                }
+
+                submissions.set(entry.conversationId, answers);
+            }
+
+            const answer = answers.get(entry.id);
+
+            if (answer === undefined || editMap.get(Number(answer))?.action === "replace") {
+                return undefined;
+            }
+
+            if (!answerProviders.has(answer)) {
+                // A fork might inherit the input but not the answer. Use the caller's visible history.
+                const result = await this.#lookupVisibleEntry(id, Number(answer), callContext);
+
+                answerProviders.set(answer, assistantProviderOf(result?.model ?? []));
+            }
+
+            return answerProviders.get(answer);
+        };
     }
 
     async #lookupReplacementEdit(
@@ -1931,6 +2017,13 @@ export class TranscriptRecall {
             beforeEntryId === undefined ? pageCeiling : Math.min(pageCeiling, beforeEntryId - 1);
 
         const initialProvider = (await this.#app.agentState(id))?.model?.provider;
+        const providerFor = this.#providerResolver(
+            id,
+            indexResult.state.providers,
+            editMap,
+            controlTail,
+            callContext,
+        );
         const scannedCandidates: NormalizedEntry[] = [];
         let scannedEntries = 0;
         let scannedChars = 0;
@@ -1989,14 +2082,7 @@ export class TranscriptRecall {
                         id,
                         entry,
                         edit,
-                        resolveEntryProvider(
-                            entry,
-                            effectiveMessages,
-                            indexResult.state.providers,
-                            editMap,
-                            controlTail,
-                            initialProvider,
-                        ),
+                        await providerFor(entry, effectiveMessages, initialProvider),
                         true,
                     );
 
@@ -2317,6 +2403,14 @@ export class TranscriptRecall {
         this.#assertAuthorized(id, signal);
         const crossProvider = this.crossProviderEnabled();
 
+        const providerFor = this.#providerResolver(
+            id,
+            indexResult.state.providers,
+            editMap,
+            snapshotTail,
+            callContext,
+        );
+
         const normalize = async (entry: EntryRecord): Promise<NormalizedEntry | undefined> => {
             const { edit, messages } = await this.#effective(
                 id,
@@ -2325,14 +2419,7 @@ export class TranscriptRecall {
                 editEntryCache,
                 callContext,
             );
-            const provider = resolveEntryProvider(
-                entry,
-                messages,
-                indexResult.state.providers,
-                editMap,
-                snapshotTail,
-                currentProvider,
-            );
+            const provider = await providerFor(entry, messages, currentProvider);
 
             return this.#normalizeEntry(id, entry, edit, provider, true);
         };
@@ -2754,7 +2841,7 @@ export class TranscriptRecall {
                     edit: undefined,
                     messages: entry.model ?? [],
                 }),
-                resolveProvider: (_entry, _messages, fallbackProvider) => fallbackProvider,
+                resolveProvider: async (_entry, _messages, fallbackProvider) => fallbackProvider,
             };
         }
 
@@ -2858,15 +2945,13 @@ export class TranscriptRecall {
             effectiveResetId,
             resolveEffective: (entry) =>
                 this.#effective(id, entry, editMap, editEntryCache, callContext),
-            resolveProvider: (entry, messages, fallbackProvider) =>
-                resolveEntryProvider(
-                    entry,
-                    messages,
-                    state.providers,
-                    editMap,
-                    liveTail,
-                    fallbackProvider,
-                ),
+            resolveProvider: this.#providerResolver(
+                id,
+                state.providers,
+                editMap,
+                liveTail,
+                callContext,
+            ),
         };
     }
 }

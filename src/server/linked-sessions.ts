@@ -2880,7 +2880,11 @@ export class LinkedSessions implements LinkedSessionsApi {
                         continue;
                     }
 
-                    const entryProvider = controls.resolveProvider(entry, messages, targetProvider);
+                    const entryProvider = await controls.resolveProvider(
+                        entry,
+                        messages,
+                        targetProvider,
+                    );
 
                     if (
                         isHistoryProviderWithheld(

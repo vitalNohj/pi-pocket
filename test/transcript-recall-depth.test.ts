@@ -24,6 +24,7 @@ import {
     fillerTurns,
     isCompactionPrompt,
     recallSession,
+    recordAnswer,
     toolResultTurn,
     userTurn,
 } from "./recall-helpers.ts";
@@ -612,6 +613,12 @@ test("provider-switch withholding and pre-match secret redaction hold across 5,0
         );
 
         provAToolResultId = Number(tr.id);
+        const answer = await tx.appendEntry(
+            id,
+            assistantTurn("answer after tool use", { provider: "faux" }),
+        );
+
+        await recordAnswer(app, tx, id, answer.id, u.id);
     }, context);
 
     await appendSyntheticFiller(app, id, 4_600, {
@@ -1428,6 +1435,9 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
         );
         const d = await tx.appendEntry(id, userTurn("SNAP_CTRL_NEEDLE delta-kept"));
         const e = await tx.appendEntry(id, userTurn("SNAP_CTRL_NEEDLE epsilon-page1-hit"));
+        const answer = await tx.appendEntry(id, assistantTurn("faux answer for the saved page"));
+
+        await recordAnswer(app, tx, id, answer.id, a.id, b.id, c.id, d.id, e.id);
 
         omitId = Number(a.id);
         replaceId = Number(b.id);
@@ -1534,9 +1544,6 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
         assert.equal(verifiedAtOld.valid.has(replaceId), true);
         assert.equal(verifiedAtOld.valid.has(keepId), true);
 
-        await app.harness.commit(async (tx) => {
-            await tx.appendEntry(id, assistantTurn("faux answer for saved page"));
-        }, context);
         const origAgentState = app.agentState.bind(app);
         let mockedProvider: string | undefined = "other-provider";
 
@@ -2050,10 +2057,15 @@ test("a reset committed while search persists the index keeps that call's omit e
 
     app2.setExtensionSettings(owner(app2), "transcript-recall", { crossProviderRecall: false });
     await say(app2, id2, "RACE_BOOT");
-    await appendTurns(app2, id2, [
-        userTurn("RACE_QUESTION_ANSWERED_BY_B"),
-        assistantTurn("RACE_OTHER_PROVIDER_TEXT", { provider: "faux-b" }),
-    ]);
+    await app2.harness.commit(async (tx) => {
+        const input = await tx.appendEntry(id2, userTurn("RACE_QUESTION_ANSWERED_BY_B"));
+        const answer = await tx.appendEntry(
+            id2,
+            assistantTurn("RACE_OTHER_PROVIDER_TEXT", { provider: "faux-b" }),
+        );
+
+        await recordAnswer(app2, tx, id2, answer.id, input.id);
+    }, context);
     await app2.transcriptRecall.search(id2, { query: "RACE_BOOT" }, { turnKey: "rb-0" });
     await appendTurns(app2, id2, fillerTurns(PERSIST_DELTA_FILLER, "raceb"));
 

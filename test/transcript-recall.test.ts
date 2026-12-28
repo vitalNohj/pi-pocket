@@ -25,6 +25,7 @@ import {
     entryText,
     isCompactionPrompt,
     recallSession,
+    recordAnswer,
     toolResultTurn,
     userTurn,
 } from "./recall-helpers.ts";
@@ -727,6 +728,50 @@ test("pre-match secret redaction prevents prefix-search oracle and never returns
     assert.ok(secretArgRead.text.includes("[arg-secret]"), secretArgRead.text);
 });
 
+test("recall only returns inputs with a recorded provider when cross-provider recall is off", async () => {
+    const { app, id } = await recallSession(openApps, "recall-input-provenance");
+    const [unanswered] = await appendTurns(app, id, [userTurn("PROVENANCE_UNANSWERED")]);
+
+    // A later run on this provider does not supply provenance for the unpaired input.
+    await say(app, id, "PROVENANCE_ANSWERED");
+    const answered = Number(
+        (await allRawEntries(app, id)).find(
+            (entry) => entry.kind === "pi.user" && entryText(entry).includes("PROVENANCE_ANSWERED"),
+        )!.id,
+    );
+
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: false });
+    const search = () =>
+        app.transcriptRecall.search(
+            id,
+            { query: "PROVENANCE_", role: "user" },
+            { turnKey: "input-provenance" },
+        );
+    const read = (entryId: number) =>
+        app.transcriptRecall.read(
+            id,
+            { entryId, before: 1, after: 0 },
+            { turnKey: "input-provenance" },
+        );
+
+    assert.deepEqual(
+        (await search()).details.hits.map((hit) => hit.entryId),
+        [answered],
+    );
+    assert.equal((await read(unanswered!)).details.entries.length, 0);
+    const kept = await read(answered);
+
+    assert.match(kept.text, /PROVENANCE_ANSWERED/);
+    assert.doesNotMatch(kept.text, /PROVENANCE_UNANSWERED/);
+
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: true });
+    assert.match((await read(unanswered!)).text, /PROVENANCE_UNANSWERED/);
+    assert.deepEqual(
+        (await search()).details.hits.map((hit) => hit.entryId),
+        [answered, unanswered],
+    );
+});
+
 test("with crossProviderRecall turned off, a provider switch withholds earlier-provider turns until it is on again", async () => {
     const fauxA = fauxProvider({
         provider: "faux",
@@ -855,18 +900,16 @@ test("with crossProviderRecall turned off, a provider switch withholds earlier-p
 
     const assistantOf = (provider: string, text: string) =>
         assistantTurn(text, { provider, model: "m" }).model![0]!;
-    let replacedAssistantId = 0;
-
-    await app.harness.commit(async (tx) => {
-        replacedAssistantId = Number(
-            (
-                await tx.appendEntry(
-                    id,
-                    assistantTurn("beta answer", { provider: "faux-b", model: "m" }),
-                )
-            ).id,
+    const replacedAssistantId = await app.harness.commit(async (tx) => {
+        const input = await tx.appendEntry(id, userTurn("REPLACE_GUARD_FACT"));
+        const answer = await tx.appendEntry(
+            id,
+            assistantTurn("beta answer", { provider: "faux-b", model: "m" }),
         );
-        await tx.appendEntry(id, userTurn("REPLACE_GUARD_FACT"));
+
+        await recordAnswer(app, tx, id, answer.id, input.id);
+
+        return answer.id;
     }, context);
 
     const beforeReplace = await app.transcriptRecall.search(
@@ -883,7 +926,7 @@ test("with crossProviderRecall turned off, a provider switch withholds earlier-p
             data: {},
             edits: [
                 {
-                    target: replacedAssistantId as unknown as EntryId,
+                    target: replacedAssistantId,
                     action: "replace",
                     messages: [assistantOf("faux", "alpha answer")],
                 },
@@ -924,11 +967,17 @@ test("with crossProviderRecall turned off, a provider switch withholds earlier-p
     });
     await say(app, tailId, "tail session seed");
 
-    const [, tailFactId, placeholderId] = await appendTurns(app, tailId, [
-        assistantTurn("beta again", { provider: "faux-b" }),
-        userTurn("TAIL_GUARD_FACT"),
-        userTurn("TAIL_PLACEHOLDER"),
-    ]);
+    const [tailFactId, tailAnswerId] = await app.harness.commit(async (tx) => {
+        const input = await tx.appendEntry(tailId, userTurn("TAIL_GUARD_FACT"));
+        const answer = await tx.appendEntry(
+            tailId,
+            assistantTurn("beta again", { provider: "faux-b" }),
+        );
+
+        await recordAnswer(app, tx, tailId, answer.id, input.id);
+
+        return [Number(input.id), answer.id] as const;
+    }, context);
     const tailBefore = await app.transcriptRecall.search(
         tailId,
         { query: "TAIL_GUARD_FACT" },
@@ -942,7 +991,7 @@ test("with crossProviderRecall turned off, a provider switch withholds earlier-p
             data: {},
             edits: [
                 {
-                    target: placeholderId as unknown as EntryId,
+                    target: tailAnswerId,
                     action: "replace",
                     messages: [assistantOf("faux", "alpha tail answer")],
                 },

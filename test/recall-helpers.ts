@@ -8,7 +8,9 @@ import type {
     EntryDraft,
     EntryId,
     EntryRecord,
+    Tx,
 } from "@earendil-works/pi-durable";
+import { ownRequest } from "../src/server/requests.ts";
 import { TRANSCRIPT_RECALL_FILE } from "../src/server/transcript-recall.ts";
 
 const USAGE = {
@@ -116,6 +118,26 @@ export async function appendTurns(
     }
 
     return ids;
+}
+
+/** Model a completed durable run for one or more synthetic input entries. */
+export async function recordAnswer(
+    app: App,
+    tx: Tx,
+    conversationId: ConversationId,
+    answer: EntryId,
+    ...inputs: EntryId[]
+): Promise<void> {
+    for (const entry of inputs) {
+        await tx.createSubmission({
+            type: "input",
+            conversationId,
+            entry,
+            status: "done",
+            answer,
+            requestId: ownRequest(owner(app).id, `recall-fixture-${entry}`),
+        });
+    }
 }
 
 export async function allRawEntries(app: App, id: ConversationId): Promise<EntryRecord[]> {
