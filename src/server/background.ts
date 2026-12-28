@@ -2412,7 +2412,7 @@ export class BackgroundTasks {
      * a watch or a stop would take their process ids for this machine's. Recorded first, so that the watches' aborts
      * find nothing to stop.
      */
-    async abandon(conversationId: ConversationId): Promise<void> {
+    async abandon(conversationId: ConversationId, authorize: () => void): Promise<void> {
         const unfinished = (item: BackgroundTask) =>
             item.status === "running" || item.status === "starting";
         const items =
@@ -2425,7 +2425,11 @@ export class BackgroundTasks {
         const watches: TaskId[] = [];
 
         await this.#app.harness.commit(async (tx) => {
-            for (const item of Object.values((await tx.doc(BackgroundDoc, conversationId)).items)) {
+            const stored = (await tx.doc(BackgroundDoc, conversationId)).items;
+
+            authorize();
+
+            for (const item of Object.values(stored)) {
                 if (unfinished(item)) {
                     item.status = "lost";
                     item.endedAt = this.#app.now();

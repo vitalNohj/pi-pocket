@@ -21,7 +21,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
 import { Runner } from "../packages/runner/src/runner.ts";
 import type { User } from "../src/server/config.ts";
 import { BackgroundDoc, DeletedDoc, SessionsDoc } from "../src/server/docs.ts";
@@ -250,6 +250,41 @@ test("a session on another computer leaves with its worktree and its tasks there
     assert.ok(record.done !== undefined);
 });
 
+test("linked session cleanup tries all stops and keeps files when a stop is unconfirmed", async (t) => {
+    const id = await there("Unconfirmed cleanup stop", true);
+    const worktree = app.sessionMeta(id)!.worktree!;
+    const tasks = ["unconfirmed", "later"];
+    const attempts: string[] = [];
+    const list = app.background.list.bind(app.background);
+
+    await archive(id);
+    t.mock.method(app.background, "list", async (target: ConversationId) =>
+        target === id
+            ? (tasks.map((id) => ({ id })) as Awaited<ReturnType<typeof list>>)
+            : list(target),
+    );
+    t.mock.method(app.background, "stop", async (_session: ConversationId, task: string) => {
+        attempts.push(task);
+
+        return task === "unconfirmed"
+            ? { status: "running", processAlive: true }
+            : { status: "stopped", processAlive: false };
+    });
+    const forget = t.mock.method(app.background, "forgetFiles", async () => {});
+    const abandon = t.mock.method(app.background, "abandon", async () => {});
+
+    const removed = await call("remove", { ids: [id] });
+
+    assert.deepEqual(attempts, tasks);
+    assert.equal(forget.mock.callCount(), 0);
+    assert.equal(abandon.mock.callCount(), 0);
+    assert.deepEqual(removed.data.outcomes, [
+        { id: Number(id), done: false, why: "A background task may still be running." },
+    ]);
+    assert.equal(app.sessionMeta(id)?.archived, true);
+    assert.equal(existsSync(worktree.path), true);
+});
+
 test("removing an archived linked session refuses a worktree replaced during task cleanup", async (t) => {
     const id = await there("Worktree changes during cleanup", true);
     const inspected = app.sessionMeta(id)!.worktree!;
@@ -358,6 +393,70 @@ test("tasks on a computer that is not reached any more are given up, and no proc
             // Already gone.
         }
     }
+});
+
+test("cleanup rechecks authority after reading unfinished tasks from a gone runner", async (t) => {
+    const id = await there("Authority changes during cleanup", false);
+    const user = owner(app);
+
+    await archive(id);
+    await app.harness.commit(async (tx) => {
+        (await tx.doc(BackgroundDoc, id)).items.fixture = {
+            id: "fixture",
+            status: "running",
+            command: "fixture",
+            cwd: repo,
+            pid: 0,
+            startedAt: 1,
+            notify: true,
+            taskId: 999999 as unknown as TaskId,
+            read: 0,
+        };
+    }, context);
+
+    const stored = app.runners.stored.bind(app.runners);
+    const canSee = app.canSee.bind(app);
+    let visible = true;
+    let abandoning = false;
+
+    t.mock.method(app.runners, "stored", (runner: string) =>
+        runner === computer ? undefined : stored(runner),
+    );
+    t.mock.method(app, "canSee", (viewer: User, target: ConversationId) =>
+        target === id && viewer.id === user.id ? visible : canSee(viewer, target),
+    );
+    const abandon = app.background.abandon.bind(app.background);
+
+    t.mock.method(app.background, "abandon", async (...args: Parameters<typeof abandon>) => {
+        abandoning = true;
+
+        try {
+            await abandon(...args);
+        } finally {
+            abandoning = false;
+        }
+    });
+    const snapshot = app.harness.snapshot.bind(app.harness) as (...args: unknown[]) => unknown;
+
+    t.mock.method(app.harness, "snapshot", async (...args: unknown[]) => {
+        const result = await snapshot(...args);
+
+        if (abandoning && args[0] === BackgroundDoc && args[1] === id) {
+            visible = false;
+        }
+
+        return result;
+    });
+
+    const [outcome] = (await call("remove", { ids: [id] })).data.outcomes;
+    const task = (await app.harness.snapshot(BackgroundDoc, id, context))!.items.fixture;
+
+    assert.equal(visible, false);
+    assert.equal(outcome.done, false);
+    assert.match(outcome.why, /Only who is in charge/);
+    assert.equal(task?.status, "running");
+    assert.equal(task?.notify, true);
+    assert.equal(app.sessionMeta(id)?.archived, true);
 });
 
 test("what cannot be removed there keeps the session, and a plan never makes anyone renew an approval", async () => {

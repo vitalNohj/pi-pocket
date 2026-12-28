@@ -1528,35 +1528,56 @@ export class SessionCleanup {
         id: ConversationId,
         user: User,
         worktree: WorktreeTarget | undefined,
+        authorize: () => void,
     ): Promise<void> {
         const app = this.#app;
-        const computer = app.runnerOf(id);
-
-        const authorize = () => {
-            this.#requireCharge(this.#user(user.id), [id]);
-
-            if (app.sessionMeta(id) === undefined || app.runnerOf(id) !== computer) {
-                throw new HttpError(409, "The session computer changed during cleanup.");
-            }
-        };
+        const taskIds = new Map<ConversationId, string[]>();
+        let why: string | undefined;
 
         for (const each of app.conversationsOf(id)) {
             authorize();
             const tasks = await app.background.list(each);
 
-            for (const task of tasks) {
-                await app.background.stop(each, task.id, "pi", authorize);
-            }
-
-            await app.background.forgetFiles(
+            taskIds.set(
                 each,
                 tasks.map((task) => task.id),
-                authorize,
             );
+
+            for (const task of tasks) {
+                try {
+                    const stopped = await app.background.stop(each, task.id, "pi", authorize);
+
+                    if (
+                        stopped !== undefined &&
+                        (stopped.processAlive !== false || isLiveBackgroundTask(stopped))
+                    ) {
+                        why ??= "A background task may still be running.";
+                    }
+                } catch (error) {
+                    if (app.commands.stopping) {
+                        throw error;
+                    }
+
+                    authorize();
+                    why ??= describe(error);
+                }
+            }
+        }
+
+        // Keep files for all tasks until every stop is confirmed.
+        if (why !== undefined) {
+            throw new HttpError(409, why);
+        }
+
+        for (const [each, ids] of taskIds) {
+            await app.background.forgetFiles(each, ids, authorize);
         }
 
         if (worktree !== undefined) {
-            await app.commands.removeWorktree(id, user, false, { expected: worktree });
+            await app.commands.removeWorktree(id, user, false, {
+                expected: worktree,
+                check: authorize,
+            });
         }
     }
 
@@ -1605,6 +1626,14 @@ export class SessionCleanup {
         let worktreeAccess: FolderAccess | undefined = localAccess;
 
         if (runner !== undefined) {
+            const authorize = () => {
+                this.#requireCharge(this.#user(user.id), [id]);
+
+                if (app.sessionMeta(id) === undefined || app.runnerOf(id) !== runner) {
+                    throw new HttpError(409, "The session computer changed during cleanup.");
+                }
+            };
+
             const place = await this.#place(id, user);
 
             if (place.at === "away") {
@@ -1637,7 +1666,7 @@ export class SessionCleanup {
                     throw new HttpError(409, "The session worktree changed during cleanup.");
                 }
 
-                await this.#clearThere(id, user, worktree);
+                await this.#clearThere(id, user, worktree, authorize);
 
                 if (worktree !== undefined) {
                     seen = undefined;
@@ -1645,9 +1674,9 @@ export class SessionCleanup {
             }
 
             // Tasks on a computer that is `gone` cannot be stopped there, and must not be looked for here.
-            for (const each of tree) {
-                this.#requireCharge(this.#user(user.id), [id]);
-                await app.background.abandon(each as unknown as ConversationId);
+            for (const each of conversations) {
+                authorize();
+                await app.background.abandon(each, authorize);
             }
         }
 
