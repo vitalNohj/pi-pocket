@@ -580,6 +580,13 @@ ${DOM_HELPERS_SOURCE}
     const originalText = String(el.textContent ?? "");
     const before = squash(originalText);
 
+    // What a revert puts back. The page cannot see it: it is in this world's own globals, which go with the document.
+    const kept = (globalThis.pocketEdited ??= new WeakMap());
+
+    if (!kept.has(el)) {
+        kept.set(el, [...el.childNodes]);
+    }
+
     // Plain-text update only — never innerHTML.
     el.textContent = input.text;
 
@@ -615,7 +622,14 @@ ${DOM_HELPERS_SOURCE}
 
     const before = squash(el.textContent);
 
-    el.textContent = input.originalText;
+    const nodes = globalThis.pocketEdited?.get(el);
+
+    if (nodes) {
+        el.replaceChildren(...nodes);
+        globalThis.pocketEdited.delete(el);
+    } else {
+        el.textContent = input.originalText;
+    }
 
     const after = squash(el.textContent);
 

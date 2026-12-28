@@ -2582,7 +2582,8 @@ export class RenderSession {
                     }
                 }
             } else {
-                keysToRevert.push(...this.#textOverrides.keys());
+                // The newest first: an edit of a block holds the edits before it of what is in the block.
+                keysToRevert.push(...[...this.#textOverrides.keys()].reverse());
             }
 
             const reverted: Array<{ target: DesignTarget; before: string; after: string }> = [];

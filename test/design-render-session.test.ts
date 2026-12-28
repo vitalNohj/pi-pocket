@@ -5487,3 +5487,45 @@ test("post-adoption commit failure fails closed without SSE state event or live 
         await mgr.disposeAll();
     }
 });
+
+test(
+    "a revert of an edited text gives back what was in it, also after an edit inside it",
+    { skip: findBrowser() === undefined, timeout: 30_000 },
+    async () => {
+        const id = "rich-revert";
+        const path = "c/" + session + "/render/sessions";
+        const content =
+            '<!doctype html><body><p id="rich">Read <a href="#more">the guide</a> first</p></body>';
+
+        await publishDesign(app, session, { id, title: "Rich text", content });
+        const created = await call("owner", path, { id, viewport: "mobile" });
+
+        assert.equal(created.status, 200);
+        const sid = path + "/" + created.data!.sessionId;
+        const edit = (body: Record<string, unknown>) =>
+            call("owner", sid + "/commands", { type: "edit-text", ...body });
+        const html = async (body: Record<string, unknown>) =>
+            (await edit(body)).data!.result.items.at(-1).target.html as string;
+
+        try {
+            assert.equal((await edit({ enabled: true })).status, 200);
+
+            for (const text of ["Plain", "Plain again"]) {
+                assert.equal((await edit({ selector: "#rich", text })).status, 200);
+            }
+
+            const rich = /Read <a href="#more">the guide<\/a> first/;
+
+            assert.match(await html({ selector: "#rich", revert: true }), rich);
+            assert.equal((await edit({ selector: "#rich > a", text: "the book" })).status, 200);
+            assert.equal((await edit({ selector: "#rich", text: "Plain" })).status, 200);
+            const all = await edit({ revert: true });
+
+            assert.equal(all.data!.result.reverted, 2);
+            assert.equal((await edit({ selector: "#rich", text: "Plain" })).status, 200);
+            assert.match(await html({ selector: "#rich", revert: true }), rich);
+        } finally {
+            await call("owner", sid, undefined, "DELETE");
+        }
+    },
+);

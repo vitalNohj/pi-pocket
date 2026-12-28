@@ -466,3 +466,26 @@ test("one click opens a pill, also when its dock has no room", real, async () =>
     await press();
     await see(`document.querySelector('${box(id)}').dataset.place === "left"`);
 });
+
+test("a page that goes back to the one before it shows that one", real, async () => {
+    const shown = () =>
+        run(
+            `return document.querySelector("#inert .widget-inert:not(.behind)")?.srcdoc.match(/Page (\\w)/)?.[1] ?? ""`,
+        );
+
+    await run(`
+        const { render } = await import("preact");
+        const { html } = await import("/ui.js");
+        const { InertPage } = await import("/widget-preview.js");
+        const at = document.body.appendChild(Object.assign(document.createElement("div"), { id: "inert" }));
+
+        window.draw = (name) => render(html\`<\${InertPage} source=\${"<p>Page " + name + "</p>"} title="Page" />\`, at);
+
+        return 1;
+    `);
+
+    for (const name of ["A", "B", "A", "C"]) {
+        await run(`draw("${name}"); return 1`);
+        await until(async () => (await shown()) === name, `page ${name}`);
+    }
+});

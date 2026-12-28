@@ -130,8 +130,8 @@ export default () => defineExtension({ name: "stuck", sections: [section("stuck"
 test("a server is not ended for a debugger or sleep, after 3 times in an hour, or when that cannot be noted", async () => {
     const watchdog = new URL("../src/server/watchdog.ts", import.meta.url).href;
 
-    /** Whether a process whose thread stops for 4 s goes on, when 2 s are the limit. */
-    const goesOn = async (last: number[], first = "", sleeps = false) => {
+    /** Whether a process whose thread stops for `stopped` ms goes on, when 2 s are the limit. */
+    const goesOn = async (last: number[], first = "", sleeps = false, stopped = 4000) => {
         const file = join(mkdtempSync(join(root, "watched-")), "restarts.json");
 
         writeFileSync(file, JSON.stringify(last));
@@ -148,10 +148,10 @@ test("a server is not ended for a debugger or sleep, after 3 times in an hour, o
 import { open } from "node:inspector";
 const end = startWatchdog(${JSON.stringify(file)}, 2000);
 ${first === "debugger" ? "open(0);" : ""}
-await new Promise((resolve) => setTimeout(resolve, 1500));
+${first === "at once" ? "" : "await new Promise((resolve) => setTimeout(resolve, 1500));"}
 console.log("ready");
 if (${sleeps}) await new Promise((resolve) => setTimeout(resolve, 5000));
-else for (const until = Date.now() + 4000; Date.now() < until;);
+else for (const until = Date.now() + ${stopped}; Date.now() < until;);
 end();
 `,
         );
@@ -176,11 +176,14 @@ end();
         goesOn([now, now, now]),
         goesOn([], "no note"),
         goesOn([], "debugger"),
+        goesOn([], "at once"),
+        // The first of the three is an hour ago soon after the first refusal.
+        goesOn([now - HOUR + 6000, now, now], "", false, 14_000),
         ...(process.platform === "win32" ? [] : [goesOn([], "", true)]),
     ];
 
     assert.deepEqual(
         await Promise.all(cases),
-        [false, false, true, true, true, true].slice(0, cases.length),
+        [false, false, true, true, true, false, false, true].slice(0, cases.length),
     );
 });

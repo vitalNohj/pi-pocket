@@ -289,12 +289,7 @@ export class Folders {
         }
     }
 
-    #ask(
-        folder: string,
-        name: ReadName,
-        args: unknown[],
-        check?: () => void,
-    ): Promise<unknown> {
+    #ask(folder: string, name: ReadName, args: unknown[], check?: () => void): Promise<unknown> {
         const limit = LONG.has(name) ? FOLDER_LIMITS.longestMs : FOLDER_LIMITS.readMs;
 
         if (WRITES.has(name)) {
@@ -307,9 +302,7 @@ export class Folders {
 
         if (late !== undefined) {
             if (Date.now() < late.until) {
-                return "error" in late
-                    ? Promise.reject(late.error)
-                    : Promise.resolve(late.value);
+                return "error" in late ? Promise.reject(late.error) : Promise.resolve(late.value);
             }
 
             this.#late.delete(key);
