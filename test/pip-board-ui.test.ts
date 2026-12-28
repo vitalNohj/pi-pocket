@@ -1125,27 +1125,44 @@ test("Sending… ends on its own message, and no try goes after its 90 seconds",
     await fresh("board");
 
     try {
-        // The server took the message as an entry the view does not have, and every row shown has a higher id: none
-        // of them is this message, so the line waits (here for the view that never comes: 2 seconds, not 15).
+        // A higher entry does not end the wait. Hold only the visibility timeout until we have checked the line.
         await page.evaluate(`const real = window.fetch;
-            ${OUTBOX}.sendLimits.shown = 2000;
+            const timeout = window.setTimeout;
+            const shown = 12_345;
+            ${OUTBOX}.sendLimits.shown = shown;
+            window.setTimeout = (run, delay, ...args) => {
+                if (delay !== shown) return timeout(run, delay, ...args);
+                window.expireShown = () => run(...args);
+                return 0;
+            };
             window.fetch = (url, init) =>
                 String(url).endsWith('/submit')
                     ? Promise.resolve(new Response(
                           JSON.stringify({ submissionId: 2 ** 40, requestId: 'x', status: 'placed', entry: 0 }),
                           { status: 200, headers: { 'content-type': 'application/json' } }))
                     : real(url, init);
-            window.unlose = () => { window.fetch = real; };`);
-        await app.commands.submit(background, owner(app), {
+            window.unlose = () => {
+                window.fetch = real;
+                window.setTimeout = timeout;
+                delete window.expireShown;
+            };`);
+        const { submissionId } = await app.commands.submit(background, owner(app), {
             text: "a row already here",
             requestId: crypto.randomUUID(),
         });
-        await see(`${STORE}.store.state.view.order.at(-1) > 0`, "rows with higher ids show");
+
+        await (await app.harness.submission(submissionId, context))!.wait(context);
+        await see(
+            `!${STORE}.store.state.view.live.busy &&
+                document.querySelector('.pane .transcript')?.textContent.includes('PiP heard: a row already here')`,
+            "the earlier run's answer in the idle view",
+        );
         await type(BOX, "is a newer row mine");
         await page.evaluate(`document.querySelector('${BOX}').focus()`);
         await page.press("Enter");
         await see(`document.querySelector('${BOX}').value === ''`, "the server took it");
         assert.equal(await line(), true, "a newer row is not this message");
+        await page.evaluate(`window.expireShown()`);
         await see(
             `!document.querySelector('.pane .live-line')?.textContent.includes('Sending…')`,
             "the line lets go in the end",

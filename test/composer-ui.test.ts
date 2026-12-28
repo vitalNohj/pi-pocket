@@ -822,19 +822,46 @@ test("Ctrl+R searches what was sent and gives the draft back", real, async () =>
             remember("Check the ferry timetable import", scope);
             remember("Remember the keyboard focus", scope);
         `);
-        const value = async () =>
-            await page.evaluate(`return document.querySelector(".composer textarea").value`);
+        const draft = "Please check the ";
+        const value = () =>
+            page.evaluate(`return document.querySelector(".composer textarea")?.value ?? null`);
+        const focusBox = (expected?: string) =>
+            until(
+                async () =>
+                    (await page.evaluate(`
+                        const box = document.querySelector(".composer textarea");
+                        const expected = ${JSON.stringify(expected ?? null)};
 
-        await page.type({ selector: ".composer textarea" }, "Please check the ");
-        await page.press("Ctrl+r");
-        await until(async () => (await value()) === "", "the box empty for the search");
+                        if (!box || (expected !== null && box.value !== expected)) {
+                            return false;
+                        }
+
+                        box.focus();
+                        return box === document.activeElement;
+                    `)) === "true",
+                "the focused message box",
+            );
+
+        const startSearch = async () => {
+            // Without focus in the box, Ctrl+R reloads the page instead of searching history.
+            await focusBox(draft);
+            await page.press("Ctrl+r");
+            assert.ok(
+                await page.waitFor({ text: "History · type to search · Esc for your draft" }),
+            );
+            await until(async () => (await value()) === "", "the box empty for the search");
+        };
+
+        await focusBox();
+        await page.type(undefined, draft);
+        await startSearch();
         await page.type(undefined, "ferry", { append: true });
         assert.ok(await page.waitFor({ text: "Check the ferry timetable import" }));
 
         await page.press("Escape");
-        await until(async () => (await value()) === "Please check the ", "the draft back");
+        await until(async () => (await value()) === draft, "the draft back");
 
-        await page.press("Ctrl+r");
+        await startSearch();
         await page.type(undefined, "ferry", { append: true });
         await page.press("Enter");
         await until(
@@ -842,7 +869,7 @@ test("Ctrl+R searches what was sent and gives the draft back", real, async () =>
             "the message found",
         );
         await page.click({ selector: ".history-hint button" });
-        await until(async () => (await value()) === "Please check the ", "Back to draft");
+        await until(async () => (await value()) === draft, "Back to draft");
     });
 });
 
