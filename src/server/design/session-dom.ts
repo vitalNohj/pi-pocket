@@ -588,13 +588,8 @@ ${DOM_HELPERS_SOURCE}
     const originalText = String(el.textContent ?? "");
     const before = squash(originalText);
 
-    const edit = edits.get(el);
-
-    if (!edit) {
+    if (!edits.has(el)) {
         edits.set(el, { id: input.newId, nodes: [...el.childNodes] });
-    } else if ([...edits].some(([other, { id }]) => other !== el && id === edit.id)) {
-        // A revert copied the element with its edit: from here on each has its own.
-        edits.set(el, { id: input.newId, nodes: edit.nodes });
     }
 
     // Plain-text update only — never innerHTML.
@@ -642,22 +637,18 @@ ${DOM_HELPERS_SOURCE}
 
     // The element itself: another one can have its selector or its pid now, and a long selector is cut on its way.
     const edits = globalThis.pocketEdits ?? new Map();
-    // More than one when a revert had to copy the element.
-    const mine = [...edits].filter(([, each]) => each.id === input.editId);
+    const [el, edit] = [...edits].find(([, each]) => each.id === input.editId) ?? [];
     // An edit around it took it out of the page, and gives it back when it is reverted itself.
-    const isHeld = (el) =>
+    const held =
+        el !== undefined &&
         !el.isConnected &&
         [...edits.values()].some((each) => each.nodes.some((node) => node.contains(el)));
-    const held = mine.some(([el]) => isHeld(el));
-    const inPage = mine.filter(([el]) => el.isConnected);
 
-    for (const [el] of mine) {
-        if (!isHeld(el)) {
-            edits.delete(el);
-        }
+    if (el && !held) {
+        edits.delete(el);
     }
 
-    if (inPage.length === 0) {
+    if (!el?.isConnected) {
         return {
             reverted: false,
             held,
@@ -669,58 +660,14 @@ ${DOM_HELPERS_SOURCE}
         };
     }
 
-    const elementsOf = (node) => (isEl(node) ? [node, ...node.querySelectorAll("*")] : []);
-
-    // A copy has nothing of the node itself: not the names that must find it, and for an edit inside it, copies of what
-    // that edit gives back. Such an edit is then of both, until one of them is edited again.
-    const copyOf = (node, within = []) => {
-        const copy = node.cloneNode(true);
-        const copies = elementsOf(copy);
-
-        for (const each of copies) {
-            for (const name of ["id", "name", "data-pid"]) {
-                each.removeAttribute(name);
-            }
-        }
-
-        elementsOf(node).forEach((each, index) => {
-            const edit = edits.get(each);
-
-            // The page can put an element in what was in it.
-            if (edit && !within.includes(each)) {
-                const nodes = edit.nodes.map((saved) => copyOf(saved, [...within, each]));
-
-                edits.set(copies[index], { id: edit.id, nodes });
-            }
-        });
-
-        return copy;
-    };
-
-    // The page, or the revert of another edit, can have put the node in another place in the page, or in an element that
-    // another edit gives back. That place keeps it, and this one gets a copy.
-    const nodeFor = (el, node) => {
-        const isElsewhere = node.isConnected
-            ? !el.contains(node)
-            : [...edits.values()].some((each) =>
-                  each.nodes.some((other) => other !== node && other.contains(node)),
-              );
-
-        return isElsewhere ? copyOf(node) : node;
-    };
-
-    const [el] = inPage[0];
     const before = squash(el.textContent);
 
-    for (const [each, { nodes }] of inPage) {
-        each.replaceChildren(...nodes.map((node) => nodeFor(each, node)));
-    }
+    el.replaceChildren(...edit.nodes);
 
     const after = squash(el.textContent);
 
     return {
         reverted: true,
-        held,
         target: targetOf(el),
         textBlock: textBlockOf(el),
         before,
@@ -1208,10 +1155,7 @@ export async function editsInPage(
             ref.selector === undefined ||
             (onlyOne ? each.isOne === true : target?.selector === ref.selector);
 
-        const id = String(each.id);
-
-        // An edit can be of an element and its copy.
-        edits.set(id, edits.get(id) === true || (hasSelector && hasPid(target)));
+        edits.set(String(each.id), hasSelector && hasPid(target));
     }
 
     return edits;
