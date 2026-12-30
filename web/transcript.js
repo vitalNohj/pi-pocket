@@ -719,6 +719,17 @@ function addedBelow(column, anchor) {
     return height;
 }
 
+/**
+ * How much `column` is scaled as it is drawn (its pane's `popin`): a painted distance in it, divided by this, is one of
+ * layout. Measured on the column, as tall as any distance in it: `offsetHeight` is rounded, and on the shorter pane that
+ * would put a row far down pixels off.
+ */
+function scaleOf(column) {
+    const scale = column.getBoundingClientRect().height / column.offsetHeight;
+
+    return Number.isFinite(scale) && scale > 0 ? scale : 1;
+}
+
 /** The same row's place now, as `anchorOf` measured it, or null when it is gone. */
 function placeOf(scroller, column, anchor) {
     const entry = anchor.id === undefined ? anchor.row : document.getElementById(anchor.id);
@@ -731,7 +742,9 @@ function placeOf(scroller, column, anchor) {
     const row = entry.getBoundingClientRect();
 
     return (
-        column.offsetTop + ((anchor.bottom ? row.bottom : row.top) - box.top) - scroller.scrollTop
+        column.offsetTop +
+        ((anchor.bottom ? row.bottom : row.top) - box.top) / scaleOf(column) -
+        scroller.scrollTop
     );
 }
 
@@ -791,7 +804,9 @@ function readingLine(element, column) {
     const top = () => {
         const rect = caret ? caret.getClientRect() : range.getBoundingClientRect();
 
-        return rect?.height ? rect.top - element.getBoundingClientRect().top : null;
+        return rect?.height
+            ? (rect.top - element.getBoundingClientRect().top) / scaleOf(column)
+            : null;
     };
 
     const at = top();
@@ -1278,8 +1293,8 @@ export function Transcript({ jumpSlot }) {
 
         return (
             col.offsetTop +
-            gap.current.getBoundingClientRect().bottom -
-            col.getBoundingClientRect().top
+            (gap.current.getBoundingClientRect().bottom - col.getBoundingClientRect().top) /
+                scaleOf(col)
         );
     }
 

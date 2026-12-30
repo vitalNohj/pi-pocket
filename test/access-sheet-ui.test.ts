@@ -2872,20 +2872,19 @@ test(
                 });
             `);
 
-        /** Open the row's folder, and mark the row, to find it again. */
-        const showRow = async () => {
-            await openGridTo(realpathSync(folder));
-            await inPage(`
-                const row = [...document.querySelectorAll(".ag-session")].find(
-                    (each) => each.querySelector(".ag-title")?.textContent.trim() === "Hover row",
+        /** Bring the row into view, and say where its title is. A new draw can replace the row: found again each time. */
+        const rowTitle = () =>
+            inPage<{ x: number; y: number }>(`
+                const title = [...document.querySelectorAll(".ag-session .ag-title")].find(
+                    (each) => each.textContent.trim() === "Hover row",
                 );
 
-                row.setAttribute("data-hover-row", "");
-                row.scrollIntoView({ block: "center" });
+                title.scrollIntoView({ block: "center" });
 
-                return JSON.stringify(true);
+                const { x, y, width, height } = title.getBoundingClientRect();
+
+                return JSON.stringify({ x: x + width / 2, y: y + height / 2 });
             `);
-        };
 
         // Headless Chromium without a mouse says (hover: none), and the shade is for a mouse only: this page has one, as
         // in `session-row-ui.test.ts`.
@@ -2922,7 +2921,16 @@ test(
                     true,
                     "a mouse",
                 );
-                await showRow();
+                // Until the server says the projects, the grid lists folders: the answer draws other rows.
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            `return JSON.stringify(document.querySelector(".ag-first-head")?.textContent.includes("By project") === true)`,
+                        ),
+                    "the grid by project",
+                );
+                await openGridTo(realpathSync(folder));
+                await rowTitle();
                 // The pointer on the head first: the row is not shaded then.
                 await page.hover({ selector: ".ag-head .ag-first" });
                 const before = await shadeOf();
@@ -2932,7 +2940,7 @@ test(
                     "rgba(0, 0, 0, 0)",
                     `${count} people: no shade off the pointer`,
                 );
-                await page.hover({ selector: "[data-hover-row] .ag-title" });
+                await page.hover(await rowTitle());
                 await until(async () => {
                     const now = await shadeOf();
 

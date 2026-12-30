@@ -155,10 +155,7 @@ export class WidgetLive {
     }
 
     async #forget(goes: (grant: ThingLiveGrant) => boolean): Promise<void> {
-        if (!Object.values(this.#grants).some(goes)) {
-            return;
-        }
-
+        // Always through the store: a permission that is being saved now is not in `#grants` yet.
         await this.#app.harness.commit(async (tx) => {
             const { items } = await tx.doc(ThingLiveGrantsDoc);
 

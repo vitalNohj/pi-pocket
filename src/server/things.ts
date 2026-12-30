@@ -1579,11 +1579,11 @@ export class Things {
     }
 
     async getState(user: User, thingId: string): Promise<{ value: JsonValue; revision: number }> {
-        const fresh = this.#app.config.userById(user.id);
+        // The state first: who may see it is checked after the last wait, so it is never newer than the check.
+        const state = await this.#app.harness.snapshot(ThingStateDoc, thingId, context);
         const record = await this.#snapshot(thingId);
 
-        this.#require(record, fresh, "viewer");
-        const state = await this.#app.harness.snapshot(ThingStateDoc, thingId, context);
+        this.#require(record, this.#app.config.userById(user.id), "viewer");
 
         return state === undefined
             ? { value: {}, revision: 0 }

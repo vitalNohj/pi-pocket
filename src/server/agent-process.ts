@@ -41,7 +41,7 @@ import {
 } from "./agent-frames.ts";
 import type { WaitingExecOptions } from "./deadline.ts";
 import { describe } from "./errors.ts";
-import { startOwnProcess } from "./own-process.ts";
+import { ownCommand, ownMark, startOwnProcess } from "./own-process.ts";
 import { programs, run as runProgram, startedAt } from "./processes.ts";
 
 /** Times and counts; tests make them small. */
@@ -114,6 +114,9 @@ async function killCommand(pid: number): Promise<void> {
 
 /** How much later than the server heard of it a process may seem to have started: the times are in seconds. */
 const START_MS = 2000;
+const WORKER = new URL("./agent-worker.ts", import.meta.url);
+/** The data folder is there for people who look at a list of processes; the mark is for `sweep`. */
+const workerArgs = (dataDir: string) => [dataDir, ownMark(WORKER, [dataDir])];
 
 /**
  * End a command whose agent's process is gone: nobody holds its pid anymore, so another process can have it by now. That
@@ -152,7 +155,7 @@ class AgentProcess {
     constructor(all: AgentProcesses, name: string, dataDir: string) {
         this.#all = all;
         this.name = name;
-        this.#child = startOwnProcess(new URL("./agent-worker.ts", import.meta.url), [dataDir], {
+        this.#child = startOwnProcess(WORKER, workerArgs(dataDir), {
             stdio: ["pipe", "pipe", "inherit"],
         });
         // Without a file handle to spare, a child has no pipes, only its error.
@@ -668,18 +671,20 @@ export class AgentProcesses {
 
     /**
      * End what a server that was killed left: a process that hung then did not see its server go. By the command line,
-     * which names this data folder.
+     * whose mark is of this data folder.
      */
     async sweep(): Promise<void> {
         try {
             const at = Date.now();
             const rows = await programs();
             const mine = new Set(this.pids);
+            // With its mark: a person's own program can have all the rest. What has no mark, as from an older version,
+            // or was started by another Node or from another place, is not known for sure, so it stays.
+            const own = ownCommand(WORKER, workerArgs(this.#dataDir));
             const left = rows.filter(
                 ({ pid, command }) =>
                     // Windows writes a path with a space in quotes.
-                    command.replaceAll('"', "").endsWith(`agent-worker.ts ${this.#dataDir}`) &&
-                    !mine.has(pid),
+                    command.replaceAll('"', "").trimEnd() === own && !mine.has(pid),
             );
 
             await Promise.all(

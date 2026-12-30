@@ -15,7 +15,7 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import {
+import fs, {
     chmodSync,
     existsSync,
     mkdirSync,
@@ -24,12 +24,14 @@ import {
     rmSync,
     writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { delimiter, join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { type Api, type Message, type Model, normalizeContext } from "@earendil-works/pi-ai";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { CLAUDE_CODE, ClaudeCode } from "../src/server/claude-code/provider.ts";
+import { folders, FolderSilent } from "../src/server/folders.ts";
 
 const fake = join(import.meta.dirname, "fake-claude.ts");
 const dir = join(root, "fake-claude");
@@ -427,6 +429,37 @@ const ask = (claude: ClaudeCode, messages: Message[]) =>
     claude.provider
         .streamSimple(model(), normalizeContext({ messages, tools }), { sessionId: "1" })
         .result();
+
+test("the server itself does not look at a session's folder, and one that does not answer holds nothing", async (t) => {
+    const claude = alone("silent");
+    const { existsSync: real } = fs;
+    const looked: string[] = [];
+
+    t.after(() => claude.close());
+    const look = t.mock.method(fs, "existsSync", (path: string) => {
+        looked.push(String(path));
+
+        return real(path);
+    });
+    const read = t.mock.method(folders, "read", async () => {
+        throw new FolderSilent(work);
+    });
+
+    syncBuiltinESMExports();
+
+    try {
+        assert.equal((await ask(claude, [user("hello")])).stopReason, "stop");
+    } finally {
+        look.mock.restore();
+        syncBuiltinESMExports();
+    }
+
+    assert.ok(!looked.includes(work));
+    assert.deepEqual(
+        read.mock.calls.map((call) => (call.arguments as unknown[])[1]),
+        ["exists"],
+    );
+});
 
 test("a process ends an hour after its last answer, and its files with it", async (t) => {
     const claude = alone("idle");

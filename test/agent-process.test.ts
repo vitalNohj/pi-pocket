@@ -16,6 +16,7 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import childProcess, { ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
     chmodSync,
     existsSync,
@@ -442,7 +443,8 @@ test("what an earlier server left is gone before work goes on", async (t) => {
         return;
     }
 
-    const data = join(root, "swept data");
+    // A folder's name can end in a space too.
+    const data = join(root, "swept data ");
     const old = new AgentProcesses(data, () => {});
     let printed = "";
     const lost = old
@@ -462,6 +464,37 @@ test("what an earlier server left is gone before work goes on", async (t) => {
     assert.match(log.join("\n"), /which an earlier server left/);
     assert.equal((await lost).ok, false);
     await old.close();
+});
+
+test("a program of a person whose command line looks like an agent's process is not ended", async (t) => {
+    const data = join(root, "own sweep");
+    const worker = join(import.meta.dirname, "..", "src", "server", "agent-worker.ts");
+    const log: string[] = [];
+    const script = join(root, "notes", "agent-worker.ts");
+    const wait = "setTimeout(() => {}, 60000);\n";
+
+    mkdirSync(join(root, "notes"));
+    writeFileSync(script, wait);
+
+    const others = [
+        ["-e", wait, "notes/agent-worker.ts", data],
+        ["--disable-warning=ExperimentalWarning", script, data],
+        // One argument more, which a list of processes does not show.
+        ["--disable-warning=ExperimentalWarning", worker, ...data.split(" ")],
+        // An older version started it.
+        ["--disable-warning=ExperimentalWarning", worker, data],
+    ].map((args) =>
+        childProcess.spawn(process.execPath, args, { stdio: ["pipe", "ignore", "ignore"] }),
+    );
+
+    t.after(() => others.forEach((other) => other.kill("SIGKILL")));
+    await Promise.all(others.map((other) => once(other, "spawn")));
+    await new AgentProcesses(data, (line) => log.push(line)).sweep();
+    assert.deepEqual(log, []);
+    assert.deepEqual(
+        others.map((other) => alive(other.pid!)),
+        [true, true, true, true],
+    );
 });
 
 test("a process that is ended in the middle of a write leaves the old file whole", async () => {

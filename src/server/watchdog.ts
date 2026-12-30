@@ -28,6 +28,8 @@ export function startWatchdog(file: string, endMs = 60_000): () => void {
         }
     };
 
+    // At once: this thread may stop before the first turn of the timer.
+    beat();
     const timer = setInterval(beat, BEAT_MS).unref();
     const worker = new Worker(new URL(import.meta.url), {
         workerData: { beats, file, endMs } satisfies Watched,
@@ -78,11 +80,13 @@ if (!isMainThread) {
         looked = now;
 
         if (still >= endMs) {
-            clearInterval(timer);
-
             if (mayEnd(file)) {
+                clearInterval(timer);
                 process.kill(process.pid, "SIGKILL");
             }
+
+            // Not now: ask again later, when an update is over or an old restart no longer counts.
+            still = 0;
         }
     }, BEAT_MS);
 }

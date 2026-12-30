@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { describe, HttpError } from "./errors.ts";
+import type { Draft } from "./design/scan-scales.ts";
 import type { DesignSystem, SystemChange } from "./design/system-types.ts";
 import { FOLDER_EXISTS, SYSTEM_EXISTS } from "./design/tokens-base.ts";
 import type { ReadName } from "./folders.ts";
@@ -92,6 +93,7 @@ const orError = <T>(read: () => Promise<T>): Promise<T | { error: string }> =>
 
 const skills = () => import("./skills.ts");
 const design = () => import("./design/tokens.ts");
+const resync = () => import("./design/tokens-resync.ts");
 const policy = () => import("./file-policy.ts");
 const files = () => import("./files.ts");
 const relay = () => import("./extensions/pocket-relay/files.ts");
@@ -153,6 +155,19 @@ export const reads = {
         }
 
         return (await design()).writeDesignSystem(cwd, change);
+    },
+    /** Plan and write the tokens that a scan found, in one turn: no write comes between the two. */
+    resyncDesignSystem: async (
+        cwd: string,
+        draft: Draft,
+        source: { path: string; scannedAt: string },
+    ) => {
+        const { loadDesignSystemWithRaw, writeDesignSystem } = await design();
+        const { planCurrent, resyncChange } = await resync();
+        const { system, plan } = planCurrent(loadDesignSystemWithRaw(cwd), draft);
+        const change = resyncChange(plan, { ...source, tokens: plan.scanned });
+
+        return { name: system.name, plan, written: writeDesignSystem(cwd, change) };
     },
     designText: async (cwd: string) =>
         (await import("./design/system.ts")).readDesignSystemText(cwd),
@@ -397,6 +412,7 @@ const NEEDS: Partial<Record<ReadName, () => Promise<unknown>>> = {
     designSystem: design,
     designSystemWithRaw: design,
     writeDesignSystem: design,
+    resyncDesignSystem: () => Promise.all([design(), resync()]),
     designText: () => import("./design/system.ts"),
     writeDesignText: () => import("./design/system.ts"),
     designFile: () => import("./design/tokens-io.ts"),
