@@ -167,10 +167,12 @@ export async function openApp(
         newProfile = false,
         defaultCwd = work,
         checkTools,
+        resume,
     }: {
         newProfile?: boolean;
         defaultCwd?: string;
         checkTools?: OpenOptions["checkTools"];
+        resume?: OpenOptions["resume"];
     } = {},
 ): Promise<App> {
     if (!newProfile) {
@@ -189,6 +191,7 @@ export async function openApp(
         home,
         ...(now === undefined ? {} : { now }),
         ...(limits === undefined ? {} : { limits }),
+        ...(resume === undefined ? {} : { resume }),
     });
     const first = app.config.users.find((each) => each.role === "owner");
 

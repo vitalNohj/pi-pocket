@@ -455,6 +455,7 @@ export function subagentView(
     busy: boolean,
     reporting: boolean,
     limited?: number,
+    resuming?: boolean,
     runsOn?: SubagentModel,
     computer?: SubagentComputer,
 ) {
@@ -466,6 +467,8 @@ export function subagentView(
         ...(computer === undefined ? {} : { computer }),
         // Its request waits for its provider's limit to clear: when the next request goes out.
         ...(limited === undefined ? {} : { limited }),
+        // Its run waits for its turn to go on after a restart (`resume-gate.ts`).
+        ...(resuming === true ? { resuming: true } : {}),
         ...(record.asked === undefined ? {} : { asked: record.asked }),
         ...(record.askedAt === undefined ? {} : { askedAt: record.askedAt }),
         ...(record.answeredAt === undefined ? {} : { answeredAt: record.answeredAt }),
@@ -544,7 +547,9 @@ export class Room {
     readonly #projected = new Map<number, CachedProjection>();
     #index: TranscriptIndex | undefined;
     /** The live run as tabs get it, projected once for each state of it, not once for each tab. */
-    #live: { from: LiveState | undefined; limit: string; projected: ClientLive } | undefined;
+    #live:
+        | { from: LiveState | undefined; limit: string; resuming: boolean; projected: ClientLive }
+        | undefined;
     /** Each waiting message's text for the queue, and the subagents it reports from: what it says does not change. */
     readonly #queued = new Map<
         number,
@@ -1252,6 +1257,7 @@ export class Room {
                         this.#app.isBusy(record.conversationId),
                         this.#reporting.has(name),
                         this.#app.limits.waitFor(Number(record.conversationId))?.until,
+                        this.#app.resumes.waits(record.conversationId),
                         this.#app.subagentModel(record.conversationId),
                         this.#app.subagentComputer(record.conversationId, client.user),
                     ),
@@ -1631,18 +1637,26 @@ export class Room {
 
     /** The live run as tabs get it, projected once for each state of it. */
     #projectLive(live: LiveState | undefined): ClientLive {
-        // The wait for a provider's limit is not in the run's documents: it comes from the app's limit gate.
+        // What the run waits for is not in its documents: it comes from the app's limit gate and its resume gate.
         const wait = this.#app.limits.waitFor(Number(this.id));
         const limit = wait === undefined ? "" : JSON.stringify(wait);
+        const resuming = this.#app.resumes.waits(this.id);
 
-        if (this.#live === undefined || this.#live.from !== live || this.#live.limit !== limit) {
-            const projected = projectLive(live);
-
+        if (
+            this.#live === undefined ||
+            this.#live.from !== live ||
+            this.#live.limit !== limit ||
+            this.#live.resuming !== resuming
+        ) {
             this.#live = {
                 from: live,
                 limit,
-                projected:
-                    wait === undefined ? projected : { ...projected, limit: projectLimit(wait) },
+                resuming,
+                projected: {
+                    ...projectLive(live),
+                    ...(wait === undefined ? {} : { limit: projectLimit(wait) }),
+                    ...(resuming ? { resuming } : {}),
+                },
             };
         }
 

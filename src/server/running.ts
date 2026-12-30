@@ -168,6 +168,11 @@ async function describeTask(
 > {
     const id = node.conversationId;
 
+    // After a restart, its turn to go on has not come yet (`resume-gate.ts`).
+    if ((node.kind === "pi.generation" || node.kind === "pi.compaction") && app.resumes.waits(id)) {
+        return { label: "waiting to continue", status: "waiting" };
+    }
+
     switch (node.kind) {
         case "pi.generation":
             return { label: "writing an answer" };

@@ -170,6 +170,7 @@ import { snippet } from "./projection.ts";
 import type { PromptTemplate, SkillCommand } from "./prompts.ts";
 import { Themes } from "./themes.ts";
 import { LimitGate, type LimitTuning } from "./limit-gate.ts";
+import { ResumeGate, type ResumeTuning } from "./resume-gate.ts";
 import {
     canRefreshUsage,
     parseCodexRateLimitEvent,
@@ -747,6 +748,8 @@ export interface OpenOptions {
     configureModels?: (models: ModelRuntime) => void;
     /** Tests shorten the limit gate's waits (`limit-gate.ts`). */
     limits?: Partial<LimitTuning>;
+    /** Tests change how many runs go on at once after a restart, and for how long (`resume-gate.ts`). */
+    resume?: Partial<ResumeTuning>;
     /** Tests inject a fetch for on-demand subscription usage refreshes (`usage.ts`). */
     usageFetch?: typeof fetch;
     worktreeFsOps?: WorktreeStorageFsOps;
@@ -883,6 +886,8 @@ export class PocketApp {
     readonly customProviders = new CustomProviders(this);
     /** Model requests that hit a limit wait for it to clear, then go on (`limit-gate.ts`). */
     readonly limits: LimitGate;
+    /** After a restart, the runs it cut off go on a few at a time (`resume-gate.ts`). */
+    readonly resumes: ResumeGate;
     /** What each provider's last response said about its limits (`usage.ts`); only who manages this server sees it. */
     readonly usage: UsageStore;
     /** What each model's last response said, bound to the route it went on (`route-quota.ts`); in memory only. */
@@ -1398,6 +1403,16 @@ export class PocketApp {
             log: (line) => this.#log(line),
             file: join(options.dataDir, "provider-limits.json"),
             ...(options.limits === undefined ? {} : { tuning: options.limits }),
+        });
+        this.resumes = new ResumeGate({
+            rootOf: (id) => this.rootOf(id),
+            computer: (id) => {
+                const runner = this.runnerOf(id);
+
+                return runner === undefined ? undefined : this.runners.link(runner);
+            },
+            changed: (id) => this.#waitChanged(id),
+            ...(options.resume === undefined ? {} : { tuning: options.resume }),
         });
         this.serverTools = new ServerTools(options.checkTools);
         this.browsers = new Browsers({
@@ -1982,7 +1997,7 @@ export class PocketApp {
             storage,
             {
                 models: this.models,
-                registry,
+                registry: this.resumes.reader(registry),
                 settings: this.#harnessSettings(),
                 telemetry: this.sessionCompaction.telemetry,
                 now: this.now,
@@ -2027,6 +2042,13 @@ export class PocketApp {
         this.#openingStorage = undefined;
         await sealChats(this, storage, db);
         const conversations = await this.#recover(storage);
+
+        // A PiP goes on at once: it is short, and its person waits for it.
+        this.resumes.hold(
+            [...new Set([...this.#busy.keys(), ...this.#compacting])].filter(
+                (id) => this.pip.ownerOf(this.rootOf(id)) === undefined,
+            ),
+        );
 
         this.background.startSweeping();
         await this.spend.load(conversations);
@@ -2567,6 +2589,8 @@ export class PocketApp {
             } else {
                 this.#compacting.delete(id);
             }
+
+            this.resumes.liveChanged(id, value as LiveState | null);
 
             if (busy !== wasBusy) {
                 const session = Number(this.rootOf(id));
@@ -3234,11 +3258,15 @@ export class PocketApp {
 
     /**
      * Whether a conversation's work waits on something that is not its own doing, which the stall watches count as no
-     * stall and no quiet time: a provider's limit that must clear (`limit-gate.ts`), or its linked computer being
-     * offline, where its tools wait until that computer is back (`runners.ts`).
+     * stall and no quiet time: a provider's limit that must clear (`limit-gate.ts`), its turn to go on after a restart
+     * (`resume-gate.ts`), or its linked computer being offline, where its tools wait until that computer is back
+     * (`runners.ts`).
      */
     waitsOutside(id: ConversationId): boolean {
-        if (this.limits.waits().some((wait) => wait.conversationId === Number(id))) {
+        if (
+            this.resumes.waits(id) ||
+            this.limits.waits().some((wait) => wait.conversationId === Number(id))
+        ) {
             return true;
         }
 
@@ -3815,21 +3843,30 @@ export class PocketApp {
 
         this.#limitWaiting = now;
 
+        for (const id of now) {
+            this.resumes.limited(id as unknown as ConversationId);
+        }
+
         for (const id of changed) {
-            const conversation = id as unknown as ConversationId;
+            this.#waitChanged(id as unknown as ConversationId);
+        }
+    }
 
-            // A subagent's wait shows in its session's subagents bar too.
-            for (const room of new Set([conversation, this.rootOf(conversation)])) {
-                void this.#rooms.get(room)?.then(
-                    (open) => open.schedule(),
-                    () => {},
-                );
-            }
+    /** A conversation began to wait for something outside it, or waits no more: its views and the session list show it. */
+    #waitChanged(id: ConversationId): void {
+        if (this.#closing !== undefined) {
+            return;
         }
 
-        if (changed.size > 0) {
-            this.#scheduleSessions();
+        // A subagent's wait shows in its session's subagents bar too.
+        for (const room of new Set([id, this.rootOf(id)])) {
+            void this.#rooms.get(room)?.then(
+                (open) => open.schedule(),
+                () => {},
+            );
         }
+
+        this.#scheduleSessions();
     }
 
     /** Every open view builds itself again: what it shows from outside its documents changed (a model's sign-in). */
@@ -6636,6 +6673,7 @@ export class PocketApp {
                         this.#busy.has(record.conversationId),
                         reporting.has(name),
                         limited.get(Number(record.conversationId)),
+                        this.resumes.waits(record.conversationId),
                         this.subagentModel(record.conversationId),
                         this.subagentComputer(record.conversationId, user),
                     ),
@@ -7315,6 +7353,10 @@ export class PocketApp {
                         ? {}
                         : { computerShape: shape }),
                     ...(limited.has(id) ? { limited: limited.get(id)! } : {}),
+                    // Its run waits for its turn to go on after a restart (`resume-gate.ts`).
+                    ...(this.resumes.waits(Number(id) as unknown as ConversationId)
+                        ? { resuming: true as const }
+                        : {}),
                     ...(endedAt === undefined ? {} : { endedAt }),
                     ...(failure === undefined ? {} : { failed: true, failure }),
                     ...(failedAgents.length === 0 ? {} : { failedAgents }),
@@ -7369,7 +7411,7 @@ export class PocketApp {
             const ask = asks.get(id);
             const model = this.#agents.get(id)?.model?.modelId;
             const state: LiveRow["state"] = this.#busy.has(id)
-                ? limited.has(Number(id))
+                ? limited.has(Number(id)) || this.resumes.waits(id)
                     ? "waiting"
                     : "working"
                 : stopped
@@ -9517,6 +9559,7 @@ export class PocketApp {
             await this.cacheKeeper.close();
             this.spend.close();
             this.limits.close();
+            this.resumes.close();
             this.background.close();
             this.#unsetComponents?.();
             this.thingHub.closeAll();

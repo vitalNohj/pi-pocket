@@ -11,6 +11,11 @@ export function nowDoing(agent, peek = store.state.peeks?.[agent.conversationId]
         return "Waiting to retry";
     }
 
+    // Its run waits for its turn to go on after a restart.
+    if (agent.resuming) {
+        return "Waiting to continue";
+    }
+
     const waiting = peek?.approvals?.[0];
 
     if (waiting) {
