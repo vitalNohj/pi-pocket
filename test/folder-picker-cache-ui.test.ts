@@ -43,16 +43,6 @@ const openPicker = (folder: string) =>
         openSheet({ type: "cwd", mode: "pick", start: ${JSON.stringify(folder)} });
     `);
 
-/** Wait until no folder is being read, nor waits to be read ahead. */
-const idle = () =>
-    see(
-        `const { folderListings } = await import("/folder-listings.js");
-        const { waiting, reading } = folderListings.size;
-
-        return JSON.stringify(waiting === 0 && reading === 0);`,
-        "no folder reads on their way",
-    );
-
 /** A cached listing of each of `paths`, for this server, hidden folders not shown. */
 const cachedAll = (paths: string[]) =>
     inPage<boolean>(`
@@ -188,22 +178,18 @@ test(
         // A new page: nothing kept yet, and nothing read for this folder.
         await page.evaluate(`(await import("/folder-listings.js")).folderListings.clear()`);
         await openPicker(tree);
-        await see(
-            `return JSON.stringify(document.querySelectorAll(".fp-row").length === 4)`,
-            "the tree's folders",
-        );
-        // Its parent and its first folders.
-        await idle();
-        assert.equal(
-            await cachedAll([work, join(tree, "alpha"), join(tree, "beta"), join(tree, "big")]),
-            true,
-            "the parent and the first folders read ahead",
-        );
-
-        // Going into one shows its folders in the same frame, while its fresh read is held.
-        await page.evaluate(`window.__holdListings(); window.__listings = []`);
 
         try {
+            await see(
+                `return JSON.stringify(document.querySelectorAll(".fp-row").length === 4)`,
+                "the tree's folders",
+            );
+            const ahead = [work, join(tree, "alpha"), join(tree, "beta"), join(tree, "big")];
+
+            await until(() => cachedAll(ahead), "the parent and the first folders read ahead");
+
+            // Going into one shows its folders in the same frame, while its fresh read is held.
+            await page.evaluate(`window.__holdListings(); window.__listings = []`);
             const inner = await inPage<string[]>(`
         const row = document.querySelector(${JSON.stringify(`.fp-row[data-path="${join(tree, "alpha")}"]`)});
 
