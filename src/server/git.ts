@@ -324,6 +324,11 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
 /** The most repositories (the one asked about, its submodules, and repositories added inside it) read for filters. */
 const MAX_FILTER_REPOS = 64;
 
+type RepoFilterOptions = Pick<GitOptions, "timeoutMs" | "signal" | "safeReadOnly"> & {
+    /** The Git host, not the host that asked it to inspect a repository. */
+    windows?: boolean;
+};
+
 /** The filter settings of a repository's config files, each with where it is set. */
 const FILTER_KEYS = ["config", "-z", "--show-scope", "--name-only", "--get-regexp", "^filter\\."];
 
@@ -350,6 +355,7 @@ async function collectRepoFilters(
     base: GitOptions,
     names: Set<string>,
     seen: { repos: number },
+    windows: boolean | undefined,
 ): Promise<void> {
     if (++seen.repos > MAX_FILTER_REPOS) {
         throw new GitError(
@@ -381,7 +387,7 @@ async function collectRepoFilters(
         return;
     }
 
-    const top = (await run(cwd, ["rev-parse", "--show-toplevel"], base)).replace(/\r?\n$/, "");
+    const top = gitLine(await run(cwd, ["rev-parse", "--show-toplevel"], base), windows);
     const gitlinks = linked.map((path) => `${top}/${path}`);
 
     // Each submodule's own config, at every depth, in one command.
@@ -428,7 +434,7 @@ async function collectRepoFilters(
         );
 
         if (populated) {
-            await collectRepoFilters(run, inner, base, names, seen);
+            await collectRepoFilters(run, inner, base, names, seen, windows);
         }
     }
 }
@@ -447,7 +453,7 @@ async function collectRepoFilters(
 export async function repoFiltersOff(
     run: GitRun,
     cwd: string,
-    options: Pick<GitOptions, "timeoutMs" | "signal" | "safeReadOnly"> = {},
+    options: RepoFilterOptions = {},
     { refuse = false }: { refuse?: boolean } = {},
 ): Promise<string[]> {
     return switchFiltersOff(await repoFilterNames(run, cwd, options), refuse);
@@ -501,11 +507,11 @@ export const filterRefusedText = (filter: string, what: string): string =>
 export async function repoFilterNames(
     run: GitRun,
     cwd: string,
-    options: Pick<GitOptions, "timeoutMs" | "signal" | "safeReadOnly"> = {},
+    { windows, ...options }: RepoFilterOptions = {},
 ): Promise<Set<string>> {
     const names = new Set<string>();
 
-    await collectRepoFilters(run, cwd, options, names, { repos: 0 });
+    await collectRepoFilters(run, cwd, options, names, { repos: 0 }, windows);
 
     return names;
 }
@@ -565,9 +571,9 @@ export async function removeWithoutRepoFilters(
     worktree: string,
     force: boolean,
     check?: () => void | Promise<void>,
-    options: Pick<GitOptions, "timeoutMs" | "purpose"> = {},
+    { windows, ...options }: Pick<GitOptions, "timeoutMs" | "purpose"> & { windows?: boolean } = {},
 ): Promise<void> {
-    const off = force ? [] : await repoFiltersOff(run, worktree);
+    const off = force ? [] : await repoFiltersOff(run, worktree, { windows });
 
     await check?.();
     await run(root, [...off, "worktree", "remove", ...(force ? ["--force"] : []), worktree], {
@@ -590,14 +596,15 @@ export async function gitRefusingRepoFilters(
     {
         repo = cwd,
         beforeRun,
+        windows,
         ...options
-    }: GitOptions & { repo?: string; beforeRun?: () => void } = {},
+    }: GitOptions & { repo?: string; beforeRun?: () => void; windows?: boolean } = {},
 ): Promise<string> {
     const { timeoutMs, signal, safeReadOnly } = options;
     const off = await repoFiltersOff(
         run,
         repo,
-        { timeoutMs, signal, safeReadOnly },
+        { timeoutMs, signal, safeReadOnly, windows },
         { refuse: true },
     );
 
@@ -635,10 +642,10 @@ export async function gitWithoutRepoFilters(
     run: GitRun,
     cwd: string,
     args: string[],
-    options: GitOptions = {},
+    { windows, ...options }: GitOptions & { windows?: boolean } = {},
 ): Promise<string> {
     const { timeoutMs, signal, safeReadOnly } = options;
-    const off = await repoFiltersOff(run, cwd, { timeoutMs, signal, safeReadOnly });
+    const off = await repoFiltersOff(run, cwd, { timeoutMs, signal, safeReadOnly, windows });
 
     return run(cwd, [...off, ...args], {
         ...options,

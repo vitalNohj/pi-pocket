@@ -98,7 +98,10 @@ const gitIn =
         const run = { timeoutMs: GIT_TIMEOUT_MS, maxBuffer: MAX_DIFF * 4, ...options };
 
         return READS_FILES.has(commandOf(args) ?? "")
-            ? gitWithoutRepoFilters(access.git, cwd, args, run)
+            ? gitWithoutRepoFilters(access.git, cwd, args, {
+                  ...run,
+                  windows: access.path.sep === "\\",
+              })
             : access.git(cwd, args, run);
     };
 
@@ -613,7 +616,12 @@ async function countUntrackedThere(
 
 /** The `filtersOff` of `countUntrackedThere`, one for all the counts of a look. */
 const countFiltersOff = (access: FolderAccess, root: string) =>
-    sharedFreshRead(() => repoFiltersOff(access.git, root, { timeoutMs: GIT_TIMEOUT_MS }));
+    sharedFreshRead(() =>
+        repoFiltersOff(access.git, root, {
+            timeoutMs: GIT_TIMEOUT_MS,
+            windows: access.path.sep === "\\",
+        }),
+    );
 
 export type RepoChangedFile = Omit<ChangedFile, "byPi">;
 
@@ -1245,7 +1253,10 @@ export async function revertFile(
     // Putting the file back writes it out through its filter (smudge), which stays off here: a file whose filter the
     // repository names would come back as git stores it, not as it was. Git, which runs the filter, is the place.
     // The filters are read last, once, both to refuse the file and to keep them off in git.
-    const names = await repoFilterNames(access.git, root, { timeoutMs: GIT_TIMEOUT_MS });
+    const names = await repoFilterNames(access.git, root, {
+        timeoutMs: GIT_TIMEOUT_MS,
+        windows: access.path.sep === "\\",
+    });
 
     // A checkout uses the index before the worktree for attributes. Check both before writing either one.
     for (const source of [[], ["--cached"]]) {

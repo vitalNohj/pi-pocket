@@ -255,12 +255,14 @@ async function sizeOf(path: string): Promise<number> {
  * folders are not read. A worktree with more ignored files than `MAX_COUNTED` counts as having one.
  */
 async function hasIgnoredEnv(path: string, access: FolderAccess = localAccess): Promise<boolean> {
-    const listed = await gitWithoutRepoFilters(access.git, path, [
-        "status",
-        "--porcelain",
-        "-z",
-        "--ignored",
-    ]);
+    const listed = await gitWithoutRepoFilters(
+        access.git,
+        path,
+        ["status", "--porcelain", "-z", "--ignored"],
+        {
+            windows: access.path.sep === "\\",
+        },
+    );
     let counted = 0;
 
     const walk = async (folder: string): Promise<boolean> => {
@@ -851,10 +853,14 @@ export class SessionCleanup {
             );
         } else {
             // A computer that cannot be reached, or a worktree git cannot read: the plan says why it stays.
-            const status = await gitWithoutRepoFilters(access.git, worktree.path, [
-                "status",
-                "--porcelain",
-            ]);
+            const status = await gitWithoutRepoFilters(
+                access.git,
+                worktree.path,
+                ["status", "--porcelain"],
+                {
+                    windows: access.path.sep === "\\",
+                },
+            );
 
             if (status.trim() !== "") {
                 state = "changes";

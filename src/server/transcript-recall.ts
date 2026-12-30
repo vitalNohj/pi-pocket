@@ -261,6 +261,7 @@ const MAX_INDEX_CACHE_CONVERSATIONS = 256;
 const MAX_NEIGHBOR_SEEK_ENTRIES = 256;
 const MAX_INPUT_SUBMISSIONS = 10_000;
 const MAX_INPUT_ATTRIBUTION_STATES = 256;
+const MAX_INPUT_ANSWER_REVISIONS = 256;
 
 type InputAttributionState =
     | { readonly input: EntryId; readonly cursor: Cursor }
@@ -787,6 +788,23 @@ function extractAssistantText(content: unknown, redactText: (s: string) => strin
     return parts.join("\n");
 }
 
+function recallMessageBody(
+    entry: EntryRecord,
+    message: Message,
+    redactText: (value: string) => string = (value) => value,
+): string | undefined {
+    if (message.role === "system" || !isCitableEntry(entry, message)) {
+        return undefined;
+    }
+
+    const body =
+        message.role === "assistant"
+            ? extractAssistantText(message.content, redactText)
+            : extractTextAndImages(message.content);
+
+    return message.role === "toolResult" || body.trim() !== "" ? body : undefined;
+}
+
 /** `lowerPos` in `text.toLowerCase()` as a position in `text`: lowercasing can change the length (`İ`). */
 function originalIndex(text: string, lower: string, lowerPos: number): number {
     if (lowerPos <= 0 || lower.length === text.length) {
@@ -972,7 +990,9 @@ export class TranscriptRecall {
     readonly #linkedControls = new Map<ConversationId, RecallIndexState>();
     readonly #busy = new Map<ConversationId, Promise<void>>();
     readonly #inputAttribution = new Map<string, InputAttributionState>();
+    readonly #inputAnswerRevisions = new Map<EntryId, number>();
     #attributionRevision = 0;
+    #attributionRevisionFloor = 0;
     #epoch = 0;
 
     constructor(app: PocketApp) {
@@ -992,6 +1012,8 @@ export class TranscriptRecall {
         this.#linkedControls.clear();
         this.#busy.clear();
         this.#inputAttribution.clear();
+        this.#inputAnswerRevisions.clear();
+        this.#attributionRevisionFloor = this.#attributionRevision;
     }
 
     #isEligibleConversation(id: ConversationId): boolean {
@@ -1069,7 +1091,21 @@ export class TranscriptRecall {
         }
 
         if (answered !== undefined) {
-            this.#attributionRevision++;
+            const revision = ++this.#attributionRevision;
+
+            for (const input of answered) {
+                this.#inputAnswerRevisions.delete(input);
+                this.#inputAnswerRevisions.set(input, revision);
+
+                if (this.#inputAnswerRevisions.size > MAX_INPUT_ANSWER_REVISIONS) {
+                    const [oldestInput, oldestRevision] = this.#inputAnswerRevisions
+                        .entries()
+                        .next().value!;
+
+                    this.#inputAnswerRevisions.delete(oldestInput);
+                    this.#attributionRevisionFloor = oldestRevision;
+                }
+            }
 
             for (const [key, state] of this.#inputAttribution) {
                 if (answered.has(state.input)) {
@@ -1390,10 +1426,12 @@ export class TranscriptRecall {
 
             const pending = answer === undefined && !complete;
 
-            // Do not republish a cache entry after a concurrent update or a module disable.
+            // A concurrent answer for another input does not cancel this scan. Below the floor, its record may
+            // already have been evicted, so we cannot tell whether this input was answered.
             if (
                 this.#epoch === epoch &&
-                this.#attributionRevision === attributionRevision &&
+                attributionRevision >= this.#attributionRevisionFloor &&
+                (this.#inputAnswerRevisions.get(entry.id) ?? 0) <= attributionRevision &&
                 this.#inputAttribution.get(key) === saved
             ) {
                 if (!pending && (finished === undefined || finished.answer !== answer)) {
@@ -1826,16 +1864,9 @@ export class TranscriptRecall {
         const segments: string[] = [];
 
         for (const message of effectiveMessages) {
-            if (!isCitableEntry(entry, message) || message.role === "system") {
-                continue;
-            }
+            let body = recallMessageBody(entry, message, redactText);
 
-            let body =
-                message.role === "assistant"
-                    ? extractAssistantText(message.content, redactText)
-                    : extractTextAndImages(message.content);
-
-            if (message.role !== "toolResult" && body.trim() === "") {
+            if (body === undefined || message.role === "system") {
                 continue;
             }
 
@@ -2169,6 +2200,17 @@ export class TranscriptRecall {
                     scannedEntries++;
                     scannedChars += entryChars;
                     lastScannedEntryId = entryId;
+
+                    // Resolve the same role normalization will use, without spending the attribution budget on a mismatch.
+                    if (
+                        role !== "all" &&
+                        effectiveMessages.some((message) => message.role === "user") &&
+                        effectiveMessages.find(
+                            (message) => recallMessageBody(entry, message) !== undefined,
+                        )?.role !== role
+                    ) {
+                        continue;
+                    }
 
                     const normalized = this.#normalizeEntry(
                         id,

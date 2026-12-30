@@ -1045,6 +1045,166 @@ test("recall rechecks a completed attribution miss when that input receives an a
     assert.match((await read("attribution-after-answer")).text, /ANSWERED_LATER/);
 });
 
+for (const changed of [
+    "another session",
+    "this input",
+    "this input with an evicted revision",
+] as const) {
+    test(`deep recall attribution handles an answer for ${changed} during the scan`, async (t) => {
+        const { app, id } = await recallSession(
+            openApps,
+            `recall-scan-race-${changed.replaceAll(" ", "-")}`,
+        );
+
+        await say(app, id, "Start the session.");
+        const other = await newSession(app);
+        const input = await app.harness.commit(
+            async (tx) => (await tx.appendEntry(id, userTurn("DEEP_RACING_INPUT"))).id,
+            context,
+        );
+        const answer = () =>
+            app.harness.commit(async (tx) => {
+                const result = await tx.appendEntry(id, assistantTurn("Answer in this provider"));
+
+                await recordAnswer(app, tx, id, result.id, input);
+            }, context);
+        const unrelated = changed === "another session";
+
+        if (unrelated) {
+            await answer();
+        }
+
+        const storage = app.durableStorage()!;
+        const actualScan = storage.scanSubmissions.bind(storage);
+        const query = { conversationId: id, status: "done", order: "descending" } as const;
+        const snapshot = await actualScan(query, 10, undefined, context);
+        const filler = snapshot.items.find(
+            (item) => item.type === "input" && item.entry !== input,
+        )!;
+        const backlog = 10_000;
+        let committed = false;
+        const scan = t.mock.method(
+            storage,
+            "scanSubmissions",
+            async (filter: SubmissionQuery, limit: number, cursor: Cursor | undefined) => {
+                assert.deepEqual(filter, query);
+                const start = Number(cursor?.offset ?? 0);
+
+                if (!committed) {
+                    committed = true;
+
+                    if (!unrelated) {
+                        await answer();
+                    }
+
+                    if (changed !== "this input") {
+                        await app.harness.commit(async (tx) => {
+                            const inputs: EntryId[] = [];
+                            const count = unrelated ? 1 : 257;
+
+                            for (let i = 0; i < count; i++) {
+                                inputs.push(
+                                    (await tx.appendEntry(other, userTurn("Other input"))).id,
+                                );
+                            }
+
+                            const result = await tx.appendEntry(
+                                other,
+                                assistantTurn("Other answer"),
+                            );
+
+                            await recordAnswer(app, tx, other, result.id, ...inputs);
+                        }, context);
+                    }
+                } else if (!unrelated && cursor === undefined) {
+                    // A new scan sees the committed answer; a stale cursor skips it.
+                    return actualScan(filter, limit, cursor, context);
+                }
+
+                if (start === backlog) {
+                    return snapshot;
+                }
+
+                assert.ok(start + limit <= backlog);
+
+                return {
+                    items: Array.from({ length: limit }, () => filler),
+                    next: { offset: start + limit },
+                };
+            },
+        );
+
+        app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, {
+            crossProviderRecall: false,
+        });
+        const read = (turnKey: string) =>
+            app.transcriptRecall.read(
+                id,
+                { entryId: Number(input), before: 0, after: 0 },
+                { turnKey },
+            );
+        const first = await read("scan-race-first");
+
+        assert.deepEqual(first.details.entries, []);
+        assert.equal(first.details.providerAttributionIncomplete, true);
+        const firstCalls = scan.mock.callCount();
+        const next = await read("scan-race-retry");
+
+        assert.equal(
+            scan.mock.calls[firstCalls]!.arguments[2]?.offset,
+            unrelated ? backlog : undefined,
+        );
+        assert.match(next.text, /DEEP_RACING_INPUT/);
+    });
+}
+
+test("an assistant-only recall search skips submission scans for effective user entries", async (t) => {
+    const { app, id } = await recallSession(openApps, "recall-search-role-before-attribution");
+
+    await say(app, id, "Start the session.");
+    const expected = await app.harness.commit(async (tx) => {
+        for (let i = 0; i < 16; i++) {
+            await tx.appendEntry(id, userTurn("ROLE_MATCH old input"));
+        }
+
+        const assistant = await tx.appendEntry(id, assistantTurn("ROLE_MATCH answer"));
+        const changesToUser = await tx.appendEntry(id, assistantTurn("ROLE_MATCH becomes user"));
+        const changesToAssistant = await tx.appendEntry(
+            id,
+            userTurn("ROLE_MATCH becomes assistant"),
+        );
+
+        await tx.appendEntry(id, {
+            kind: FROM_PI_ENTRY,
+            data: {},
+            edits: [
+                {
+                    target: changesToUser.id,
+                    action: "replace",
+                    messages: userTurn("ROLE_MATCH user edit").model!,
+                },
+                {
+                    target: changesToAssistant.id,
+                    action: "replace",
+                    messages: assistantTurn("ROLE_MATCH assistant edit").model!,
+                },
+            ],
+        });
+
+        return [Number(changesToAssistant.id), Number(assistant.id)];
+    }, context);
+
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: false });
+    const scan = t.mock.method(app.durableStorage()!, "scanSubmissions");
+    const found = await app.transcriptRecall.search(id, { query: "ROLE_MATCH", role: "assistant" });
+
+    assert.deepEqual(
+        found.details.hits.map((hit) => hit.entryId),
+        expected,
+    );
+    assert.equal(scan.mock.callCount(), 0);
+});
+
 test("a provider answer committed after a read captures its tail is available on the next read", async (t) => {
     const { app, id } = await recallSession(openApps, "recall-answer-after-snapshot");
 

@@ -283,6 +283,26 @@ test("a submodule's filters stay off too, also in a repository added without .gi
     assert.equal(existsSync(marker), false, "no filter program ran");
 });
 
+test(
+    "filter discovery keeps a trailing carriage return in a POSIX repository path",
+    { skip: process.platform === "win32" },
+    async (t) => {
+        const root = mkdtempSync(join(tmpdir(), "pocket-repo-programs-"));
+
+        t.after(() => rmSync(root, { recursive: true, force: true }));
+        const work = join(root, "work\r");
+        const git = repo(work);
+        const embedded = join(work, "embedded");
+        const inner = repo(embedded);
+
+        inner("commit", "--allow-empty", "-qm", "embedded");
+        inner("config", "filter.embedded.required", "true");
+        git("add", "embedded");
+
+        assert.deepEqual(await repoFilterNames(runGit, work), new Set(["embedded"]));
+    },
+);
+
 test("a filter in the person's own global config still runs, as git-lfs does", async (t) => {
     const root = mkdtempSync(join(tmpdir(), "pocket-repo-programs-"));
     const marker = join(root, "marker");

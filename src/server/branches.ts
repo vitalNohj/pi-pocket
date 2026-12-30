@@ -143,6 +143,7 @@ export async function branchesIn(
         // The repository's own filters stay off: the branch sheet reads files as Pocket.
         gitWithoutRepoFilters(access.git, cwd, ["status", "--porcelain=v1", "-z"], {
             timeoutMs: GIT_TIMEOUT_MS,
+            windows: access.path.sep === "\\",
         }),
     ]);
     const checkedOut = head !== undefined && "branch" in head ? head.branch : undefined;
@@ -269,7 +270,11 @@ export async function switchBranch(
         // Switching writes out only the files that differ between the two branches: `refuseFilteredSwitch` refuses it
         // when one goes through a filter the repository names. Git still reads the files that stay (to see they did
         // not change), with those filters off, so no program the repository names runs.
-        const readNames = () => repoFilterNames(access.git, cwd, { timeoutMs: GIT_TIMEOUT_MS });
+        const readNames = () =>
+            repoFilterNames(access.git, cwd, {
+                timeoutMs: GIT_TIMEOUT_MS,
+                windows: access.path.sep === "\\",
+            });
         const checked = await readNames();
 
         await refuseFilteredSwitch(cwd, target, access, checked);
