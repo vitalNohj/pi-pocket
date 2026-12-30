@@ -148,7 +148,8 @@ async function copyNewFiles(root: string, into: string, access: WorktreeAccess):
 
 /**
  * Make a worktree for a session that works in `cwd`, under `folder`, named after `label`. Returns it, the folder
- * inside it that matches `cwd`, and the new files too big to copy.
+ * inside it that matches `cwd`, and the new files too big to copy. `signal` stops it between its steps, and what it made
+ * goes, as after a failure.
  */
 export async function createRunnerWorktree(
     cwd: string,
@@ -158,9 +159,10 @@ export async function createRunnerWorktree(
     guard?: {
         root?(): void;
         beforeGit?(): void;
-        created(tree: Worktree): void;
-        check(tree: Worktree): void;
+        created(tree: Worktree): void | Promise<void>;
+        check(tree: Worktree): void | Promise<void>;
     },
+    signal?: AbortSignal,
 ): Promise<{ worktree: Worktree; cwd: string; skipped: string[] }> {
     if (workspaceScheme(cwd) !== undefined) {
         throw new HttpError(400, "Remote workspaces do not support worktrees.");
@@ -214,6 +216,8 @@ export async function createRunnerWorktree(
         source: cwd,
     };
 
+    signal?.throwIfAborted();
+
     // A guard that checks the folder it goes in (`root`) has made it; otherwise it is made here.
     if (guard?.root === undefined) {
         await access.mkdir(folder);
@@ -240,9 +244,10 @@ export async function createRunnerWorktree(
         throw error;
     }
 
-    guard?.created(worktree);
+    await guard?.created(worktree);
 
     try {
+        signal?.throwIfAborted();
         // Uncommitted changes to tracked files, as a commit object that changes nothing here; empty when there are none.
         // A changed file that a filter the repository names covers cannot be stored or put back without it.
         const changes = (
@@ -258,13 +263,17 @@ export async function createRunnerWorktree(
             );
         }
 
+        signal?.throwIfAborted();
         const skipped = await copyNewFiles(root, worktree.path, access);
+
+        signal?.throwIfAborted();
 
         return { worktree, cwd: access.path.resolve(worktree.path, within), skipped };
     } catch (error) {
         await discardRunnerWorktree(worktree, access, () => guard?.check(worktree)).catch(
             () => undefined,
         );
+        signal?.throwIfAborted();
 
         throw new HttpError(500, `The worktree could not be set up: ${describe(error)}`);
     }
@@ -331,10 +340,10 @@ export async function removeRunnerWorktree(
     worktree: Worktree,
     force: boolean,
     access: FolderAccess = localAccess,
-    check?: () => void,
+    check?: () => void | Promise<void>,
     beforeRemove?: () => Promise<void>,
 ): Promise<void> {
-    check?.();
+    await check?.();
 
     if (
         !(await access.info(worktree.path).then(
@@ -384,7 +393,7 @@ export async function removeRunnerWorktree(
 export async function discardRunnerWorktree(
     worktree: Worktree,
     access: FolderAccess = localAccess,
-    check?: () => void,
+    check?: () => void | Promise<void>,
 ): Promise<void> {
     await removeRunnerWorktree(worktree, true, access, check);
     const root = await repositoryOf(worktree.source, access);

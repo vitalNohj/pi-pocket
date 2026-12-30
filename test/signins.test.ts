@@ -5,6 +5,7 @@ import {
     fakeTab,
     home,
     owner,
+    oldProfile,
     root,
     say,
     scriptedModel,
@@ -73,8 +74,11 @@ function expiredSignIn(): void {
 
 before(async () => {
     expiredSignIn();
+    const dataDir = join(root, "signins-data");
+
+    await oldProfile(dataDir);
     app = await PocketApp.open({
-        dataDir: join(root, "signins-data"),
+        dataDir,
         defaultCwd: work,
         supervised: false,
         log: () => {},

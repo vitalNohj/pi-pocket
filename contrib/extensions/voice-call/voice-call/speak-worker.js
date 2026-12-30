@@ -100,7 +100,13 @@ async function kokoroSay(text, voice, speed) {
         throw new Error(`Kokoro has no voice "${voice}" here.`);
     }
 
-    const { input_ids } = tokenizer(await kokoroPhonemes(text, voice), { truncation: true });
+    const phonemes = await kokoroPhonemes(text, voice);
+    const max = 512; // The pinned Kokoro tokenizer's model limit, including its boundary tokens.
+    const full = tokenizer(phonemes, { truncation: false }).input_ids;
+    const complete = full.dims.at(-1) <= max;
+    const input_ids = complete
+        ? full
+        : tokenizer(phonemes, { truncation: true, max_length: max }).input_ids;
     const offset = 256 * Math.min(Math.max(input_ids.dims.at(-1) - 2, 0), 509);
     const { waveform } = await model({
         input_ids,
@@ -108,7 +114,7 @@ async function kokoroSay(text, voice, speed) {
         speed: new Tensor("float32", [speed], [1]),
     });
 
-    return waveform.data;
+    return { audio: waveform.data, complete };
 }
 
 // ─── Kitten ─────────────────────────────────────────────────────────────────────
@@ -283,13 +289,19 @@ onmessage = async (event) => {
         if (message.type === "load") {
             await load(message);
         } else if (message.type === "say") {
-            const audio =
+            const speed = message.speed ?? 1;
+            const { audio, complete } =
                 engine === "kokoro"
-                    ? await kokoroSay(message.text, message.voice, message.speed ?? 1)
-                    : await kittenSay(message.text, message.voice, message.speed ?? 1);
+                    ? await kokoroSay(message.text, message.voice, speed)
+                    : {
+                          audio: await kittenSay(message.text, message.voice, speed),
+                          complete: true,
+                      };
             const copy = new Float32Array(audio);
 
-            tell({ type: "audio", id: message.id, rate: RATE, audio: copy }, [copy.buffer]);
+            tell({ type: "audio", id: message.id, rate: RATE, audio: copy, complete }, [
+                copy.buffer,
+            ]);
         }
     } catch (error) {
         // Without its engine the voice cannot speak at all: the call ends.

@@ -40,7 +40,7 @@ import { userContent } from "../resend.ts";
 const context = BACKGROUND_CONTEXT;
 
 export type StopCause = {
-    by: "lead" | "deadline";
+    by: "lead" | "deadline" | "person";
     note?: string;
     /** The run to stop, or null to take queued work only if the session is still idle. */
     task?: TaskId | null;
@@ -102,7 +102,7 @@ export class RunQueue {
 
         try {
             if (cause?.task !== undefined) {
-                const { held, withdrawn, stale } = await this.#hold(id, true, {
+                const { held, withdrawn, stale } = await this.#hold(id, cause.by !== "person", {
                     ...cause,
                     task: cause.task,
                     user,
@@ -119,14 +119,16 @@ export class RunQueue {
                 if (cause.task !== null || held > 0 || withdrawn > 0) {
                     const what = cause.task === null ? "cleared queued work" : "stopped the run";
                     const who =
-                        cause.by === "lead"
-                            ? "Pi in the lead session"
-                            : "the stall watch of its lead";
+                        cause.by === "person"
+                            ? ""
+                            : cause.by === "lead"
+                              ? ", through Pi in the lead session"
+                              : ", through the stall watch of its lead";
 
                     await app.collab.activity(
                         id,
                         user,
-                        `${what}, through ${who}${held === 0 ? "" : `; ${held} queued ${held === 1 ? "message waits" : "messages wait"} to be sent`}`,
+                        `${what}${who}${held === 0 ? "" : `; ${held} queued ${held === 1 ? "message waits" : "messages wait"} to be sent`}`,
                     );
                 }
 

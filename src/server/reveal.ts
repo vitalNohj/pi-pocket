@@ -4,10 +4,10 @@
  * another computer, that computer (`revealOn`), where its runner runs the same commands.
  */
 import { spawn } from "node:child_process";
-import { statSync } from "node:fs";
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { HttpError } from "./errors.ts";
+import { folders } from "./folders.ts";
 
 /** A command to run, and the arguments: never through a shell. */
 export type Command = [string, string[]];
@@ -88,11 +88,9 @@ export async function reveal(
     path: string,
     runner: (command: Command) => Promise<boolean> = run,
 ): Promise<void> {
-    let folder: boolean;
+    const found = await folders.read(path, "stat", path);
 
-    try {
-        folder = statSync(path).isDirectory();
-    } catch {
+    if (found === undefined) {
         throw new HttpError(404, `${path} is not there`);
     }
 
@@ -100,7 +98,7 @@ export async function reveal(
         throw new HttpError(409, "The server has no desktop to show it on");
     }
 
-    for (const command of revealCommands(path, folder)) {
+    for (const command of revealCommands(path, found.kind === "folder")) {
         if (await runner(command)) {
             return;
         }

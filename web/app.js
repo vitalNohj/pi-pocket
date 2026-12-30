@@ -22,6 +22,9 @@ import {
 import { folderColor } from "./avatar.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
 import { BrowserButton, BrowserPanel } from "./browser-panel.js";
+import { nextWidget, WidgetLayer, WidgetSlot } from "./widget-layer.js";
+import { launchWidget } from "./widget-target.js";
+import "./widget-work.js";
 import { browserAvailable, setBrowserOpen, toggleBrowser } from "./browser.js";
 import { PeopleButton, PeoplePanel } from "./chat.js";
 import { Composer, openingByAlt, shortModel, StatusLine } from "./composer.js";
@@ -37,7 +40,11 @@ import {
 import { closeExtPanel, ExtensionPage, ExtensionPanel, extPanelShown } from "./extension-ui.js";
 import { startEdgeBack, startSwipes, useDragToClose } from "./gestures.js";
 import { Splash } from "./home.js";
+import { currentWorkspace, startInWorkspace } from "./workspaces.js";
 import { Launcher, launchSession } from "./launcher.js";
+import { walkthroughShown } from "./onboarding.js";
+import { Walkthrough } from "./onboarding-screen.js";
+import { OldWorktreesBar } from "./old-worktrees.js";
 import "./embedder.js";
 import "./window-controls.js";
 import { registerWorker, syncPushSubscription, updateBadge } from "./notify.js";
@@ -60,7 +67,7 @@ import {
     togglePip,
 } from "./pip.js";
 import { LinkedSessions } from "./linked-sessions.js";
-import { Drawer, RailNav, ResizeHandle, SessionList, toSessions } from "./sessions.js";
+import { Drawer, RailNav, ResizeHandle, SessionList, sessionMark, toSessions } from "./sessions.js";
 import { SessionTabs } from "./session-tabs.js";
 import { stepPin } from "./pin-drag.js";
 // Loaded for what it does: it gives replies' Markdown the component for pages, images, and diffs in code blocks.
@@ -75,6 +82,7 @@ import {
     SidebarNavigation,
     ViewerHost,
 } from "./sheets.js";
+import { artifactsAvailable, subagentsAvailable } from "./features.js";
 import { defineItem, slotItems } from "./slots.js";
 import { BranchBoard, headLabel, prefetchBranches, workAvailable } from "./branch-board.js";
 import { nameOf } from "./folder-paths.js";
@@ -107,7 +115,16 @@ import {
     workspaceOrder,
     worktreeReleasedOf,
 } from "./store.js";
-import { motionLevel, prefs, setPrefs, startTheme, thinkingName, toggleThinking } from "./theme.js";
+import {
+    listFolded,
+    motionLevel,
+    prefs,
+    startTheme,
+    thinkingName,
+    toggleList,
+    toggleThinking,
+} from "./theme.js";
+import { LIST_OVER, TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
 import { Transcript } from "./transcript.js";
 import { useOpeningAsk } from "./transcript-approvals.js";
 import {
@@ -121,8 +138,8 @@ import {
     shortPath,
     useEdge,
     usePresence,
-    WIDE,
 } from "./ui.js";
+import { useBarFit } from "./top-bar-fit.js";
 import { toggleDictation } from "./voice.js";
 
 /** What changed in the session's folder: lines added and removed, and how many files. It opens Changes. */
@@ -144,24 +161,27 @@ function ChangesButton() {
 
     return html`<button
         class="changes-button"
-        title="Uncommitted changes in this session's folder"
+        title=${`Uncommitted changes in this session's folder: ${counted}`}
         aria-label=${`Changes: ${counted}${lines ? `, ${added} lines added and ${removed} removed` : ""}`}
         onClick=${() => setFilesOpen(true, "changes")}
     >
-        <span class="changes-dot" aria-hidden="true"></span>
         ${added > 0 && html`<span class="added">+${added}</span>`}
         ${removed > 0 && html`<span class="removed">−${removed}</span>`}
-        <span class=${lines ? "changes-files" : ""}>
-            ${counted}<span class="changes-caption"> changed</span>
-        </span>
+        ${!lines && html`<span>${counted}</span>`}
     </button>`;
 }
 
 // The top bar's buttons after the title: the app's own items of the `topbar` slot (slots.js), which a person can hide
-// and reorder in Appearance, with extensions' between them. The menu stays last.
+// and reorder in Appearance, with extensions' between them. The menu stays last. It is quiet: find, files and changes,
+// people while others are here, and the menu. The rest is in the menu (`IN_MENU`), and shows here for who turns it on.
+const IN_MENU = { optional: true, note: "In the menu" };
+
 defineItem("topbar", {
     id: "core:subagents",
+    ...IN_MENU,
     label: "Subagents working",
+    // The list leaves out PiP and quiet archived sessions, and the open session can be one.
+    available: () => subagentsAvailable() || (store.state.view.subagents?.length ?? 0) > 0,
     order: 100,
     render() {
         const subagents = store.state.view.subagents ?? [];
@@ -188,6 +208,22 @@ defineItem("topbar", {
     },
 });
 defineItem("topbar", {
+    id: "core:find",
+    label: "Find",
+    order: 150,
+    render: () =>
+        html`<button
+            class="icon-button top-toggle find-toggle"
+            aria-label="Find in this session"
+            aria-expanded=${store.state.sheet?.type === "find"}
+            title=${`Find in this session (${APPLE ? "⌘F" : "Ctrl+F"})`}
+            disabled=${!store.state.view.conversation}
+            onClick=${() => openSheet({ type: "find" })}
+        >
+            <${Icon} name="search" size=${17} />
+        </button>`,
+});
+defineItem("topbar", {
     id: "core:changes",
     label: "Changes",
     order: 200,
@@ -195,6 +231,7 @@ defineItem("topbar", {
 });
 defineItem("topbar", {
     id: "core:peeks",
+    ...IN_MENU,
     label: "Peek tiles",
     order: 300,
     render: () => html`<${PeeksButton} />`,
@@ -207,19 +244,23 @@ defineItem("topbar", {
 });
 defineItem("topbar", {
     id: "core:browser",
+    ...IN_MENU,
     label: "Browser",
+    available: browserAvailable,
     order: 500,
     render: () => html`<${BrowserButton} />`,
 });
 defineItem("topbar", {
     id: "core:artifacts",
+    ...IN_MENU,
     label: "Artifacts",
+    available: artifactsAvailable,
     order: 600,
     render() {
         const artifacts = store.state.view.artifacts?.length ?? 0;
 
         return html`<button
-            class=${`icon-button badge-host ${artifacts > 0 ? "quiet-phone" : "quiet"}`}
+            class=${`icon-button badge-host ${artifacts > 0 ? "top-toggle" : "quiet"}`}
             aria-label="Artifacts"
             title="Artifacts"
             onClick=${() => openSheet({ type: "artifacts" })}
@@ -248,7 +289,7 @@ defineItem("topbar", {
             aria-expanded=${store.state.sheet?.type === "menu" && !store.state.sheet.section}
             onClick=${() => toggleNavigation({ type: "menu" })}
         >
-            <${Icon} name="more" size=${16} /><span>Menu</span>
+            <${Icon} name="more" size=${18} />
         </button>`,
 });
 
@@ -256,12 +297,13 @@ defineItem("topbar", {
 defineItem("topbar", {
     id: "core:pip-close",
     label: "Close PiP",
+    available: pipAvailable,
     order: 1100,
     fixed: true,
     render: () =>
         pipBoard() &&
         html`<button
-            class="icon-button"
+            class="icon-button pip-close"
             aria-label="Close PiP"
             title="Close PiP"
             onClick=${closePip}
@@ -269,6 +311,32 @@ defineItem("topbar", {
             <${Icon} name="close" />
         </button>`,
 });
+
+/** After a subagent's name: the session it works for, which a tap opens, and its model. */
+function SubagentPlace({ conversation, agent }) {
+    const { parent } = conversation;
+    const of = `subagent of ${parent?.title ?? "?"}`;
+
+    return html`${
+        parent?.id
+            ? html`<button
+                      class="title-parent"
+                      title=${`Back to ${parent.title ?? "parent session"}`}
+                      onClick=${() => navigateUp(parent.id)}
+                  >
+                      ${of}
+                  </button>`
+            : html`<span class="title-parent">${of}</span>`
+    }
+        <button
+            class="title-model"
+            aria-label=${`Model: ${modelLabel(agent)}: change it`}
+            title=${`Model: ${modelLabel(agent)}`}
+            onClick=${() => openSheet({ type: "model" })}
+        >
+            ${shortModel(agent)}
+        </button>`;
+}
 
 function Topbar({ jumpSlot }) {
     const [jump, setJump] = useState(null);
@@ -303,7 +371,7 @@ function Topbar({ jumpSlot }) {
         );
 
         return {
-            listed: sessions.find((session) => session.id === conversationId)?.title,
+            listed: sessions.find((session) => session.id === conversationId),
             waiting: others.length,
             // Questions are personal. The list does not say which calls are owner-only or who can act on a card.
             forYou:
@@ -319,9 +387,20 @@ function Topbar({ jumpSlot }) {
     const back = waiting
         ? `Back to sessions, ${waiting} waiting${forYou ? " for you" : ""}`
         : "Back to sessions";
-    const title = conversation?.title ?? listed ?? (store.state.missing ? "Not found" : "Loading…");
+    const title =
+        conversation?.title ?? listed?.title ?? (store.state.missing ? "Not found" : "Loading…");
+    const label = listed?.strictDelegation ? `Strict lead · ${title}` : title;
+    const place = folder ? `, in ${folder}${branch ? ` on ${branch}` : ""}` : "";
+    const path = [cwd && shortPath(cwd, server?.home), branch && `Branch ${branch}`];
+    // Only a state with something to say: what is open is read.
+    const mark = listed && sessionMark(listed);
+    const state = mark && !["seen", "fresh"].includes(mark.shape) ? mark : null;
     // How far down it reaches: PiP's window on a short wide screen stops below its buttons.
     const edge = useEdge("--topbar-h", (rect) => rect.bottom);
+
+    const titleRef = useRef(null);
+
+    useBarFit(titleRef);
 
     return html`<header class="topbar" data-part="topbar" ref=${edge}>
         <button
@@ -333,100 +412,70 @@ function Topbar({ jumpSlot }) {
             <${Icon} name="back" size=${22} />
             ${!fromIndex && waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
         </button>
-        <div class="title">
+        <div class="title" ref=${titleRef}>
             <button
                 class="title-open"
-                aria-label=${`${title}${folder ? `, in ${folder}` : ""}${computer ? ` on ${computer}` : ""}: session menu`}
-                title=${cwd ? `${title}\n${shortPath(cwd, server?.home)}\nSession menu` : "Session menu"}
+                aria-label=${`${label}${place}${computer ? ` on ${computer}` : ""}: session menu`}
+                title=${[...(cwd ? [label, ...path] : []), "Session menu"].filter(Boolean).join("\n")}
                 disabled=${!conversation || store.state.me == null}
                 onClick=${() => toggleNavigation({ type: "menu" })}
             ></button>
-            <span class="title-main" data-part="topbar-title" aria-hidden="true">${title}</span>
+            ${
+                state &&
+                html`<span
+                    class=${`state-mark ${state.shape}`}
+                    style=${`--folder:${folderColor(cwd)}`}
+                    role="img"
+                    aria-label=${state.label}
+                ></span>`
+            }
+            <span class="title-main" data-part="topbar-title" aria-hidden="true">${label}</span>
             <span class="title-sub" data-part="topbar-sub">
                 ${
-                    folder &&
-                    html`<span
-                        class="folder-mark"
-                        style=${`--folder:${folderColor(cwd, view.conversation?.runner)}`}
-                        aria-hidden="true"
-                    ></span>`
+                    conversation?.kind === "subagent"
+                        ? html`<${SubagentPlace} conversation=${conversation} agent=${view.agent} />`
+                        : activeWorktree
+                          ? html`<button
+                                class="title-worktree"
+                                aria-label=${`Worktree${branch ? ` on ${branch}` : ""}: inspect or remove it`}
+                                title=${`Git worktree${source ? ` of ${shortPath(source, server?.home)}` : ""}${branch ? `\nBranch ${branch}` : ""}\nInspect or remove it`}
+                                onClick=${() => openSheet({ type: "worktree" })}
+                            >
+                                <${Icon} name="fork" size=${11} />${branch || "worktree"}
+                            </button>`
+                          : folder &&
+                            html`<span class="title-folder" aria-hidden="true">${folder}</span>`
                 }
                 ${
-                    conversation?.kind === "subagent"
-                        ? html`${
-                              conversation.parent?.id
-                                  ? html`<button
-                                        class="title-folder title-parent"
-                                        title=${`Back to ${conversation.parent.title ?? "parent session"}`}
-                                        onClick=${() => navigateUp(conversation.parent.id)}
-                                    >
-                                        subagent of ${conversation.parent.title ?? "?"}
-                                    </button>`
-                                  : html`<span class="title-folder title-parent">
-                                        subagent of ${conversation.parent?.title ?? "?"}
-                                    </span>`
-                          }
-                          <button
-                              class="title-model"
-                              aria-label=${`Model: ${modelLabel(view.agent)}: change it`}
-                              title=${`Model: ${modelLabel(view.agent)}`}
-                              onClick=${() => openSheet({ type: "model" })}
-                          >
-                              <span class="title-model-name">${shortModel(view.agent)}</span>
-                          </button>`
-                        : html`${
-                              folder &&
-                              html`<span class="title-folder" aria-hidden="true">${folder}</span>`
-                          }
-                          ${
-                              computer &&
-                              html`<span class="title-folder title-computer" aria-hidden="true">
-                                  on ${computer}
-                              </span>`
-                          }
-                          ${
-                              offline &&
-                              html`<span class="title-offline" role="status">
-                                  ${computer} offline, reconnecting…
-                              </span>`
-                          }
-                          ${
-                              branch &&
-                              (workAvailable()
-                                  ? html`<button
-                                        class="title-branch"
-                                        aria-label=${view.branch?.detached ? `No branch, at ${branch}: the work map` : `Branch ${branch}: the work map`}
-                                        title=${`${branch}\nBranches, sessions, and what they work in`}
-                                        onPointerEnter=${prefetchBranches}
-                                        onPointerDown=${prefetchBranches}
-                                        onClick=${() => openBranches()}
-                                    >
-                                        <${Icon} name="fork" size=${10} /><span class="title-branch-name">${branch}</span>
-                                    </button>`
-                                  : html`<span class="title-branch" title=${branch}>
-                                        <${Icon} name="fork" size=${10} /><span class="title-branch-name">${branch}</span>
-                                    </span>`)
-                          }
-                          ${
-                              activeWorktree &&
-                              html`<button
-                                  class="title-worktree"
-                                  title=${
-                                      source
-                                          ? `Inspect or remove this git worktree of ${shortPath(source, server?.home)}`
-                                          : "Inspect or remove this git worktree"
-                                  }
-                                  onClick=${() => openSheet({ type: "worktree" })}
-                              >
-                                  worktree${
-                                      source &&
-                                      html`<span class="worktree-source"> of ${nameOf(source, server?.home)}</span>`
-                                  }
-                              </button>`
-                          }`
+                    computer &&
+                    conversation?.kind !== "subagent" &&
+                    html`<span class="title-computer" aria-hidden="true">on ${computer}</span>`
+                }
+                ${
+                    offline &&
+                    html`<span class="title-offline" role="status">
+                        ${computer} offline, reconnecting…
+                    </span>`
+                }
+                ${
+                    branch &&
+                    !activeWorktree &&
+                    conversation?.kind !== "subagent" &&
+                    workAvailable() &&
+                    html`<button
+                        class="title-branch"
+                        aria-label=${view.branch?.detached ? `No branch, at ${branch}: the work map` : `Branch ${branch}: the work map`}
+                        title=${`${branch}\nBranches, sessions, and what they work in`}
+                        onPointerEnter=${prefetchBranches}
+                        onPointerDown=${prefetchBranches}
+                        onClick=${() => openBranches()}
+                    >
+                        <${Icon} name="fork" size=${11} />${branch}
+                    </button>`
                 }
             </span>
         </div>
+        ${TOUCH.matches && html`<${LinkedSessions} />`}
         ${jump}
         ${slotItems("topbar").map(({ node }) => node)}
     </header>`;
@@ -745,7 +794,11 @@ function PeopleHost({ shown, replaced }) {
     return html`<${PeoplePanel} leaving=${leaving} />`;
 }
 
-const PANELS = { files: FilesPanel, browser: BrowserPanel, extension: ExtensionPanel };
+const PANELS = {
+    files: FilesPanel,
+    browser: BrowserPanel,
+    extension: ExtensionPanel,
+};
 const activePanel = ".layout > :is(.files-tile, .browser, .ext-panel):not(.leaving)";
 
 function PanelHost({ shown }) {
@@ -888,9 +941,13 @@ function App() {
         return html`<${SignIn} /><${Notices} />`;
     }
 
+    if (walkthroughShown(state)) {
+        return html`<${Walkthrough} /><${Notices} />`;
+    }
+
     const inConversation = state.conversationId !== null;
-    const rail = prefs().sidebar === "rail";
-    // The sidebar and the splash show only on wide screens (style.css): narrower, they are not drawn at all. A phone
+    const rail = listFolded();
+    // The sidebar and the splash show only on wide screens (wide.js): narrower, they are not drawn at all. A phone
     // drew the sidebar's session list beside its own, hidden, on each change and each Back.
     const sidebar = WIDE.matches;
     const mobileRail = !sidebar && !inConversation;
@@ -934,7 +991,9 @@ function App() {
                     ${!rail && html`<${ResizeHandle} />`}`
             }
         </aside>
+        <${WidgetSlot} dock="left" />
         <div class=${`pane window ${placed ? "boarded" : ""}`} data-part="pane">
+            ${(!inConversation || placed) && html`<${OldWorktreesBar} />`}
             ${
                 board === "running"
                     ? html`<${RunningBoard} />`
@@ -953,7 +1012,8 @@ function App() {
                               ? html`${prefs().sessionTabs && html`<${SessionTabs} />`}
                     <${Topbar} jumpSlot=${jumpSlot} />
                     <${Notices} />
-                    <${LinkedSessions} />
+                    <${OldWorktreesBar} />
+                    ${!TOUCH.matches && html`<${LinkedSessions} />`}
                     ${
                         peeking &&
                         tiles.length > 0 &&
@@ -981,10 +1041,10 @@ function App() {
                     }`
                               : STRAY.test(location.pathname)
                                 ? html`<${NotFound} />`
-                                : sidebar
+                                : sidebar && !LIST_OVER.matches
                                   ? html`<${Splash} />`
                                   : html`<div class="home-list" data-part="home-list">
-                                    <${PinnedRailShortcuts} compact=${true} />
+                                    ${!sidebar && html`<${PinnedRailShortcuts} compact=${true} />`}
                                     <${SessionList} />
                                 </div>`
             }
@@ -1009,6 +1069,7 @@ function App() {
             inConversation &&
             html`<${PeopleHost} shown=${people} replaced=${panel || peekColumn || placed || !panelsBeside()} />`
         }
+        <${WidgetSlot} dock="right" />
         ${
             // A phone's bottom bar is for the lists: a session (or what shows in its place) has the whole screen, and
             // the top bar's back arrow leads out of it.
@@ -1022,6 +1083,7 @@ function App() {
         <${LauncherHost} sidebarOpen=${sidebar && !rail} />
         <${FolderRequests} />
     </div>
+    <${WidgetLayer} />
     <${AssistantHost} />`;
 }
 
@@ -1040,7 +1102,7 @@ function startKeyboardViewport(root) {
     function fit() {
         frame = 0;
 
-        const { height, offsetTop, scale } = viewport;
+        const { height, pageTop, scale } = viewport;
         const typing = document.activeElement?.matches(".pane > .composer-wrap .composer textarea");
 
         if (typing && scale === 1 && height > 0) {
@@ -1049,8 +1111,9 @@ function startKeyboardViewport(root) {
             const gap = app.height - height;
 
             if (gap >= 100) {
-                // Follow the browser's pan without scrolling the page or following elastic overscroll.
-                const top = Math.min(gap, Math.max(0, offsetTop - app.top));
+                // Follow the browser's pan without scrolling the page or following elastic overscroll. Both from the
+                // top of the page: iOS scrolls it, and counts that scroll in `offsetTop` too.
+                const top = Math.min(gap, Math.max(0, pageTop - (app.top + window.scrollY)));
 
                 root.style.setProperty("--keyboard-viewport", `${height}px`);
                 root.style.paddingTop = top ? `${top}px` : "";
@@ -1083,16 +1146,17 @@ function focusWindow(event) {
         return;
     }
 
-    const win = event.target.closest?.(".window");
+    const win = event.target.closest?.(".window, .widget-box");
 
     if (!win) {
         return;
     }
 
     // By the window's part name, as themes know it: `sidebar`, `peeks`, `people-panel`, `browser-panel`, `files-panel`,
-    // `extension-panel`.
+    // `extension-panel`, `widgets`.
     const name =
         [
+            "widgets",
             "sidebar",
             "peeks",
             "people-panel",
@@ -1122,7 +1186,6 @@ let otherOptionDigits = false;
 const typingIn = (target) =>
     target instanceof HTMLElement &&
     (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
-const wide = () => WIDE.matches;
 
 /** Go to the session `by` places away in workspace order, wrapping around. */
 function step(by) {
@@ -1148,7 +1211,7 @@ const recordingKeys = (event) => event.target?.closest?.('[data-recording="true"
 addEventListener(
     "keydown",
     (event) => {
-        if (event.isComposing || recordingKeys(event)) {
+        if (event.isComposing || recordingKeys(event) || walkthroughShown()) {
             return;
         }
 
@@ -1190,7 +1253,8 @@ addEventListener("keydown", (event) => {
     const mod = APPLE ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
     const key = event.key.toLowerCase();
 
-    if (event.defaultPrevented || !store.state.me) {
+    // The walkthrough stands alone: nothing opens unseen behind it.
+    if (event.defaultPrevented || !store.state.me || walkthroughShown()) {
         return;
     }
 
@@ -1233,12 +1297,7 @@ addEventListener("keydown", (event) => {
 
     if (mod && !event.altKey && !event.shiftKey && key === "b") {
         event.preventDefault();
-
-        if (wide()) {
-            setPrefs({ sidebar: prefs().sidebar === "rail" ? "open" : "rail" });
-        } else {
-            store.set({ drawer: !store.state.drawer });
-        }
+        toggleList();
 
         return;
     }
@@ -1308,7 +1367,19 @@ addEventListener("keydown", (event) => {
 
         if (event.code === "KeyN" && canStart()) {
             event.preventDefault();
-            openSheet({ type: "cwd", mode: "new" });
+            const workspace = currentWorkspace();
+
+            if (workspace) {
+                startInWorkspace(workspace, ".new-button");
+            } else {
+                openSheet({ type: "cwd", mode: "new" });
+            }
+
+            return;
+        }
+
+        if (event.code === "KeyW" && nextWidget()) {
+            event.preventDefault();
 
             return;
         }
@@ -1473,7 +1544,7 @@ addEventListener("blur", () => {
 startTheme();
 // Where the session list is not beside the conversation, a conversation opened straight away gets it under it, so back
 // goes to the list rather than out of the app.
-startHistory({ home: !wide() });
+startHistory({ home: !WIDE.matches || TOUCH_WIDE.matches });
 startEdgeBack();
 // One hand on a phone: on the conversation, swipe right to go back and left for the Files tile; swipe up from the
 // message box for the places.
@@ -1672,6 +1743,8 @@ if (direct) {
     replaceAddress(location.pathname);
     openSheet({ type: "access", view: "person", person: direct, part: "chat" });
 }
+
+launchWidget();
 
 // PiP's notifications open its panel, over whatever was open: `/?pip=1`. Opened once the server says PiP is here.
 if (new URLSearchParams(location.search).has("pip")) {

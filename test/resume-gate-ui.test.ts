@@ -104,9 +104,8 @@ before(async () => {
     await until(() => asked.size === jobs.length, "every run to ask the model");
     await app.close();
 
-    app = await openApp(model(), dataDir, undefined, undefined, undefined, {
-        atOnce: 1,
-        turnMs: 600_000,
+    app = await openApp(model(), dataDir, undefined, undefined, {
+        resume: { atOnce: 1, turnMs: 600_000 },
     });
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),

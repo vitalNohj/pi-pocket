@@ -12,12 +12,20 @@ import {
     watchPr,
 } from "./commands.js";
 import { extensionLauncherItems, sessionWords } from "./extension-ui.js";
+import {
+    artifactsAvailable,
+    backgroundAvailable,
+    subagentsAvailable,
+    widgetsAvailable,
+    workersAvailable,
+} from "./features.js";
 import { filesAvailable, toggleFiles } from "./files-panel.js";
 import { useDragToClose } from "./gestures.js";
 import { togglePeeks } from "./peeks.js";
 import { modelRefreshAvailable, refreshModels } from "./model-refresh.js";
 import { assistantEnabled, openAssistant } from "./assistant-mode.js";
 import { shortcutKeys } from "./assistant-shortcut.js";
+import { openWalkthrough } from "./onboarding.js";
 import { openPip, pipAvailable } from "./pip.js";
 import { finishedUnseen } from "./seen.js";
 import { DraftLabel } from "./session-draft.js";
@@ -27,7 +35,7 @@ import { recentLabels } from "./sheets/folder.js";
 import { canShare, sharedHint } from "./sheets/session-share.js";
 import { galleryAvailable } from "./sheets/gallery.js";
 import { keepWarmAvailable } from "./sheets/keep-warm.js";
-import { memoryAvailable } from "./sheets/memory.js";
+import { memoryReachable, openMemory } from "./sheets/memory.js";
 import { piSessionsAvailable } from "./sheets/pi-sessions.js";
 import {
     actions,
@@ -58,6 +66,7 @@ import {
     chooseLook,
     folderPaletteIds,
     isPinned,
+    listFolded,
     lookIds,
     paletteOf,
     prefs,
@@ -67,11 +76,14 @@ import {
     themeVars,
     thinkingName,
     togglePin,
+    toggleList,
     toggleThinking,
     varsStyle,
 } from "./theme.js";
+import { WIDE } from "./wide.js";
 import { trustAvailable } from "./trust.js";
 import { moduleDictationAvailable } from "./voice.js";
+import { isFavorite, loadWidgets, openThisWidget, widgetList } from "./widget-open.js";
 import {
     APPLE,
     BOTTOM_SHEETS,
@@ -167,7 +179,6 @@ function actionItems() {
     const released = Boolean(releasedWorktree);
     // As the folder picker names them: folders of one name get their parent's too.
     const favoriteNames = recentLabels(folderFavorites, server?.home);
-    const wide = matchMedia("(min-width: 960px)").matches;
     const list = [
         canStart && {
             label: "New session",
@@ -201,11 +212,11 @@ function actionItems() {
             icon: "home",
             run: () => navigate(null),
         },
-        wide && {
-            label: prefs().sidebar === "rail" ? "Unfold the sidebar" : "Fold the sidebar",
+        WIDE.matches && {
+            label: listFolded() ? "Unfold the sidebar" : "Fold the sidebar",
             icon: "sidebar",
             keys: "Mod B",
-            run: () => setPrefs({ sidebar: prefs().sidebar === "rail" ? "open" : "rail" }),
+            run: toggleList,
         },
         {
             label: "Appearance",
@@ -214,7 +225,7 @@ function actionItems() {
             icon: "palette",
             run: () => openSheet({ type: "appearance" }),
         },
-        wide && {
+        WIDE.matches && {
             label: prefs().tiling ? "Turn tiling off" : "Turn tiling on",
             detail: "gaps and window borders",
             icon: "swatch",
@@ -268,10 +279,18 @@ function actionItems() {
                 keys: "Alt B",
                 run: toggleBrowser,
             },
-        conversation && {
-            label: "Artifacts",
-            icon: "artifact",
-            run: () => openSheet({ type: "artifacts" }),
+        conversation &&
+            artifactsAvailable() && {
+                label: "Artifacts",
+                icon: "artifact",
+                run: () => openSheet({ type: "artifacts" }),
+            },
+        widgetsAvailable() && {
+            label: "Widgets",
+            detail: "all saved widgets across sessions",
+            keywords: "library html shared things",
+            icon: "widget",
+            run: () => openSheet({ type: "widgets" }),
         },
         conversation &&
             filesAvailable() && {
@@ -445,13 +464,12 @@ function actionItems() {
                 icon: "reload",
                 run: () => openSheet({ type: "reset" }),
             },
-        conversation &&
-            memoryAvailable() && {
-                label: "Memory",
-                detail: "lessons Pi keeps across sessions",
-                icon: "sparkle",
-                run: () => openSheet({ type: "memory" }),
-            },
+        memoryReachable() && {
+            label: "Memory",
+            detail: "lessons Pi keeps across sessions",
+            icon: "sparkle",
+            run: openMemory,
+        },
         watchAvailable() &&
             steer &&
             view.watch?.status !== "watching" && {
@@ -542,13 +560,14 @@ function actionItems() {
             icon: "pulse",
             run: () => toggleBoard("running"),
         },
-        session && {
-            label: "Background",
-            detail: "running commands",
-            icon: "terminal",
-            run: () => openSheet({ type: "background" }),
-        },
-        {
+        session &&
+            backgroundAvailable() && {
+                label: "Background",
+                detail: "running commands",
+                icon: "terminal",
+                run: () => openSheet({ type: "background" }),
+            },
+        (store.state.board === "subagents" || subagentsAvailable()) && {
             label: store.state.board === "subagents" ? "Close the subagents board" : "Subagents",
             detail: "across sessions",
             icon: "fork",
@@ -586,11 +605,11 @@ function actionItems() {
             detail:
                 server?.worktreesEnabled === false
                     ? "new worktrees off"
-                    : server?.worktreeCleanupOnComplete === false
-                      ? "new worktrees on · worker cleanup off"
-                      : typeof server?.worktreeCleanupDelayHours === "number"
-                        ? `new worktrees on · release after ${server.worktreeCleanupDelayHours}h`
-                        : "allow new worktrees and worker cleanup",
+                    : !workersAvailable()
+                      ? "new worktrees on"
+                      : server?.worktreeCleanupOnComplete === false
+                        ? "new worktrees on · worker cleanup off"
+                        : "new worktrees on · worker cleanup on",
             keywords: "git worktree settings allow cleanup release",
             icon: "fork",
             run: () => openSheet({ type: "worktree" }),
@@ -603,6 +622,12 @@ function actionItems() {
             run: refreshModels,
         },
         { label: "Extensions", icon: "shield", run: () => openSheet({ type: "extensions" }) },
+        isOwner(me) && {
+            label: "Set up features",
+            keywords: "walkthrough onboarding welcome turn on off extensions",
+            icon: "sparkle",
+            run: openWalkthrough,
+        },
         galleryAvailable() && {
             label: "Find extensions",
             keywords: "gallery browse install drop-ins",
@@ -783,7 +808,27 @@ function themeItems() {
     ];
 }
 
-const GROUP_NAMES = { session: "Sessions", action: "Actions", theme: "Themes" };
+/** Saved widgets, found by name: favorites show before anything is typed. */
+function widgetItems(needle) {
+    return (widgetList() ?? [])
+        .filter((item) => needle !== "" || isFavorite(item.id))
+        .map((item) => ({
+            kind: "widget",
+            key: `widget:${item.id}`,
+            label: item.name,
+            text: item.name,
+            icon: isFavorite(item.id) ? "star" : "widget",
+            rank: isFavorite(item.id) ? 2 : 0,
+            run: () => openThisWidget(item.id),
+        }));
+}
+
+const GROUP_NAMES = {
+    session: "Sessions",
+    widget: "Widgets",
+    action: "Actions",
+    theme: "Themes",
+};
 const PREFIXES = { ">": "action", "@": "session", "#": "theme" };
 
 /** Hits in one displayed field, without changing the text or score used by the fuzzy matcher. */
@@ -842,6 +887,7 @@ export function Launcher({ leaving, returnTo, over = null }) {
     const groups = useMemo(() => {
         const all = [
             ...(prefix === undefined || prefix === "session" ? sessionItems() : []),
+            ...(prefix === undefined ? widgetItems(needle) : []),
             ...(prefix === undefined || prefix === "action" ? actionItems() : []),
             ...((prefix === undefined && needle !== "") || prefix === "theme" ? themeItems() : []),
         ];
@@ -933,7 +979,16 @@ export function Launcher({ leaving, returnTo, over = null }) {
         store.state.server,
         store.state.folderFavorites,
         store.state.extensionsRev,
+        store.state.widgetIndex,
+        store.state.widgetFavorites,
     ]);
+
+    useEffect(() => {
+        // Only where widgets are on: the list is one request, and a failed one shows no widgets.
+        if (!leaving && widgetsAvailable()) {
+            loadWidgets()?.catch(() => {});
+        }
+    }, [leaving]);
 
     const flat = useMemo(() => groups.flatMap((group) => group.items), [groups]);
     const index = Math.min(pick, Math.max(0, flat.length - 1));

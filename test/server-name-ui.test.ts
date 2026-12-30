@@ -53,11 +53,13 @@ before(async () => {
         return;
     }
 
-    app = await openApp(scriptedModel(), undefined, undefined, undefined, async () => ({
-        git: true,
-        gh: true,
-        github: false,
-    }));
+    app = await openApp(scriptedModel(), undefined, undefined, undefined, {
+        checkTools: async () => ({
+            git: true,
+            gh: true,
+            github: false,
+        }),
+    });
     laptop = app.config.addRunner("Laptop", owner(app).id, newIdentity().publicKey).id;
     guest = await addPerson(app, "Gina", "guest");
     await app.accessChanges.choosePerson(laptop, guest.user.id, true);

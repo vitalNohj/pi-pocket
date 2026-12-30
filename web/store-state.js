@@ -89,6 +89,7 @@ export const emptyView = () => ({
     plan: { on: false },
     schedules: [],
     goal: null,
+    folderWait: null,
     watch: null,
     branch: null,
     subagentsHeld: null,
@@ -139,6 +140,9 @@ export const store = {
          * none, undefined before the first `hello`. Only browsers with syncing on show them (`theme.js`).
          */
         pinnedSynced: undefined,
+        /** What this person named (`workspaces.js`), and the one this browser shows: null, all; undefined, not read yet. */
+        workspaces: null,
+        workspace: undefined,
         /**
          * When this person looked at sessions on any of their devices, by id, on the server's clock: what the server
          * sends (`seen`), which `seen.js` takes into `peekSeen` when it is later.
@@ -187,6 +191,8 @@ export const store = {
          * viewer's sheet as it was and the session it belongs to. Only for that session: showing another drops it.
          */
         viewerMini: null,
+        /** The owner opened the walkthrough from the menu (`onboarding.js`). A new profile's shows without it. */
+        setup: false,
         drawer: false,
         auth: null,
         /** A transcript message the next chat message discusses: `{ entryId, text }`. */
@@ -229,6 +235,12 @@ export const store = {
          * `{ module, id }`. Kept for each session, like the browser's.
          */
         extPanel: null,
+        /** The open widgets of this person on this device (`widget-target.js`). */
+        widgets: { v: 1, widgets: [], docks: {} },
+        /** The widget open as a sheet on a phone. */
+        widgetSheet: null,
+        /** Extensions' top bar buttons that have no room there now, by item id: the menu lists them. */
+        barLeft: [],
         /** Counts changes to what extensions' browser modules add (`extension-ui.js`), so what shows them draws again. */
         extensionsRev: 0,
         /** Counts the lists of files for @ mentions that arrived; the lists themselves are kept in `files.js`. */
@@ -343,6 +355,13 @@ export const openId = (state = store.state) =>
     state.over === null ? state.conversationId : state.over.id;
 
 /**
+ * Something else is in the session's place: a board (Running now), an extension's page, or the notice that the session
+ * is not there. `conversationId` still names that session.
+ */
+export const sessionReplaced = ({ board, page, missing } = store.state) =>
+    Boolean(board || page || missing);
+
+/**
  * The session's Reply quote stays while that session stays open (`openId`): under a route opened over it (PiP's board,
  * whose box has PiP's quote) and back from there. Going to another session drops it.
  */
@@ -368,13 +387,24 @@ export function peopleFor(id, reads = store.state.chatReads) {
 
 /** Number the recent sidebar's shortcuts, pins and ordinary roots. The launcher also searches quiet children. */
 export function workspaceOrder(state = store.state) {
-    const { sessions, pinned } = state;
+    const { sessions, pinned, workspace, workspaces, appearance } = state;
     const open = openId(state);
 
-    if (ordered.sessions !== sessions || ordered.pinned !== pinned || ordered.open !== open) {
+    if (
+        ordered.sessions !== sessions ||
+        ordered.pinned !== pinned ||
+        ordered.open !== open ||
+        ordered.workspace !== workspace ||
+        ordered.workspaces !== workspaces ||
+        ordered.appearance !== appearance
+    ) {
+        // Families of these only, as in the sidebar.
+        const here = sessions.every(inWorkspace.test)
+            ? sessions
+            : sessions.filter(inWorkspace.test);
         const { shortcuts, roots } = recentRows(
-            sessions.filter((s) => !s.archived),
-            familyIndex(sessions),
+            here.filter((s) => !s.archived),
+            familyIndex(here),
             pinned,
             open,
         );
@@ -386,6 +416,9 @@ export function workspaceOrder(state = store.state) {
             pinned,
             open,
             shortcuts: shortcuts.length,
+            workspace,
+            workspaces,
+            appearance,
             order: Object.freeze([
                 ...shortcuts,
                 ...pinned.map((id) => byId.get(id)).filter(Boolean),
@@ -436,6 +469,8 @@ function sessionOrder(state = store.state) {
 let orderedAll = {};
 
 export { PROJECT_CHAT_READ_PREFIX, sessionOrder };
+/** Whether the workspace the sidebar shows has a session: all have, until `workspaces.js` says otherwise. */
+export const inWorkspace = { test: (_session) => true };
 
 /**
  * Authoritative released-worktree state for session `id` (or a session list entry), combining the

@@ -19,6 +19,7 @@ import type { Gallery } from "./gallery.ts";
 import type { Role, User } from "./config.ts";
 import type { Goals } from "./goals.ts";
 import type { LancetGuard } from "./lancet.ts";
+import type { FolderWaits } from "./folder-waits.ts";
 import type { Memory } from "./memory.ts";
 import type { TranscriptRecall } from "./transcript-recall.ts";
 import type { Pip } from "./pip.ts";
@@ -34,6 +35,7 @@ import type { FetchPublic } from "./public-fetch.ts";
 import type { BrowserControl } from "./browser/page.ts";
 import type { CommandEnvProvider, HiddenValue } from "./hidden.ts";
 import type { TurnAnnotator } from "./turn-notes.ts";
+import type { LinkedSessions } from "./linked-sessions.ts";
 import type { AppEventName, AppEvents } from "./app-events.ts";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { SettingField, SettingValue } from "./extension-settings.ts";
@@ -47,6 +49,7 @@ import type { ModelStream, ModelStreamRequest } from "./route-model-stream.ts";
 export type { ModelStream, ModelStreamRequest, ModelStreamResult } from "./route-model-stream.ts";
 
 export type { RouteQuota, RouteQuotaUnknown, RouteQuotaWindow } from "./route-quota.ts";
+import type { Things } from "./things.ts";
 
 export type { SettingField, SettingValue } from "./extension-settings.ts";
 
@@ -79,6 +82,8 @@ export interface LinkedSession {
     queued?: number;
     /** How many background jobs run there now. */
     jobs?: number;
+    /** For its lead: the commands of what still runs there, so that it is not finished. Since 0.37.0. */
+    left?: string[];
     /** While it works: when its run started. */
     since?: number;
     /** While it works: what it waits on now, in words ("its bash call", "its model"). */
@@ -87,6 +92,10 @@ export interface LinkedSession {
     worktree?: {
         branch: string;
         state: "active" | "accepted" | "releasing" | "released";
+        /** Why a released (`accepted`) worktree is still there after its time. */
+        stays?: string;
+        /** Refs of uncommitted work that was saved before the worktree went. */
+        saved?: string[];
         /** Present only for an authorized direct lead when a released lead-accepted worker's history can be paged. */
         history?: true;
     };
@@ -206,11 +215,16 @@ export interface LinkedSessionsApi {
     readonly extraFoldersVersion?: 1;
     /** 1 when the server supports extraFiles. The same owner opt-in applies. */
     readonly extraFilesVersion?: 1;
+    /** Internal Agent Teams path; an ordinary send cannot assert an approval. */
+    approveSend?: LinkedSessions["approveSend"];
+    ownerApprovals?: Pick<LinkedSessions["ownerApprovals"], "available" | "run"> &
+        Partial<Pick<LinkedSessions["ownerApprovals"], "guardOff">>;
     /**
      * Start a session linked to `source`, in `cwd` or its folder, with a copy of its agent settings but not its history,
      * and send it `message` as its first message. `model` is `provider/modelId`; `thinking` any level; one the model lacks becomes its nearest lower one, else its lowest.
      * With `worktree` (since 0.33.0), it works in a git worktree of its own made from that folder, as a person's
-     * worktree session does, and the result names it.
+     * worktree session does, and the result names it. `signal` (since 0.37.0) stops the making of that worktree, and
+     * what was made of it goes.
      */
     start(
         source: ConversationId,
@@ -273,17 +287,21 @@ export interface LinkedSessionsApi {
         source: ConversationId,
         request: { to: string; reason?: string; keepJobs?: boolean },
         key: string,
-    ): Promise<{ busy: boolean; withdrawn?: number; jobs?: { id: string; command: string }[] }>;
+    ): Promise<{
+        busy: boolean;
+        withdrawn?: number;
+        jobs?: { id: string; command: string; running?: true }[];
+    }>;
     /**
      * Archive the linked session at address `to`, or bring it back when `archived` is false. Returns whether it is
      * archived now, and how many of its repeating schedules keep running. Since 0.33.0, only the session that started it
-     * may.
+     * may. Since 0.37.0 an archive also releases a worker's worktree, as `accept` does, after `delayHours`.
      */
     archive(
         source: ConversationId,
         request: { to: string; archived?: boolean },
         key: string,
-    ): Promise<{ archived: boolean; repeating: number }>;
+    ): Promise<{ archived: boolean; repeating: number; delayHours?: number }>;
     /** Adopt in one save. `replayOnly` reads the saved receipt without moving a worker. */
     adopt?(
         to: ConversationId,
@@ -306,8 +324,8 @@ export interface LinkedSessionsApi {
         key: string,
     ): Promise<LinkedAdopted>;
     /**
-     * Explicitly accept an eligible direct worktree worker's result without archiving or hiding it, scheduling
-     * clean worktree release after the owner's configured inactivity delay. Follow-up activity cancels release.
+     * Explicitly accept an eligible direct worktree worker's result, and remove its worktree and archive it after the
+     * owner's delay, or once nothing uses it. New work cancels the release.
      * Since 0.36.0.
      */
     accept?(
@@ -348,12 +366,14 @@ export interface LinkedSessionsApi {
      * Read a bounded slice of a linked peer's finished assistant answer, without waking it.
      * Passing `report` (`r-<entryId>`) pins the read to that exact answer entry and flags `superseded`
      * if a newer finished answer exists. Requires the requester and every viewer of `source` to see the target.
+     * `stopReason` is `"length"` when the selected answer hit the output limit, and omitted otherwise.
      */
     read?(
         source: ConversationId,
         request: { to: string; report?: string; from?: number; limit?: number },
     ): Promise<{
         report?: string;
+        stopReason?: "length";
         text: string;
         total: number;
         from: number;
@@ -564,7 +584,7 @@ export interface ApprovalRequest {
     createdAt: number;
     /** Who Pi was working for when the call asked: set by `Approvals`, not by the asker. */
     requestedBy?: string;
-    /** Only the owner can allow this call; anyone who can steer can still decline it. */
+    /** Only the owner can see this review and allow or decline it. */
     ownerOnly?: boolean;
     /**
      * Not a call of Pi's: a command this person typed (`!`, `shell.ts`) that the guard holds. Who is in charge of the
@@ -583,7 +603,12 @@ export interface ApprovalRequest {
 export type AskForm = { title: string; text?: string; fields: AskField[]; submit: string };
 
 /** The answer to an approval; an ask's also carries what the person typed, which no one else sees. */
-export type ApprovalAnswer = { allow: boolean; by: string; values?: Record<string, string> };
+export type ApprovalAnswer = {
+    allow: boolean;
+    by: string;
+    userId?: string;
+    values?: Record<string, string>;
+};
 
 /** An answer to pick on an ask's card (`AskField.choices`): a button with its label, and a line under it. */
 export interface AskChoice {
@@ -891,8 +916,25 @@ export interface PocketHost {
         | undefined;
     /** Pi's configured extra skill paths, from its settings. */
     skillPaths(): string[];
-    /** Pi's skills for a session working in `cwd`, from the places Pi looks (`skills.ts`). */
+    /**
+     * Pi's skills for a session working in `cwd`, from the places Pi looks (`skills.ts`). It reads the folder in the
+     * server, which waits with it: core uses `projectPrompt`.
+     */
     skills(cwd: string): Skill[];
+    /**
+     * The project's AGENTS.md files and Pi's skills for a session working in `cwd`. While the folder does not answer it
+     * waits, and the session says so (`folder-waits.ts`). A part that fails is its error.
+     */
+    projectPrompt(
+        conversationId: ConversationId,
+        cwd: string,
+        signal: AbortSignal | undefined,
+    ): Promise<{
+        files: { path: string; content: string }[] | { error: string };
+        skills: Skill[] | { error: string };
+    }>;
+    /** Run a read of a session's folder that waits in the same way (`folder-waits.ts`). */
+    folderRead: FolderWaits["run"];
     /**
      * `provider/modelId` (or a bare model id) to a signed-in model whose sign-in has not expired, or an error that says
      * it is not available. The error names no other models: models are a person's to choose.
@@ -986,6 +1028,10 @@ export interface PocketHost {
     roleOf(personId: string): Role | undefined;
     /** Internal: check the current steering access of the person recorded on deferred work. */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
+    /** Internal: recheck the Design renderer creator's app-wide access and turn after the opening request ends. */
+    canDriveDesign(conversationId: ConversationId, personId: string): Promise<boolean>;
+    /** Internal: a session that can keep a plan draft, never a worker or subagent. */
+    canDraftPlan?(conversationId: ConversationId): boolean;
     /**
      * Listen to what happens in the app: sessions made, renamed, and archived, messages people send to Pi, and
      * runs that start and end. Returns how to stop; pass that to `web.onDispose`. PiP's conversations send none.
@@ -1110,6 +1156,8 @@ export interface PocketHost {
         Schedules,
         "add" | "cancel" | "limits" | "list" | "relevant" | "task" | "shapeMessage"
     >;
+    /** Saved Widget Things: the built-in widget tool runs its actions through `things.ts`. */
+    readonly things: Pick<Things, "tool">;
     /** Archived sessions cleaned up and removed from the app. */
     readonly sessionCleanup: Pick<
         SessionCleanup,
@@ -1126,6 +1174,7 @@ export interface PocketHost {
         | "autoWorktreeCleanupStatus"
         | "setAutoWorktreeCleanup"
         | "previewAutoWorktreeCleanup"
+        | "deleteKeptBranch"
     >;
     /** A bounded status view for this session and its visible immediate workers. */
     jobSupervision(source: ConversationId, after?: string): Promise<JobSupervision>;
@@ -1162,6 +1211,7 @@ export interface PocketHost {
         | "sessions"
         | "read"
         | "start"
+        | "startedOn"
         | "send"
         | "stop"
         | "archive"

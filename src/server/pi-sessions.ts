@@ -576,7 +576,7 @@ export class PiSessions {
         let cwdExists = true;
 
         try {
-            this.#app.workspace.checkDirectory(info.cwd);
+            await this.#app.workspace.checkDirectory(info.cwd);
         } catch {
             cwdExists = false;
         }

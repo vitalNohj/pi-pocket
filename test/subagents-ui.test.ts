@@ -828,6 +828,24 @@ test(
     },
 );
 
+test("Running now keeps a subagent Stop when only an older run has a tool row", real, async () => {
+    const rows = await inPage<[number[], number[]]>(`
+        const { oneLineEach } = await import("/running-board.js");
+        const generation = { id: 21, conversationId: 9002, kind: "pi.generation", runId: 21 };
+        const olderTool = { id: 17, conversationId: 9002, kind: "pi.tool" };
+        const currentTool = { id: 22, conversationId: 9002, kind: "pi.tool", runId: 21 };
+        return JSON.stringify([
+            oneLineEach([generation, olderTool]).map((task) => task.id),
+            oneLineEach([generation, currentTool, olderTool]).map((task) => task.id),
+        ]);
+    `);
+
+    assert.deepEqual(rows, [
+        [21, 17],
+        [22, 17],
+    ]);
+});
+
 test(
     "Running now: a repeat past its last time listed goes on as a dashed line, and only its first time is a tab stop",
     real,

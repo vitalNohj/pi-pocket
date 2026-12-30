@@ -592,7 +592,11 @@ export class Alerts {
                 for (const userId of people) {
                     const user = app.config.userById(userId);
 
-                    if (user === undefined || !app.policy.prompts(user)) {
+                    if (
+                        user === undefined ||
+                        !app.policy.prompts(user) ||
+                        (approval.ownerOnly && !app.policy.isOwner(user))
+                    ) {
                         continue;
                     }
 

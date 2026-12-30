@@ -1310,16 +1310,20 @@ export default function setup(pocket) {
 
             try {
                 const patch = {
-                    model: effectiveModel,
-                    ...(baked ? {} : { effort }),
-                    agent: effectiveAgent,
-                    worker,
-                    mode,
-                    sandbox,
-                    approve,
-                    timeLimitMinutes: Math.round(parsedLimit),
-                    autoCompact: autoCompact.trim(),
-                    binary: binary.trim(),
+                    ...(effectiveModel !== savedModel ? { model: effectiveModel } : {}),
+                    ...(!baked && effort !== savedEffort ? { effort } : {}),
+                    ...(effectiveAgent !== savedAgent ? { agent: effectiveAgent } : {}),
+                    ...(worker !== savedWorker ? { worker } : {}),
+                    ...(mode !== savedMode ? { mode } : {}),
+                    ...(sandbox !== savedSandbox ? { sandbox } : {}),
+                    ...(approve !== savedApprove ? { approve } : {}),
+                    ...(Math.round(parsedLimit) !== savedLimit
+                        ? { timeLimitMinutes: Math.round(parsedLimit) }
+                        : {}),
+                    ...(autoCompact.trim() !== savedAutoCompact
+                        ? { autoCompact: autoCompact.trim() }
+                        : {}),
+                    ...(binaryChanged ? { binary: binary.trim() } : {}),
                 };
                 const updated = await saveExtensionSettings(patch);
 

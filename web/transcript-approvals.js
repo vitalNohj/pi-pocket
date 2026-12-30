@@ -5,6 +5,7 @@ import { actions, attempt, canSteer, navigate, openComputer, store, viewSynced }
 import { settledFor } from "./transcript-shared.js";
 import { html, Icon } from "./ui.js";
 import { allowsOwn } from "./store.js";
+import { isOwner } from "./roles.js";
 
 export function openApproval(approval, event) {
     navigate(approval.conversationId);
@@ -473,12 +474,24 @@ export function ApprovalCard({ approval }) {
     // Nobody is known to have asked for it: nobody allows it, whoever they are and whatever the rule.
     const unknown = approval.requestedBy === undefined;
 
+    if (approval.ownerOnly && !isOwner(me)) {
+        return null;
+    }
+
+    const review = approval.tool === "team" && approval.ownerOnly;
+
     return html`<div class=${`approval ${fresh ? "arriving" : ""}`} data-part="approval">
         <div class="approval-head">
             <span class="approval-shield" aria-hidden="true"><${Icon} name="shield" size=${16} /></span>
             <div class="approval-title">
                 <span class="approval-ask">
-                    ${typed ? `Lancet Guard asks before ${typist} command` : `Lancet Guard asks before this ${approval.tool} call`}
+                    ${
+                        review
+                            ? "Review worker command"
+                            : typed
+                              ? `Lancet Guard asks before ${typist} command`
+                              : `Lancet Guard asks before this ${approval.tool} call`
+                    }
                 </span>
                 <span class="approval-reason">${approval.reason}</span>
             </div>
@@ -490,8 +503,8 @@ export function ApprovalCard({ approval }) {
                 : html`${
                       ownCall &&
                       html`<div class="muted small">
-                          Someone else has to allow this: it came from your message. You can deny it.
-                      </div>`
+                                Someone else has to allow this: it came from your message. You can deny it.
+                            </div>`
                   }
                   ${
                       unknown &&

@@ -1048,6 +1048,65 @@ test("release after restart does not apply a removed source's partial grant to a
     );
 });
 
+test("cleanup tries every background stop and keeps the worktree when any stop fails", async (t) => {
+    const id = await worktreeSession("Background stop failure");
+    const worktree = app.sessionMeta(id)!.worktree!;
+    const tasks = ["unconfirmed", "failed", "later"];
+    const attempts: string[] = [];
+
+    await archive(id);
+    const list = app.background.list.bind(app.background);
+
+    t.mock.method(app.background, "list", async (target: ConversationId) =>
+        target === id
+            ? (tasks.map((id) => ({ id })) as Awaited<ReturnType<typeof list>>)
+            : list(target),
+    );
+    t.mock.method(app.background, "stop", async (_session: ConversationId, task: string) => {
+        attempts.push(task);
+
+        if (task === "failed") {
+            throw new Error("Could not stop task");
+        }
+
+        return { processAlive: task === "unconfirmed", left: [] };
+    });
+
+    await app.sessionCleanup.remove(owner(app).id, [id]);
+    assert.deepEqual(attempts, tasks);
+    assert.equal(existsSync(worktree.path), true);
+});
+
+test("cleanup checks for ignored environment files again under the removal guard", async (t) => {
+    const id = await worktreeSession("New environment file");
+    const worktree = app.sessionMeta(id)!.worktree!;
+    const env = join(worktree.path, "late.env");
+
+    writeFileSync(join(repo, ".git", "info", "exclude"), "late.env\n");
+    await archive(id);
+    const whileRemoving = app.commands.whileRemoving.bind(app.commands);
+
+    t.mock.method(
+        app.commands,
+        "whileRemoving",
+        (target: typeof worktree, run: () => Promise<void>, options: { again?: boolean }) =>
+            whileRemoving(
+                target,
+                async () => {
+                    if (target.path === worktree.path) {
+                        writeFileSync(env, "EXAMPLE=1\n");
+                    }
+
+                    await run();
+                },
+                options,
+            ),
+    );
+
+    await app.sessionCleanup.remove(owner(app).id, [id]);
+    assert.equal(await fs.readFile(env, "utf8"), "EXAMPLE=1\n");
+});
+
 test("an env file that git ignores keeps a worktree, also in an ignored folder", async () => {
     const id = await worktreeSession("Secrets");
     const env = join(app.sessionMeta(id)!.worktree!.path, "deps", "a", "prod.env");

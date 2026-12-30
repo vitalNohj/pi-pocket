@@ -22,7 +22,7 @@ import {
     viewSynced,
 } from "./store.js";
 import { motionLevel, prefs } from "./theme.js";
-import { itemsOf, rowsBefore, says, STOPPED } from "./turns.js";
+import { itemsOf, loadedSkills, rowsBefore, says, STOPPED } from "./turns.js";
 import { Boot, html, Icon, shortPath, Spinner, usePresence } from "./ui.js";
 import { agentsKey, COARSE, Memo, settle } from "./transcript-shared.js";
 import { ApprovalCard, pendingLabel } from "./transcript-approvals.js";
@@ -41,10 +41,13 @@ import { firstNear, nearSpacer } from "./near-rows.js";
 import { sendStatus } from "./outbox.js";
 import { noteTabPlace, scheduleAheadIdle, viewReadAhead } from "./store.js";
 import { BASE_LOOK } from "./theme.js";
+import { workspaceOf, workspacesOn } from "./workspaces.js";
 export { LESSON_CARDS } from "./transcript-activity.js";
 
 function EmptyHint({ view }) {
     const { conversation, agent } = view;
+    const session = store.state.sessions.find((each) => each.id === conversation.id);
+    const workspace = workspacesOn() && session ? workspaceOf(session) : undefined;
     const path = shortPath(agent?.cwd ?? conversation.cwd, store.state.server?.home);
 
     return html`<div class="empty hint">
@@ -52,7 +55,11 @@ function EmptyHint({ view }) {
         ${
             conversation.kind !== "session" || !path
                 ? html`<p>No messages yet.</p>`
-                : html`<h2>Session in <bdi>${nameOf(path)}</bdi></h2>
+                : html`<h2>
+                        Session in${" "}
+                        <bdi>${workspace?.name ?? nameOf(path)}</bdi>
+                    </h2>
+                    ${workspace && html`<p class="workspace-where"><bdi>${path}</bdi></p>`}
                     ${
                         store.state.me &&
                         canSteer() &&
@@ -422,12 +429,18 @@ function Items({ items, skip = 0, results, slots, approvals, busy, past = false,
         }
     });
 
+    const seenSkills = new Set();
+
     return items.flatMap((item, index) => {
         if (index < skip) {
             return [];
         }
 
         if (item.type === "row") {
+            if (item.entry.kind === "user") {
+                seenSkills.clear();
+            }
+
             return html`<${Memo} key=${item.key} deps=${rowDeps(item.entry)}>
                 <${EntryView} entry=${item.entry} />
             <//>`;
@@ -485,7 +498,17 @@ function Items({ items, skip = 0, results, slots, approvals, busy, past = false,
         // When what came before it was stored: a group still streaming began about then, also before a reload.
         const before = items[index - 1];
         const after = before?.entry?.at ?? before?.step?.entry?.at;
+        const skills = [];
+
+        for (const name of loadedSkills([...item.before, ...item.steps], results, slots)) {
+            if (!seenSkills.has(name)) {
+                seenSkills.add(name);
+                skills.push(name);
+            }
+        }
+
         const deps = [
+            skills.join(),
             item.steps.length,
             item.before.length,
             item.before[0]?.block,
@@ -521,6 +544,7 @@ function Items({ items, skip = 0, results, slots, approvals, busy, past = false,
         const group = html`<${Memo} key=${item.key} deps=${deps}>
             <${ActivityGroup}
                 item=${item}
+                skills=${skills}
                 live=${live}
                 newest=${newest}
                 after=${after}
@@ -695,6 +719,17 @@ function addedBelow(column, anchor) {
     return height;
 }
 
+/**
+ * How much `column` is scaled as it is drawn (its pane's `popin`): a painted distance in it, divided by this, is one of
+ * layout. Measured on the column, as tall as any distance in it: `offsetHeight` is rounded, and on the shorter pane that
+ * would put a row far down pixels off.
+ */
+function scaleOf(column) {
+    const scale = column.getBoundingClientRect().height / column.offsetHeight;
+
+    return Number.isFinite(scale) && scale > 0 ? scale : 1;
+}
+
 /** The same row's place now, as `anchorOf` measured it, or null when it is gone. */
 function placeOf(scroller, column, anchor) {
     const entry = anchor.id === undefined ? anchor.row : document.getElementById(anchor.id);
@@ -707,7 +742,9 @@ function placeOf(scroller, column, anchor) {
     const row = entry.getBoundingClientRect();
 
     return (
-        column.offsetTop + ((anchor.bottom ? row.bottom : row.top) - box.top) - scroller.scrollTop
+        column.offsetTop +
+        ((anchor.bottom ? row.bottom : row.top) - box.top) / scaleOf(column) -
+        scroller.scrollTop
     );
 }
 
@@ -767,7 +804,9 @@ function readingLine(element, column) {
     const top = () => {
         const rect = caret ? caret.getClientRect() : range.getBoundingClientRect();
 
-        return rect?.height ? rect.top - element.getBoundingClientRect().top : null;
+        return rect?.height
+            ? (rect.top - element.getBoundingClientRect().top) / scaleOf(column)
+            : null;
     };
 
     const at = top();
@@ -1254,8 +1293,8 @@ export function Transcript({ jumpSlot }) {
 
         return (
             col.offsetTop +
-            gap.current.getBoundingClientRect().bottom -
-            col.getBoundingClientRect().top
+            (gap.current.getBoundingClientRect().bottom - col.getBoundingClientRect().top) /
+                scaleOf(col)
         );
     }
 

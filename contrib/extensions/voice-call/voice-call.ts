@@ -18,7 +18,7 @@ import {
 import { dirname, join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { defineExtension, GenerationTask, hook } from "@earendil-works/pi-durable";
+import { defineExtension, GenerationTask, hook, LiveDoc } from "@earendil-works/pi-durable";
 // A type import is gone when the module runs: in the drop-in folder, "./_pocket.d.ts" links to Pi Pocket's types.
 import type { ConversationWebRequest, Host, Web, WebRequest } from "./_pocket.d.ts";
 
@@ -65,7 +65,7 @@ for (const [id, pack] of Object.entries(MANIFEST.packs)) {
     }
 }
 
-/** The talker's rules. The call adds the session's title, and whether Pi works now. */
+/** The talker's rules. The call adds only whether Pi works now. */
 const TALKER = `You are the voice of a phone call between a person and Pi, a coding agent that works in a session. You \
 hear the person's words through speech recognition, and your words are spoken aloud.
 
@@ -296,6 +296,17 @@ export default function voiceCall(host: Host, web: Web) {
         },
         { access: "steer" },
     );
+    web.conversationRoute(
+        "GET",
+        "run/:source",
+        async (request: ConversationWebRequest) => {
+            const live = await request.snapshot(LiveDoc, request.conversation.id, request.context);
+
+            return { runId: live?.run === undefined ? null : Number(live.run.taskId) };
+        },
+        { conversation: "source", access: "steer" },
+    );
+
     // The talker: one streamed model call for the person in the call, as theirs, with nothing in the transcript.
     web.conversationRoute(
         "POST",
@@ -303,7 +314,7 @@ export default function voiceCall(host: Host, web: Web) {
         async (request: ConversationWebRequest) => {
             const body = request.body as TalkBody;
             const model = String(web.setting("talkerModel") ?? "").trim();
-            const system = `${TALKER}\n\nThe session: "${request.conversation.title}". ${
+            const system = `${TALKER}\n\n${
                 body.working === true
                     ? "Pi works now."
                     : body.working === false
@@ -353,8 +364,8 @@ export default function voiceCall(host: Host, web: Web) {
         { conversation: "source", access: "steer" },
     );
 
-    const offStarted = host.on("run.started", ({ conversationId, session }) => {
-        web.send("run", { conversationId, working: true }, { session });
+    const offStarted = host.on("run.started", ({ conversationId, session, runId }) => {
+        web.send("run", { conversationId, working: true, runId }, { session });
     });
     const offEnded = host.on("run.ended", ({ conversationId, session, outcome }) => {
         web.send("run", { conversationId, working: false, outcome }, { session });

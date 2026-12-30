@@ -21,7 +21,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
 import { Runner } from "../packages/runner/src/runner.ts";
 import type { User } from "../src/server/config.ts";
 import { BackgroundDoc, DeletedDoc, SessionsDoc } from "../src/server/docs.ts";
@@ -250,6 +250,187 @@ test("a session on another computer leaves with its worktree and its tasks there
     assert.ok(record.done !== undefined);
 });
 
+/** Give cleanup records to visit without starting processes in a fixture. */
+async function seedTasks(session: ConversationId, ids: readonly string[]): Promise<void> {
+    await app.harness.commit(async (tx) => {
+        const tasks = (await tx.doc(BackgroundDoc, session)).items;
+
+        for (const [index, id] of ids.entries()) {
+            tasks[id] = {
+                id,
+                status: "stopped",
+                command: "fixture",
+                cwd: repo,
+                pid: 0,
+                neverSpawned: true,
+                startedAt: 1,
+                notify: false,
+                taskId: (999990 + index) as unknown as TaskId,
+                read: 0,
+            };
+        }
+    }, context);
+}
+
+test("linked session cleanup tries all stops and keeps files when a stop is unconfirmed", async (t) => {
+    const id = await there("Unconfirmed cleanup stop", true);
+    const worktree = app.sessionMeta(id)!.worktree!;
+    const tasks = ["unconfirmed", "failed", "later"];
+    const attempts: string[] = [];
+
+    await archive(id);
+    await seedTasks(id, tasks);
+    t.mock.method(app.background, "stop", async (_session: ConversationId, task: string) => {
+        attempts.push(task);
+
+        if (task === "failed") {
+            throw new Error("The runner refused to stop this task.");
+        }
+
+        return task === "unconfirmed"
+            ? { status: "running", processAlive: true }
+            : { status: "stopped", processAlive: false };
+    });
+    const forget = t.mock.method(app.background, "forgetFiles", async () => {});
+    const abandon = t.mock.method(app.background, "abandon", async () => {});
+
+    const removed = await call("remove", { ids: [id] });
+
+    assert.deepEqual(attempts, tasks);
+    assert.equal(forget.mock.callCount(), 0);
+    assert.equal(abandon.mock.callCount(), 0);
+    assert.deepEqual(removed.data.outcomes, [
+        { id: Number(id), done: false, why: "A background task may still be running." },
+    ]);
+    assert.equal(app.sessionMeta(id)?.archived, true);
+    assert.equal(existsSync(worktree.path), true);
+});
+
+test("linked session cleanup leaves an offline runner and removes the next session", async (t) => {
+    const disconnected = await link("Cleanup disconnect", owner(app));
+    const id = await there("Disconnect during a stop", true, owner(app), disconnected.id);
+    const worktree = app.sessionMeta(id)!.worktree!;
+    const later = await newSession(app, root);
+    const attempts: string[] = [];
+
+    await archive(id);
+    await archive(later);
+    await seedTasks(id, ["disconnect", "must-not-wait"]);
+    t.mock.method(app.background, "stop", async (_session: ConversationId, task: string) => {
+        attempts.push(task);
+
+        if (task === "disconnect") {
+            await disconnected.runner.stop();
+            await until(() => !app.runners.link(disconnected.id).online, "runner offline");
+
+            throw new Error("The connection was lost.");
+        }
+
+        throw new Error("This stop would wait for the runner to come back.");
+    });
+    const forget = t.mock.method(app.background, "forgetFiles", async () => {});
+
+    try {
+        const removed = await call("remove", { ids: [id, later] });
+
+        assert.deepEqual(attempts, ["disconnect"]);
+        assert.equal(forget.mock.callCount(), 0);
+        assert.equal(app.sessionMeta(id)?.archived, true);
+        assert.equal(existsSync(worktree.path), true);
+        assert.equal(removed.data.outcomes[0]?.done, false);
+        assert.match(removed.data.outcomes[0]?.why, /Cleanup disconnect is offline/);
+        assert.equal(removed.data.outcomes[1]?.id, Number(later));
+        assert.equal(removed.data.outcomes[1]?.done, true);
+    } finally {
+        await disconnected.runner.stop();
+    }
+});
+
+for (const kind of ["empty session", "worktree", "shared worktree"] as const) {
+    test(`cleanup of an offline ${kind} does not ask the runner after reading an empty task list`, async (t) => {
+        const worktree = kind !== "empty session";
+        const disconnected = await link(`Cleanup ${kind}`, owner(app));
+        const linkOn = app.runners.link(disconnected.id);
+        const id = await there("No tasks", worktree, owner(app), disconnected.id);
+        const path = app.sessionMeta(id)?.worktree?.path;
+        let sharer: ConversationId | undefined;
+
+        if (kind === "shared worktree") {
+            const stop = allowing(owner(app));
+            const shared = await app.commands
+                .createSession(owner(app), { runner: disconnected.id, cwd: path!, title: "Sharer" })
+                .finally(stop);
+
+            sharer = shared.id;
+            permissions.add(app.runnerPermission(sharer));
+        }
+
+        await archive(id);
+        let reads = 0;
+        const snapshot = app.harness.snapshot.bind(app.harness) as (...args: unknown[]) => unknown;
+
+        t.mock.method(app.harness, "snapshot", async (...args: unknown[]) => {
+            const result = await snapshot(...args);
+
+            // The plan counts tasks in the first snapshot. Drop after the removal reads the same empty list.
+            if (args[0] === BackgroundDoc && args[1] === id && ++reads === 2) {
+                await disconnected.runner.stop();
+                await until(() => !linkOn.online, "runner offline");
+            }
+
+            return result;
+        });
+        const info = linkOn.info.bind(linkOn);
+        const request = linkOn.request.bind(linkOn);
+        let whileOffline = 0;
+
+        const check = () => {
+            if (!linkOn.online) {
+                whileOffline++;
+
+                throw new Error("The test runner is offline.");
+            }
+        };
+
+        t.mock.method(linkOn, "info", async () => {
+            check();
+
+            return info();
+        });
+        t.mock.method(linkOn, "request", async (...args: Parameters<typeof request>) => {
+            check();
+
+            return request(...args);
+        });
+        const forget = t.mock.method(app.background, "forgetFiles");
+        const removeWorktree = t.mock.method(app.commands, "removeWorktree");
+
+        try {
+            const [outcome] = (await call("remove", { ids: [id] })).data.outcomes;
+
+            assert.ok(reads >= 2);
+            assert.equal(whileOffline, 0, "nothing asks a runner that is offline");
+            assert.equal(outcome.done, !worktree, outcome.why);
+            assert.equal(forget.mock.callCount(), 0);
+            assert.equal(removeWorktree.mock.callCount(), 0);
+
+            if (worktree) {
+                assert.match(outcome.why, /is offline/);
+                assert.equal(app.sessionMeta(id)?.archived, true);
+                assert.ok(path && existsSync(path));
+
+                if (sharer !== undefined) {
+                    assert.equal(app.sessionMeta(sharer)?.worktree, undefined);
+                }
+            } else {
+                assert.equal(app.sessionMeta(id), undefined);
+            }
+        } finally {
+            await disconnected.runner.stop();
+        }
+    });
+}
+
 test("removing an archived linked session refuses a worktree replaced during task cleanup", async (t) => {
     const id = await there("Worktree changes during cleanup", true);
     const inspected = app.sessionMeta(id)!.worktree!;
@@ -257,6 +438,7 @@ test("removing an archived linked session refuses a worktree replaced during tas
     const replacement = { ...inspected, branch: `${inspected.branch}-replacement` };
 
     await archive(id);
+    await seedTasks(id, ["fixture"]);
     const forgetFiles = app.background.forgetFiles.bind(app.background);
     const hooked = t.mock.method(
         app.background,
@@ -358,6 +540,70 @@ test("tasks on a computer that is not reached any more are given up, and no proc
             // Already gone.
         }
     }
+});
+
+test("cleanup rechecks authority after reading unfinished tasks from a gone runner", async (t) => {
+    const id = await there("Authority changes during cleanup", false);
+    const user = owner(app);
+
+    await archive(id);
+    await app.harness.commit(async (tx) => {
+        (await tx.doc(BackgroundDoc, id)).items.fixture = {
+            id: "fixture",
+            status: "running",
+            command: "fixture",
+            cwd: repo,
+            pid: 0,
+            startedAt: 1,
+            notify: true,
+            taskId: 999999 as unknown as TaskId,
+            read: 0,
+        };
+    }, context);
+
+    const stored = app.runners.stored.bind(app.runners);
+    const canSee = app.canSee.bind(app);
+    let visible = true;
+    let abandoning = false;
+
+    t.mock.method(app.runners, "stored", (runner: string) =>
+        runner === computer ? undefined : stored(runner),
+    );
+    t.mock.method(app, "canSee", (viewer: User, target: ConversationId) =>
+        target === id && viewer.id === user.id ? visible : canSee(viewer, target),
+    );
+    const abandon = app.background.abandon.bind(app.background);
+
+    t.mock.method(app.background, "abandon", async (...args: Parameters<typeof abandon>) => {
+        abandoning = true;
+
+        try {
+            await abandon(...args);
+        } finally {
+            abandoning = false;
+        }
+    });
+    const snapshot = app.harness.snapshot.bind(app.harness) as (...args: unknown[]) => unknown;
+
+    t.mock.method(app.harness, "snapshot", async (...args: unknown[]) => {
+        const result = await snapshot(...args);
+
+        if (abandoning && args[0] === BackgroundDoc && args[1] === id) {
+            visible = false;
+        }
+
+        return result;
+    });
+
+    const [outcome] = (await call("remove", { ids: [id] })).data.outcomes;
+    const task = (await app.harness.snapshot(BackgroundDoc, id, context))!.items.fixture;
+
+    assert.equal(visible, false);
+    assert.equal(outcome.done, false);
+    assert.match(outcome.why, /Only who is in charge/);
+    assert.equal(task?.status, "running");
+    assert.equal(task?.notify, true);
+    assert.equal(app.sessionMeta(id)?.archived, true);
 });
 
 test("what cannot be removed there keeps the session, and a plan never makes anyone renew an approval", async () => {

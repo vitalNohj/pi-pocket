@@ -74,7 +74,7 @@ async function open(
     resume?: Partial<ResumeTuning>,
     limits?: Partial<LimitTuning>,
 ): Promise<App> {
-    const app = await openApp(model, dataDir, undefined, limits, undefined, resume);
+    const app = await openApp(model, dataDir, undefined, limits, { resume });
 
     apps.push(app);
 

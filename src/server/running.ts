@@ -23,6 +23,8 @@ export type RunningTask = {
     status: string;
     /** The conversation it works in: the session, or one of its subagents. */
     conversationId: number;
+    /** Run task for a Stop on this subagent, matched against this task graph. */
+    runId?: number;
     /** A subagent's name, when the task works in one. */
     subagent?: string;
     /** For a scheduled message: the schedule, to cancel it. */
@@ -65,6 +67,8 @@ export type BoardSession = RunningSession & {
     lead?: number;
     /** When its run started, while it works: from its first entry, so a restart keeps it. */
     runAt?: number;
+    /** Task ID of the live run, used to confirm a Stop. */
+    runId?: number;
     /** The oldest card Pi waits on there, as the session list shows it: it needs a person. */
     card?: { title: string; at: number; conversationId: number };
 };
@@ -381,7 +385,10 @@ export async function runningNow(
     }
 
     for (const approval of app.approvals.all()) {
-        if (app.canSee(user, approval.conversationId)) {
+        if (
+            (!approval.ownerOnly || app.policy.isOwner(user)) &&
+            app.canSee(user, approval.conversationId)
+        ) {
             (await session(approval.conversationId)).approvals++;
         }
     }
@@ -513,7 +520,10 @@ export async function runningBoard(app: PocketApp, user: User): Promise<RunningB
     >();
 
     for (const approval of app.approvals.all()) {
-        if (!app.canSee(user, approval.conversationId)) {
+        if (
+            (approval.ownerOnly && !app.policy.isOwner(user)) ||
+            !app.canSee(user, approval.conversationId)
+        ) {
             continue;
         }
 
@@ -548,6 +558,7 @@ export async function runningBoard(app: PocketApp, user: User): Promise<RunningB
         ),
     );
     const spentBySession = app.spend.spentBySession();
+    const owners = new Map(nodes.map((node) => [Number(node.id), Number(node.owner)]));
 
     const sessions: BoardSession[] = running.map((session, index) => {
         const meta = listed.get(session.id);
@@ -557,6 +568,31 @@ export async function runningBoard(app: PocketApp, user: User): Promise<RunningB
         const prompt = prompts[index];
         // Only a lead this person may see (the session list hides one they may not).
         const lead = meta?.linkedFrom?.id;
+        // Stop may target only a run present in the same graph as the work shown on the board.
+        const runs = new Map<number, number>();
+
+        for (const task of session.tasks) {
+            if (
+                task.kind === "pi.generation" &&
+                task.id === Number(app.runTask(task.conversationId as unknown as ConversationId))
+            ) {
+                runs.set(task.conversationId, task.id);
+            }
+        }
+
+        for (const task of session.tasks) {
+            const run = runs.get(task.conversationId);
+
+            if (
+                task.subagent !== undefined &&
+                run !== undefined &&
+                (task.id === run || (task.kind === "pi.tool" && owners.get(task.id) === run))
+            ) {
+                task.runId = run;
+            }
+        }
+
+        const runId = runs.get(session.id);
 
         return {
             ...session,
@@ -568,6 +604,7 @@ export async function runningBoard(app: PocketApp, user: User): Promise<RunningB
             ...(prompt === undefined ? {} : { prompt }),
             ...(lead === undefined ? {} : { lead }),
             ...(meta?.runAt === undefined ? {} : { runAt: meta.runAt }),
+            ...(runId === undefined ? {} : { runId }),
             ...(meta?.card === undefined ? {} : { card: meta.card }),
         };
     });

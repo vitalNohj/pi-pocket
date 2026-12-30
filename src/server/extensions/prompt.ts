@@ -5,11 +5,10 @@
  *
  * Edit freely: saving this file reloads it into the running server.
  */
-import { statSync } from "node:fs";
 import { basename, dirname, join, type posix, resolve, sep } from "node:path";
-import { getDocsPath, loadProjectContextFiles, type Skill } from "@earendil-works/pi-coding-agent";
+import type { Context } from "@earendil-works/chord/context";
+import { getDocsPath, type Skill } from "@earendil-works/pi-coding-agent";
 import {
-    type ConversationId,
     defineExtension,
     GenerationTask,
     hook,
@@ -18,10 +17,11 @@ import {
     type ToolExecutionApi,
 } from "@earendil-works/pi-durable";
 import { APP_ROOT } from "../config.ts";
+import { folders } from "../folders.ts";
 import type { PocketHost } from "../host.ts";
 import { workspaceScheme } from "../paths.ts";
 import { contextText, latestScan, projectThere, type RemoteEnv } from "../remote-context.ts";
-import { compactSystemReplays } from "../prompt-replay.ts";
+import { compactSystemReplays, restoreSystemPrefix } from "../prompt-replay.ts";
 
 const PREAMBLE = `You are Pi, a coding agent in Pi Pocket, a durable, multiplayer web app. People talk to you from a browser, often a phone, and several can share one conversation. When more than one person uses this server, each message starts with [from: Name].
 
@@ -29,7 +29,7 @@ You work in the conversation's working directory. Your work is durable: after a 
 
 const GUIDELINES = `- Keep replies short and easy to read on a small screen. Lead with the answer; use short paragraphs, lists, and small code blocks.
 - Look at files with read, not cat or sed. Use edit for precise changes and write for new files or full rewrites.
-- Show file paths clearly.
+- Give paths from the cwd.
 - Before you say work is done, check it: run the tests, build, or app that cover what you changed, and read the result; run a check again only after a change it covers. Do not repeat a check that a worker ran and reported. Say plainly what you did not check; never claim a check you did not run.
 - To show an image file from this machine, embed it: ![short description](/absolute/or/relative/path.png). The message lists the paths of the files the user attaches. Prefer one viewport-sized image over tall full-page stacks unless asked.
 - Before something destructive or irreversible, say what it will do. A guard may ask a human to approve risky commands; if a call is blocked, do not try to get around the block.
@@ -107,51 +107,70 @@ export default function createPrompt(host: PocketHost) {
     // "trust this project?" show at once; other changes (a new skill, Pi's defaultProjectTrust) wait for STALE_MS, or
     // a request more (the app reads Pi's settings again in the background as often).
     const resources = new Map<string, Resources>();
+    const trustFile = join(host.agentDir, "trust.json");
+    let lastTrust: number | undefined;
 
-    const trustChanged = () => {
-        try {
-            return statSync(join(host.agentDir, "trust.json")).mtimeMs;
-        } catch {
-            return 0;
-        }
-    };
-
-    const load = (cwd: string, id: ConversationId): Resources => {
+    const load = async (input: PromptInput, { abortSignal }: Context): Promise<Resources> => {
+        const cwd = cwdOf(input);
         const cached = resources.get(cwd);
-        const trust = trustChanged();
+        // A folder of Pi's that does not answer: the copy counts until it is stale.
+        const trust = await folders
+            .read(host.agentDir, "trustChanged", trustFile)
+            .catch(() => cached?.trust ?? 0);
+
+        // Changed by Pi's own CLI, too: an answer from before it may have skills that are not trusted now.
+        if (lastTrust !== undefined && trust !== lastTrust) {
+            folders.changed();
+        }
+
+        lastTrust = trust;
 
         if (cached !== undefined && Date.now() - cached.at < STALE_MS && cached.trust === trust) {
             return cached;
         }
 
-        let context: string | undefined;
-        let skills: string | undefined;
+        const fresh: Resources = { at: Date.now(), trust, context: undefined, skills: undefined };
 
         try {
-            const files = loadProjectContextFiles({ cwd, agentDir: host.agentDir });
+            // A folder that does not answer holds this request, not the server: a copy past its time is never used.
+            const { files, skills } = await host.projectPrompt(
+                input.conversationId,
+                cwd,
+                abortSignal,
+            );
 
-            if (files.length > 0) {
-                context = files
+            if (!Array.isArray(files)) {
+                host.notice(
+                    "warning",
+                    `Could not load AGENTS.md files for ${cwd}: ${files.error}`,
+                    input.conversationId,
+                );
+            } else if (files.length > 0) {
+                fresh.context = files
                     .map((file) => `<file path="${file.path}">\n${file.content.trim()}\n</file>`)
                     .join("\n\n");
             }
+
+            if (Array.isArray(skills)) {
+                fresh.skills = formatSkills(skills) || undefined;
+            } else {
+                host.notice(
+                    "warning",
+                    `Could not load skills for ${cwd}: ${skills.error}`,
+                    input.conversationId,
+                );
+            }
         } catch (error) {
+            if (abortSignal?.aborted) {
+                throw error;
+            }
+
             host.notice(
                 "warning",
-                `Could not load AGENTS.md files for ${cwd}: ${String(error)}`,
-                id,
+                `Could not load AGENTS.md files and skills for ${cwd}: ${String(error)}`,
+                input.conversationId,
             );
         }
-
-        try {
-            const text = formatSkills(host.skills(cwd));
-
-            skills = text === "" ? undefined : text;
-        } catch (error) {
-            host.notice("warning", `Could not load skills for ${cwd}: ${String(error)}`, id);
-        }
-
-        const fresh = { at: Date.now(), trust, context, skills };
 
         resources.set(cwd, fresh);
 
@@ -212,20 +231,20 @@ export default function createPrompt(host: PocketHost) {
             section("preamble", () => PREAMBLE, { tag: false }),
             section("guidelines", () => GUIDELINES),
             section("pocket_docs", () => docs(host.dataDir)),
-            section("project_context", async (input) =>
+            section("project_context", async (input, context) =>
                 remoteOf(input) !== undefined
                     ? (await there(input))?.context
                     : local(input)
-                      ? load(cwdOf(input), input.conversationId).context
+                      ? (await load(input, context)).context
                       : undefined,
             ),
             section(
                 "skills",
-                async (input) =>
+                async (input, context) =>
                     remoteOf(input) !== undefined
                         ? (await there(input))?.skills
                         : local(input)
-                          ? load(cwdOf(input), input.conversationId).skills
+                          ? (await load(input, context)).skills
                           : undefined,
                 { tag: false },
             ),
@@ -270,11 +289,11 @@ export default function createPrompt(host: PocketHost) {
                     const compat = model?.compat as
                         { supportsMidConvoSystemMessages?: boolean } | undefined;
 
-                    if (compat?.supportsMidConvoSystemMessages !== true) {
-                        return undefined;
-                    }
-
-                    const messages = compactSystemReplays(request.messages);
+                    const restored = restoreSystemPrefix(request.messages);
+                    const messages =
+                        compat?.supportsMidConvoSystemMessages === true
+                            ? (compactSystemReplays(restored ?? request.messages) ?? restored)
+                            : restored;
 
                     return messages === undefined ? undefined : { messages };
                 },

@@ -35,6 +35,8 @@ npm test         # every test; the browser tests need Chromium
 
 `npm test` takes a few minutes, and cleans up its temporary files when it ends. `Failed` lists retry failures and first-pass failures that do not pass on retry; `Passed on retry` lists first-pass failures that pass when their files run alone, and the totals are from the first pass. While you work, run the tests of the part that you changed (`npm test -- test/<name>.test.ts`). Run all of them before you say that the change is done, or before you ask for a restart. If you do not run a check, say which.
 
+Tests that check a Git error message should accept both the older and current wording, as `test/branches.test.ts` does for a branch checked out in another worktree.
+
 On pull requests, fast mode runs `npm ci` and `npm run check` on Linux and macOS. It skips the tests, the installers, and the Windows jobs. These three workflows do not start for docs-only pull requests.
 Add the `full-checks` label to start a full run. Set the repository Actions variable `FULL_CHECKS` to `on` to restore full checks for all pull requests that change more than docs.
 Each push to `live`, including a merge, runs the full checks. You can also start a full run by hand on any branch.
@@ -47,7 +49,7 @@ Keep [map.md](map.md), [architecture.md](architecture.md), and [features.md](fea
 Never try a change on the server that people use, and never with their data. There are two ways:
 
 - **A test.** `test/helpers.ts` opens the app on a temporary data folder with a scripted model (`openApp`, `newSession`, `say`, `until`). Most features have a test in `test/` that you can copy. `test/mobile-ui.test.ts` drives the whole web app in Chromium at the size of a phone.
-- **A copy that you can open.** `test/serve.ts` runs the code of this folder on a temporary data folder. Its scripted model answers "echo: …", and costs nothing. It prints sign-in links for an owner and a guest. Web files and extension modules load again in it when you save them. Restart it after any other server change.
+- **A copy that you can open.** `test/serve.ts` runs the code of this folder on a temporary data folder. Its scripted model answers "echo: …", and costs nothing. It prints sign-in links for an owner and a guest. Web files and extension modules load again in it when you save them. Restart it after any other server change. Most features are on in it; `node test/serve.ts --fresh` opens what a new install gets instead: every feature off, and the first-run walkthrough. `node test/worktree-preview.ts` shows what an update does with 31 made-up old worktrees.
 
 The copy runs until you stop it. So start it in the background from a tool call, or the call waits forever:
 

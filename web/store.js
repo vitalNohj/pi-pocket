@@ -9,6 +9,7 @@ import { hostCan, onPageVisibility, pageVisible } from "./host.js";
 import { familyPath, newFamilyVisit, restoreFamilyOpener, routeFamily } from "./family-route.js";
 import { moment } from "./clock.js";
 import * as disk from "./session-cache.js";
+import { clearWidgetCopies } from "./widget-copies.js";
 import { personStorage } from "./person-storage.js";
 import { notesDrafts } from "./notes-drafts.js";
 import { layoutPatch } from "./panel-layout.js";
@@ -21,6 +22,7 @@ import {
     peopleFor,
     routeConversation,
     routeOver,
+    sessionReplaced,
     setUnread,
     store,
     TAB,
@@ -199,6 +201,7 @@ export {
     revealEntry,
     scoped,
     serverClockOffset,
+    sessionReplaced,
     sessionUnread,
     setChatReadAt,
     setUnread,
@@ -314,6 +317,7 @@ function acceptPerson(user, generation) {
     }
 
     personStorage.identify(person);
+    void clearWidgetCopies(person);
 
     try {
         localStorage.setItem(PERSON_KEY, person ?? "");
@@ -346,7 +350,7 @@ export function signOut() {
         }
 
         try {
-            await disk.clear().catch(() => {});
+            await Promise.all([disk.clear().catch(() => {}), clearWidgetCopies()]);
             await api("logout", {});
             personStorage.clear();
             await closeNotifications().catch(() => {});
@@ -368,6 +372,7 @@ export function signOut() {
 addEventListener("storage", (event) => {
     if (event.key === SIGNED_OUT_KEY) {
         stopDeviceCache();
+        void clearWidgetCopies();
     }
 });
 
@@ -400,6 +405,13 @@ export function helloRevision() {
 /** Who hears extensions' events: `extension-ui.js`, which imports this module and so cannot be imported here. */
 const extensionListeners = new Set();
 
+/** Who hears the events of open widgets: `widget-live.js`, which imports this module. */
+let widgetListener = null;
+
+export function onWidget(listener) {
+    widgetListener = listener;
+}
+
 /** Who hears the notifications for an embedder: `embedder.js`, which imports this module. */
 const embedderListeners = new Set();
 
@@ -417,6 +429,77 @@ export function onExtensionEvent(listener) {
     return () => extensionListeners.delete(listener);
 }
 
+// An update pauses the live-edit watcher. Compare each connection's release with the one that answered `/api/me`
+// at boot, not the session cache build (which also changes when extensions change how they present inputs).
+let pageVersion;
+let releaseTimer;
+
+function refreshForRelease(version) {
+    clearTimeout(releaseTimer);
+    pageVersion ??= version;
+
+    if (!version || version === pageVersion || !pageVisible()) {
+        return;
+    }
+
+    const whenIdle = () => {
+        const state = store.state;
+
+        // The next connection checks again. Never navigate a disconnected tab to a browser error page.
+        if (
+            !source ||
+            state.connection !== "open" ||
+            !state.me ||
+            changingAccount ||
+            signingOut ||
+            !pageVisible()
+        ) {
+            return;
+        }
+
+        // Let the update sheet and its outcome notice finish. On desktop an empty composer gets focus automatically.
+        if (
+            !navigator.onLine ||
+            source.silent?.(1.5) ||
+            state.sheet ||
+            state.auth ||
+            state.pipDraftBusy ||
+            state.pipQuote ||
+            state.notices.length ||
+            document.activeElement?.matches(
+                "input, textarea:not(.composer textarea), [contenteditable], iframe",
+            ) ||
+            document.querySelector(
+                ".composer.filled, .composer.sending, .mic-button.listening, .assistant-overlay",
+            )
+        ) {
+            releaseTimer = setTimeout(whenIdle, 1000);
+
+            return;
+        }
+
+        // Even if /api/me and the stream keep reaching different releases, try only once per target in this tab.
+        const key = "pocket.reloadedFor";
+
+        try {
+            if (sessionStorage.getItem(key) === version) {
+                return;
+            }
+
+            sessionStorage.setItem(key, version);
+        } catch {
+            // Without a loop guard, leave the reload to the person.
+            return;
+        }
+
+        location.reload();
+    };
+
+    releaseTimer = setTimeout(whenIdle, 1000);
+}
+
+onPageVisibility(() => refreshForRelease(store.state.server?.pocketVersion));
+
 /** What the server sends, by event name. Both transports deliver the same events. */
 const handlers = {
     // Sent again on each connect, mostly as it was: what is the same keeps its identity (`kept`).
@@ -426,6 +509,7 @@ const handlers = {
         }
 
         helloSeq++;
+        refreshForRelease(data.server?.pocketVersion);
         const state = store.state;
         // Only a new connection's first hello answers this tab's asking; any later one, the server sent of itself.
         const asked = helloAsked;
@@ -455,6 +539,8 @@ const handlers = {
             folderRequests: kept(state.folderRequests, data.folderRequests ?? []),
             trustRequests: kept(state.trustRequests, data.trustRequests ?? []),
             folderApprovals: kept(state.folderApprovals, data.folderApprovals ?? []),
+            workspaces: kept(state.workspaces, data.workspaces ?? null),
+            widgetLayouts: data.widgetLayouts === true,
             models: kept(state.models, data.models),
             guard: kept(state.guard, data.guard),
             server: keptServer(state.server, data.server, asked),
@@ -513,6 +599,8 @@ const handlers = {
         setChanged({ runnerFavorites: kept(store.state.runnerFavorites, runnerFavorites) }),
     "pinned-sessions": (pinned) =>
         setChanged({ pinnedSynced: kept(store.state.pinnedSynced, pinned) }),
+    workspaces: (workspaces) =>
+        setChanged({ workspaces: kept(store.state.workspaces, workspaces) }),
     // Looks at sessions on this person's devices (`seen.js`). Not a session event: it holds while the tab switches.
     seen: (looks) => store.set({ seenRemote: { ...store.state.seenRemote, ...looks } }),
     models: (models) => setChanged({ models: kept(store.state.models, models) }),
@@ -634,6 +722,8 @@ const handlers = {
             finishRequest(id);
         }
     },
+    // An event of a widget this tab has open (`widget-live.js`).
+    widget: (data) => widgetListener?.(data),
     // An event an extension module sent its browser module (`extension-ui.js`).
     ext: (data) => {
         for (const listener of extensionListeners) {
@@ -846,6 +936,7 @@ async function restoreAccount() {
 
         if (error.status === 401) {
             personStorage.clear();
+            await clearWidgetCopies();
             reloadAccount();
         } else {
             accountFailures++;
@@ -1251,6 +1342,11 @@ function pollEvents() {
                     fresh = true;
                 }
 
+                // A resumed poll session sends no new hello. The reload timer may have stopped while offline.
+                if (failures > 0 && !fresh) {
+                    refreshForRelease(store.state.server?.pocketVersion);
+                }
+
                 failures = 0;
                 connected();
 
@@ -1571,6 +1667,7 @@ export async function start() {
         }
 
         helloSeq++;
+        pageVersion ??= hello.server?.pocketVersion;
         store.set({
             me: hello.user,
             users: hello.users,
@@ -1628,6 +1725,7 @@ export async function start() {
 
         if (error.status === 401) {
             personStorage.clear();
+            await clearWidgetCopies();
         }
 
         store.set({ me: error.status === 401 ? null : undefined });

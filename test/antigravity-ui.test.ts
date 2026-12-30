@@ -627,6 +627,17 @@ test(
             input.dispatchEvent(new Event('input', { bubbles: true }));
         `);
 
+        const update = await fetch(`${base}/api/extension-settings/antigravity`, {
+            method: "PUT",
+            headers: {
+                Authorization: `Bearer ${app.config.ownerToken}`,
+                "X-Pocket": "1",
+                "content-type": "application/json",
+            },
+            body: JSON.stringify({ autoCompact: "60%" }),
+        });
+
+        assert.equal(update.status, 200);
         await page.evaluate(`
             const input = document.querySelector('#agy-limit-input');
             input.value = '45';
@@ -646,6 +657,14 @@ test(
                 ),
             "defaults saved",
             10_000,
+        );
+
+        assert.equal(
+            await inPage<string>(
+                page,
+                `return JSON.stringify(document.querySelector('#agy-compact-input').value)`,
+            ),
+            "60%",
         );
 
         // Close and reopen defaults sheet: value 45 must persist.

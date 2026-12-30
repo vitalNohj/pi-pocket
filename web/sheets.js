@@ -8,6 +8,7 @@ import { ExtensionSheet, onExtensionsGone } from "./extension-ui.js";
 import { RailPage } from "./places-rail.js";
 import { ShareSheet } from "./share.js";
 import { AppearanceSheet } from "./sheets/appearance.js";
+import { WidgetSheet } from "./sheets/widgets.js";
 import { BackgroundSheet } from "./sheets/background.js";
 import { ExtensionsContent, ExtensionsSheet } from "./sheets/extensions.js";
 import { FileSheet } from "./sheets/file.js";
@@ -23,6 +24,7 @@ import { ForkSessionSheet } from "./sheets/copy.js";
 import { CwdSheet } from "./sheets/folder.js";
 import { ExtraFoldersSheet } from "./sheets/extra-folders.js";
 import { KeepWarmSheet } from "./sheets/keep-warm.js";
+import { WorkspaceSheet, WorkspaceStart, WorkspaceSwitcher } from "./sheets/workspaces.js";
 import { MemorySheet } from "./sheets/memory.js";
 import { MenuSheet, PlacesSheet } from "./sheets/menu.js";
 import { MessageSheet } from "./sheets/message.js";
@@ -32,6 +34,7 @@ import { OwnerSetupSheet } from "./sheets/owner-setup.js";
 import { InviteSheet } from "./sheets/people.js";
 import { AccessSheet } from "./sheets/access-sheet.js";
 import { SessionShareSheet } from "./sheets/session-share.js";
+import { PlanSheet } from "./sheets/plan.js";
 import { AuthDialog, ProvidersSheet } from "./sheets/providers.js";
 import { UsageSheet } from "./sheets/usage.js";
 import { HooksSheet } from "./sheets/hooks.js";
@@ -571,6 +574,7 @@ function sheetBody(sheet) {
                 runner=${sheet.runner ?? null}
                 start=${sheet.start ?? null}
                 title=${sheet.title ?? null}
+                workspace=${sheet.workspace}
             />`;
             break;
         case "extra-folders":
@@ -579,8 +583,34 @@ function sheetBody(sheet) {
                     ? html`<${ExtraFoldersSheet} key=${sheet.id} conversation=${view.conversation} />`
                     : null;
             break;
+        case "workspaces":
+            body = html`<${WorkspaceSwitcher} />`;
+            break;
+        case "workspace-start":
+            body = html`<${WorkspaceStart}
+                id=${sheet.id}
+                from=${sheet.from}
+                fromList=${sheet.fromList === true}
+            />`;
+            break;
+        case "workspace":
+            body = html`<${WorkspaceSheet}
+                key=${JSON.stringify([sheet.id, sheet.draft])}
+                id=${sheet.id}
+                draft=${sheet.draft}
+            />`;
+            break;
+        case "plan-draft":
+            body = html`<${PlanSheet} key=${`${sheet.id}:${sheet.draft.rev}`} sheet=${sheet} />`;
+            break;
         case "artifacts":
             body = html`<${ArtifactsSheet} />`;
+            break;
+        case "widgets":
+        case "widget-edit":
+        case "widget-share":
+        case "widget-delete":
+            body = html`<${WidgetSheet} key=${sheet.type} sheet=${sheet} />`;
             break;
         case "artifact-share":
             body = view.conversation

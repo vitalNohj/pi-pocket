@@ -615,6 +615,10 @@ export class Forks {
 
             replacement.replaces = { id: Number(id), by: user.id };
 
+            if (source.worktreeReleased !== undefined) {
+                replacement.worktreeReleased = { ...source.worktreeReleased };
+            }
+
             // When Undo replaces a worker, transfer its own place too. The archived copy is not a second worker.
             if (source.linkedFrom !== undefined) {
                 replacement.linkedFrom = { ...source.linkedFrom };

@@ -330,13 +330,15 @@ export function ReleasedDraft({ conversationId }) {
     const savedExists = () => summary(conversationId, false, person) !== "";
     const [hasDraft, setHasDraft] = useState(() => (allowed() ? savedExists() : false));
     const [open, setOpen] = useState(false);
-    const [confirming, setConfirming] = useState(false);
+    const [confirming, setConfirming] = useState(null);
     const [, setRev] = useState(0);
+    const draftRevision = useRef(0);
     const panelId = useId();
 
     const collapse = () => {
+        draftRevision.current += 1;
         setOpen(false);
-        setConfirming(false);
+        setConfirming(null);
     };
 
     const clear = () => {
@@ -364,6 +366,8 @@ export function ReleasedDraft({ conversationId }) {
 
             const next = savedExists();
 
+            draftRevision.current += 1;
+            setConfirming(null);
             setHasDraft(next);
 
             if (!next) {
@@ -413,7 +417,7 @@ export function ReleasedDraft({ conversationId }) {
         }
 
         setOpen((was) => !was);
-        setConfirming(false);
+        setConfirming(null);
     };
 
     const copy = () => {
@@ -434,7 +438,7 @@ export function ReleasedDraft({ conversationId }) {
     };
 
     const discard = () => {
-        if (!allowed()) {
+        if (!allowed() || confirming !== draftRevision.current) {
             return;
         }
 
@@ -487,7 +491,7 @@ export function ReleasedDraft({ conversationId }) {
                         </button>`
                     }
                     ${
-                        confirming
+                        confirming !== null
                             ? html`<button
                                       type="button"
                                       class="button small danger"
@@ -498,14 +502,14 @@ export function ReleasedDraft({ conversationId }) {
                                   <button
                                       type="button"
                                       class="button small ghost"
-                                      onClick=${() => setConfirming(false)}
+                                      onClick=${() => setConfirming(null)}
                                   >
                                       Cancel
                                   </button>`
                             : html`<button
                                   type="button"
                                   class="button small ghost"
-                                  onClick=${() => setConfirming(true)}
+                                  onClick=${() => setConfirming(draftRevision.current)}
                               >
                                   Discard
                               </button>`

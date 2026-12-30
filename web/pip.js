@@ -80,6 +80,11 @@ const composerDraft = createPipDraft({
     onError: (message) => notify("error", message),
 });
 
+// Files and in-flight sends live only in this tab, even with the panel closed. A release reload must wait.
+composerDraft.subscribe(({ files, pending }) => {
+    store.note({ pipDraftBusy: files.length > 0 || pending !== null });
+});
+
 const syncDraftScope = (state) => {
     // Before the first hello, a signed-out/unknown bootstrap is not this tab logging out.
     const changed = composerDraft.scope(
@@ -355,7 +360,7 @@ function connected() {
  * PiP's conversation's id, for the person signed in now; asked of the server (which makes PiP the first time) when this
  * tab does not know it yet. Undefined when there is none, or the person changed meanwhile.
  */
-async function pipConversation() {
+export async function pipConversation() {
     await connected();
     const account = store.state.me?.id;
     let id = store.state.pip?.id;
@@ -373,7 +378,7 @@ async function pipConversation() {
 }
 
 /** What is in the session's place now, to see whether the person went somewhere else while PiP's id came. */
-const placeNow = () => {
+export const placeNow = () => {
     const { conversationId, board, page } = store.state;
 
     return `${conversationId}:${board}:${page?.module}:${page?.id}`;
@@ -575,8 +580,10 @@ function pipRequest(id, words, text, paths, about) {
         return unsent.requestId;
     }
 
-    if (text === words && paths.length === 0 && keptRequest(PIP_REQUEST)?.words === mark) {
-        return keptRequest(PIP_REQUEST).requestId;
+    const kept = keptRequest(PIP_REQUEST);
+
+    if (unsent === null && text === words && paths.length === 0 && kept?.words === mark) {
+        return kept.requestId;
     }
 
     return requestFor(PIP_REQUEST, message, { words: mark });

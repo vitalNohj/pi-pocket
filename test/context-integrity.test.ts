@@ -64,6 +64,14 @@ import { parseAgentMessage } from "../web/agent-messages.js";
 
 after(cleanUp);
 
+const open = async (...args: Parameters<typeof openApp>) => {
+    const opened = await openApp(...args);
+
+    await opened.setExtensionEnabled(owner(opened), "tool-search.ts", true);
+
+    return opened;
+};
+
 // =============================================================================
 // CE-03: Ordinary session compaction serialization & integrated path
 // =============================================================================
@@ -275,7 +283,7 @@ test("CE-03 integrated: ordinary session compaction preserves tails/labels/image
     );
 
     const dataDir = join(dir, "data");
-    const app1 = await openApp(faux as never, dataDir);
+    const app1 = await open(faux as never, dataDir);
 
     try {
         const me = owner(app1);
@@ -346,7 +354,7 @@ test("CE-03 integrated: ordinary session compaction preserves tails/labels/image
         await app1.close();
 
         // Reopen on the same dataDir: summary survives restart.
-        const app2 = await openApp(faux as never, dataDir);
+        const app2 = await open(faux as never, dataDir);
 
         try {
             const view = await (await app2.conversation(id)).context(context);
@@ -663,7 +671,7 @@ export default () =>
         return fauxAssistantMessage([fauxText("ok")]);
     });
 
-    let app = await openApp(model, dir);
+    let app = await open(model, dir);
 
     try {
         const me = owner(app);
@@ -712,7 +720,7 @@ export default () =>
 
         // Close and reopen on the same dataDir to verify precedence and stability across restart.
         await app.close();
-        app = await openApp(model, dir);
+        app = await open(model, dir);
         step = "n8_after_restart";
         await say(app, nativeId, "after restart");
 
@@ -1025,7 +1033,7 @@ test("CE-02 integrated: OpenAI Responses and Kimi models load deferred tools nat
         }),
     );
 
-    const app = await openApp(faux as never, dir);
+    const app = await open(faux as never, dir);
 
     try {
         const me = owner(app);
@@ -1136,7 +1144,7 @@ test("CE-05 & CE-07 integrated: linked report pins stable report ref, team read 
     let firstReportRef = "";
     let workerAddrFromReport = "";
 
-    const app = await openApp(
+    const app = await open(
         scriptedModel((req) => {
             const messages = (req as { messages: Message[] }).messages;
             const sys = getCurrentSystemMessage(messages);
@@ -1696,7 +1704,9 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
     type HistoryMockHooks = {
         controlsStatus?: "ready" | "incomplete" | "limit_exceeded" | "unavailable" | "missing";
         entries?: { id: number; kind: string; model?: Message[] }[];
-        onFinalAgentState?: () => void;
+        onTailRead?: () => void;
+        recipientProvider?: () => string;
+        crossProvider?: boolean;
         ceilingEntryId?: number;
     };
 
@@ -1779,7 +1789,7 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
                 hooks.controlsStatus === "missing"
                     ? undefined
                     : {
-                          crossProviderSettingEnabled: () => true,
+                          crossProviderSettingEnabled: () => hooks.crossProvider ?? true,
                           inspectHistoryControls: async () =>
                               hooks.controlsStatus !== undefined &&
                               hooks.controlsStatus !== "ready" &&
@@ -1787,7 +1797,7 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
                                   ? controlFailures[hooks.controlsStatus]
                                   : {
                                         status: "ready" as const,
-                                        liveTail: 600,
+                                        liveTail: storedEntries[0]?.id ?? 0,
                                         effectiveResetId: 0,
                                         resolveEffective: async (entry: { model?: Message[] }) => ({
                                             edit: undefined,
@@ -1796,15 +1806,12 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
                                         resolveProvider: () => "faux",
                                     },
                       },
+            currentProvider: () => hooks.recipientProvider?.() ?? "faux",
             agentState: async (id: ConversationId) => {
                 counts.agentState++;
+                const provider = id === sourceId ? (hooks.recipientProvider?.() ?? "faux") : "faux";
 
-                // The final await in readHistory is `app.agentState(source)` (3rd call: target, initial source, final source).
-                if (Number(id) === Number(sourceId) && counts.agentState >= 3) {
-                    hooks.onFinalAgentState?.();
-                }
-
-                return { model: { provider: "faux", modelId: "faux-1" } };
+                return { model: { provider, modelId: `${provider}-1` } };
             },
             harness: {
                 snapshot: async (doc: { definition?: { kind?: string } }) => {
@@ -1822,6 +1829,11 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
                     cursor?: number,
                 ) => {
                     counts.entries++;
+
+                    if (limit === 1) {
+                        hooks.onTailRead?.();
+                    }
+
                     const min = Number(filter.minEntryId ?? 1);
                     const max = Number(filter.maxEntryId ?? 999999);
                     const filtered = storedEntries.filter(
@@ -1882,7 +1894,7 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
     ]) {
         const h = createHistoryHarness({
             entries: [],
-            onFinalAgentState: () => mutate(h),
+            onTailRead: () => mutate(h),
         });
 
         await assert.rejects(
@@ -1890,6 +1902,56 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
             (err: unknown) =>
                 err instanceof HttpError && (err.status === 403 || err.status === 409),
         );
+    }
+
+    {
+        const entries = [
+            {
+                id: 1,
+                kind: "pi.user",
+                model: [{ role: "user" as const, content: "before reset", timestamp: 1 }],
+            },
+        ];
+        const h = createHistoryHarness({
+            entries,
+            onTailRead: () => entries.unshift({ id: 2, kind: "pi.reset", model: [] }),
+        });
+        const result = await h.linked.readHistory(sourceId, { to: "session-worker" });
+
+        assert.equal(result.status, "incomplete");
+        assert.deepEqual(result.items, []);
+    }
+
+    {
+        let provider = "faux";
+        let switchOnTail = false;
+        const h = createHistoryHarness({
+            entries: [
+                {
+                    id: 1,
+                    kind: "pi.user",
+                    model: [{ role: "user", content: "Visible before switch", timestamp: 1 }],
+                },
+            ],
+            crossProvider: false,
+            recipientProvider: () => provider,
+            onTailRead: () => {
+                if (switchOnTail) {
+                    provider = "other-provider";
+                }
+            },
+        });
+
+        const before = await h.linked.readHistory(sourceId, { to: "session-worker" });
+
+        assert.equal(before.status, "ok");
+        assert.equal(before.items.length, 1);
+        switchOnTail = true;
+        const changed = await h.linked.readHistory(sourceId, { to: "session-worker" });
+
+        assert.equal(changed.status, "incomplete");
+        assert.deepEqual(changed.items, []);
+        assert.equal(changed.retryable, true);
     }
 
     {
@@ -1974,7 +2036,7 @@ test("CE-07 integrated: clean chat & restricted subagents omit unused sections, 
 
         return fauxAssistantMessage([fauxText("ok")]);
     });
-    let app = await openApp(model, dataDir);
+    let app = await open(model, dataDir);
 
     try {
         const me = owner(app);
@@ -2041,7 +2103,7 @@ test("CE-07 integrated: clean chat & restricted subagents omit unused sections, 
         });
         await app.close();
         phase = "scheduled_delivery";
-        app = await openApp(model, dataDir, () => Date.now() + 2 * 60_000);
+        app = await open(model, dataDir, () => Date.now() + 2 * 60_000);
         await until(
             () => captured.get("scheduled_delivery")?.schedules !== undefined,
             "scheduled message receives [scheduled] provenance section",
@@ -2056,7 +2118,7 @@ test("CE-07 integrated: clean chat & restricted subagents omit unused sections, 
 
         // Reopen again AFTER one-shot delivery: `relevant()` still returns true in O(1) via ScheduleDoc.delivered!
         await app.close();
-        app = await openApp(model, dataDir, () => Date.now() + 3 * 60_000);
+        app = await open(model, dataDir, () => Date.now() + 3 * 60_000);
         assert.equal(await app.schedules.relevant(schedId), true);
     } finally {
         await app.close();
@@ -2167,7 +2229,7 @@ export default () =>
     );
 
     let modelSummarizerCalled = false;
-    const app = await openApp(
+    const app = await open(
         scriptedModel((req) => {
             const first = (req as { messages: Message[] }).messages[0];
 
@@ -2418,7 +2480,7 @@ test("CE-03 integrated: permanent compaction error makes NO second unbounded cal
         }),
     );
 
-    const app = await openApp(faux as never, join(root, "ce03-permanent-error"));
+    const app = await open(faux as never, join(root, "ce03-permanent-error"));
 
     try {
         const id = await newSession(app);
@@ -2509,7 +2571,7 @@ test("CE-03 integrated: retryable compaction error uses durable sleep, pins rang
         return faux;
     };
 
-    const app1 = await openApp(makeFaux() as never, dir, () => nowMs);
+    const app1 = await open(makeFaux() as never, dir, () => nowMs);
     let id: ConversationId;
     let taskId: Awaited<ReturnType<Awaited<ReturnType<typeof app1.conversation>>["compact"]>>;
     let beforeTokens = 0;
@@ -2563,7 +2625,7 @@ test("CE-03 integrated: retryable compaction error uses durable sleep, pins rang
 
         // Reopen on the same dataDir with clock advanced past backoff deadline!
         nowMs += 60_000;
-        const app2 = await openApp(makeFaux() as never, dir, () => nowMs);
+        const app2 = await open(makeFaux() as never, dir, () => nowMs);
 
         try {
             const settled = await app2.harness.waitForTask(taskId, context);
@@ -2642,7 +2704,7 @@ test("CE-03 integrated: abort during compaction ends cleanly and context overflo
             ) as never,
         );
 
-        const app = await openApp(faux as never, join(root, "ce03-abort"));
+        const app = await open(faux as never, join(root, "ce03-abort"));
 
         try {
             const id = await newSession(app);
@@ -2712,7 +2774,7 @@ test("CE-03 integrated: abort during compaction ends cleanly and context overflo
             }),
         );
 
-        const app = await openApp(faux as never, join(root, "ce03-overflow-tighten"));
+        const app = await open(faux as never, join(root, "ce03-overflow-tighten"));
 
         try {
             const me = owner(app);

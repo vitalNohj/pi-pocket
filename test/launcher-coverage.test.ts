@@ -7,8 +7,12 @@ import { test } from "node:test";
 const read = (path: string) => readFileSync(new URL(`../web/${path}`, import.meta.url), "utf8");
 const menu = read("sheets/menu.js");
 const launcher = read("launcher.js");
+// Memory opens through a helper of its own (`sheets/memory.js`), which picks its conversation.
 const sheets = (source: string) =>
-    new Set([...source.matchAll(/openSheet\(\{ type: "([a-z-]+)"/g)].map((match) => match[1]));
+    new Set([
+        ...[...source.matchAll(/openSheet\(\{ type: "([a-z-]+)"/g)].map((match) => match[1]),
+        ...(/run: openMemory\b/.test(source) ? ["memory"] : []),
+    ]);
 
 test("the launcher opens every sheet the menu opens", () => {
     const missing = [...sheets(menu)].filter((type) => !sheets(launcher).has(type));

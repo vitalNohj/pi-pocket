@@ -1499,6 +1499,44 @@ test(
     },
 );
 
+test(
+    "near rows keeps the row being read as it fills while the pane is drawn smaller",
+    real,
+    async () => {
+        const { id, last } = await nearFixture();
+
+        await experimental(true);
+
+        try {
+            await openOn(id, last);
+            await synced(id);
+            await until(async () => (await scrollerState()).spacer, "estimated older rows");
+            // As in the middle of the pane's opening, held there. Measured before the scroll's event draws the rows.
+            const before = await inPage<{ row: string; at: number }>(`
+            document.head.insertAdjacentHTML('beforeend', '<style id="smaller">.pane { scale: 0.87 }</style>');
+            const box = document.querySelector('.pane > .scroller');
+            const gap = box.querySelector('.near-gap');
+            box.scrollTop = gap.offsetTop + gap.offsetHeight + box.clientHeight / 4;
+            const top = box.getBoundingClientRect().top;
+            const row = [...box.querySelectorAll('.transcript > [id^="entry-"]')].find((each) => each.getBoundingClientRect().bottom > top + 2);
+            return JSON.stringify({ row: row.id, at: row.getBoundingClientRect().top - top });
+        `);
+
+            await until(async () => !(await scrollerState()).spacer, "the older rows drawn");
+            await twoFrames();
+            const at = await inPage<number>(`
+            const box = document.querySelector('.pane > .scroller');
+            return JSON.stringify(document.getElementById('${before.row}').getBoundingClientRect().top - box.getBoundingClientRect().top);
+        `);
+
+            assert.ok(Math.abs(at - before.at) <= 2, `the row moved ${at - before.at}px`);
+        } finally {
+            await inPage(`document.getElementById('smaller')?.remove(); return 'null';`);
+            await experimental(false);
+        }
+    },
+);
+
 test("near rows preserves unread opening and entry jumps on the PiP board", real, async () => {
     const pip = await app.pip.ensure(owner(app));
     const { ids, last } = await nearFixture(false, pip);
@@ -1678,10 +1716,14 @@ test(
     },
 );
 
-for (const reshape of [false, true]) {
+for (const [reshape, scaled] of [
+    [false, false],
+    [true, false],
+    [true, true],
+]) {
     test(
         reshape
-            ? "a new build keeps the reading anchor when the projection reorders entries"
+            ? `a new build keeps the reading anchor when the projection reorders entries${scaled ? ", also in a pane drawn smaller" : ""}`
             : "a new build corrects a long cached transcript in place",
         real,
         async () => {
@@ -1840,6 +1882,12 @@ for (const reshape of [false, true]) {
 
                     draft.value = 'Keep this draft while the transcript updates.';
                     draft.dispatchEvent(new Event('input', { bubbles: true }));
+
+                    // As in the middle of the pane's opening, held there.
+                    if (${scaled}) {
+                        document.querySelector('.pane').style.scale = '0.87';
+                    }
+
                     const box = row.getBoundingClientRect();
                     const top = scroller.getBoundingClientRect().top;
                     const at = box.top - top;

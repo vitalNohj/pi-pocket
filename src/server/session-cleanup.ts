@@ -6,11 +6,12 @@
  * never desynchronize Pi Durable's in-memory caches.
  */
 import { randomUUID } from "node:crypto";
-import { type BigIntStats, lstatSync } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { lstat, opendir, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
+import { isConnectionLost } from "@earendil-works/pi-env";
 import { THIS_SERVER } from "./access.ts";
 import type { PocketApp } from "./app.ts";
 import type { WorktreeTarget } from "./commands/sessions.ts";
@@ -31,6 +32,7 @@ import {
 } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
 import { type FolderAccess, localAccess, Unreachable } from "./folder-access.ts";
+import { folders } from "./folders.ts";
 import { gitWithoutRepoFilters } from "./git.ts";
 import type { ManagedFolderProof } from "./managed-storage.ts";
 import { sessionKey } from "./memory.ts";
@@ -195,15 +197,12 @@ function exists(path: string, access: FolderAccess): Promise<boolean> {
 }
 
 /** Whether anything is at `path`: a folder, a file, or a link, even a broken one. */
-function present(path: string): boolean {
-    try {
-        lstatSync(path);
-
-        return true;
-    } catch (error) {
-        // Only a path that is not there is gone; one that cannot be read may still hold something.
-        return (error as NodeJS.ErrnoException).code !== "ENOENT";
-    }
+async function present(path: string): Promise<boolean> {
+    // Only a path that is not there is gone; one that cannot be read may still hold something.
+    return folders.read(path, "lstat", path).then(
+        (found) => found !== undefined,
+        () => true,
+    );
 }
 
 /** On this machine. Links not followed; 0 when it is not there. */
@@ -438,7 +437,27 @@ export class SessionCleanup {
         this.#requireOwner(userId);
         await this.#resuming?.catch(() => undefined);
 
+        await this.#app.lookAtFolders();
+
         return scanWorktreeInventory(this.#app, { signal });
+    }
+
+    oldReleasesNotice(
+        ...args: Parameters<WorktreeAutoCleanup["oldReleasesNotice"]>
+    ): ReturnType<WorktreeAutoCleanup["oldReleasesNotice"]> {
+        return this.autoWorktreeCleanup.oldReleasesNotice(...args);
+    }
+
+    startOldReleases(userId: string): Promise<void> {
+        return this.autoWorktreeCleanup.startOldReleases(userId);
+    }
+
+    closeOldReleasesNotice(userId: string): void {
+        this.autoWorktreeCleanup.closeOldReleasesNotice(userId);
+    }
+
+    deleteKeptBranch(userId: string, sessionId: unknown, commit: unknown): Promise<void> {
+        return this.autoWorktreeCleanup.deleteKeptBranch(userId, sessionId, commit);
     }
 
     autoWorktreeCleanupStatus(userId: string): AutoCleanupStatus {
@@ -458,6 +477,8 @@ export class SessionCleanup {
         signal?: AbortSignal,
     ): Promise<AutoCleanupPreview> {
         await this.#resuming?.catch(() => undefined);
+
+        await this.#app.lookAtFolders();
 
         return this.autoWorktreeCleanup.preview(userId, idleDays, signal);
     }
@@ -774,7 +795,9 @@ export class SessionCleanup {
             .sort(([a, x], [b, y]) => x.createdAt - y.createdAt || Number(a) - Number(b));
     }
 
-    #worktreeFolder(worktree: Worktree): string | undefined {
+    async #worktreeFolder(worktree: Worktree): Promise<string | undefined> {
+        await this.#app.managedStorage.look(worktree.path);
+
         return this.#app.managedStorage.worktreeFolder(worktree.path);
     }
 
@@ -792,7 +815,7 @@ export class SessionCleanup {
         // Here, only a worktree in the managed folder; one on a session's computer is in that computer's own folder.
         if (
             (place.at !== "here" && place.at !== "there") ||
-            (place.at === "here" && this.#worktreeFolder(worktree) === undefined)
+            (place.at === "here" && (await this.#worktreeFolder(worktree)) === undefined)
         ) {
             return undefined;
         }
@@ -1152,7 +1175,7 @@ export class SessionCleanup {
 
                     if (place.at === "here") {
                         // Only a worktree in the managed folder; the same folder when it goes.
-                        const folder = this.#worktreeFolder(meta.worktree);
+                        const folder = await this.#worktreeFolder(meta.worktree);
 
                         if (
                             folder !== undefined &&
@@ -1164,7 +1187,7 @@ export class SessionCleanup {
 
                         bytes = folder === undefined ? 0 : await sizeOf(folder);
 
-                        if (this.#worktreeFolder(meta.worktree) !== folder) {
+                        if ((await this.#worktreeFolder(meta.worktree)) !== folder) {
                             throw new Error("The worktree changed during cleanup.");
                         }
                     } else if (
@@ -1506,24 +1529,69 @@ export class SessionCleanup {
         id: ConversationId,
         user: User,
         worktree: WorktreeTarget | undefined,
+        authorize: () => void,
     ): Promise<void> {
         const app = this.#app;
+        const taskIds = new Map<ConversationId, string[]>();
+        let why: string | undefined;
 
         for (const each of app.conversationsOf(id)) {
-            const tasks = await app.background.list(each);
+            // The stop checks each task afresh. Reading its record does not need the runner.
+            const tasks = (await app.harness.snapshot(BackgroundDoc, each, context))?.items ?? {};
+            const ids = Object.keys(tasks);
 
-            for (const task of tasks) {
-                await app.background.stop(each, task.id);
+            if (ids.length === 0) {
+                continue;
             }
 
-            await app.background.forgetFiles(
-                each,
-                tasks.map((task) => task.id),
-            );
+            taskIds.set(each, ids);
+
+            for (const task of ids) {
+                authorize();
+
+                try {
+                    const stopped = await app.background.stop(each, task, "pi", authorize);
+
+                    if (
+                        stopped !== undefined &&
+                        (stopped.processAlive !== false || isLiveBackgroundTask(stopped))
+                    ) {
+                        why ??= "A background task may still be running.";
+                    }
+                } catch (error) {
+                    if (app.commands.stopping) {
+                        throw error;
+                    }
+
+                    authorize();
+
+                    if (
+                        isConnectionLost(error) ||
+                        isConnectionLost(error instanceof Error ? error.cause : undefined)
+                    ) {
+                        throw error;
+                    }
+
+                    why ??= describe(error);
+                }
+            }
+        }
+
+        // Keep files for all tasks until every stop is confirmed.
+        if (why !== undefined) {
+            throw new HttpError(409, why);
+        }
+
+        for (const [each, ids] of taskIds) {
+            await app.background.forgetFiles(each, ids, authorize);
         }
 
         if (worktree !== undefined) {
-            await app.commands.removeWorktree(id, user, false, { expected: worktree });
+            authorize();
+            await app.commands.removeWorktree(id, user, false, {
+                expected: worktree,
+                check: authorize,
+            });
         }
     }
 
@@ -1554,6 +1622,9 @@ export class SessionCleanup {
             return { id: Number(id), done: false, why: plan.blocked };
         }
 
+        // For its proof, which the commit takes at once.
+        await app.managedStorage.look(...(seen === undefined ? [] : [seen]));
+
         const conversations = app.conversationsOf(id);
         const tree = conversations.map(Number);
         const numbers = new Set(tree);
@@ -1568,7 +1639,30 @@ export class SessionCleanup {
 
         let worktreeAccess: FolderAccess | undefined = localAccess;
 
+        const requireRunnerOnline = () => {
+            if (runner === undefined) {
+                return;
+            }
+
+            const link = app.runners.link(runner);
+
+            if (!link.online) {
+                throw new HttpError(
+                    409,
+                    `${link.name} is offline. Start its runner, then try again.`,
+                );
+            }
+        };
+
         if (runner !== undefined) {
+            const authorize = () => {
+                this.#requireCharge(this.#user(user.id), [id]);
+
+                if (app.sessionMeta(id) === undefined || app.runnerOf(id) !== runner) {
+                    throw new HttpError(409, "The session computer changed during cleanup.");
+                }
+            };
+
             const place = await this.#place(id, user);
 
             if (place.at === "away") {
@@ -1601,7 +1695,10 @@ export class SessionCleanup {
                     throw new HttpError(409, "The session worktree changed during cleanup.");
                 }
 
-                await this.#clearThere(id, user, worktree);
+                await this.#clearThere(id, user, worktree, () => {
+                    authorize();
+                    requireRunnerOnline();
+                });
 
                 if (worktree !== undefined) {
                     seen = undefined;
@@ -1609,8 +1706,9 @@ export class SessionCleanup {
             }
 
             // Tasks on a computer that is `gone` cannot be stopped there, and must not be looked for here.
-            for (const each of tree) {
-                await app.background.abandon(each as unknown as ConversationId);
+            for (const each of conversations) {
+                authorize();
+                await app.background.abandon(each, authorize);
             }
         }
 
@@ -1657,12 +1755,17 @@ export class SessionCleanup {
             // the worktree stays, and the oldest of them owns it from now on, in this same commit, so a stop never
             // leaves it with no owner or with two. The last of them to go removes it.
             const own = meta.worktree;
-            const sharers =
-                own === undefined ||
-                worktreeAccess === undefined ||
-                (clean === undefined && plan.worktree?.state !== "shared")
-                    ? []
-                    : await this.#sharers(sessions.items, own, numbers, runner, worktreeAccess);
+            let sharers: [string, SessionMeta][] = [];
+
+            if (
+                own !== undefined &&
+                worktreeAccess !== undefined &&
+                (clean !== undefined || plan.worktree?.state === "shared")
+            ) {
+                requireRunnerOnline();
+                sharers = await this.#sharers(sessions.items, own, numbers, runner, worktreeAccess);
+            }
+
             // An heir is on the worktree's computer, and has no worktree of its own or one being released.
             const heir = sharers.find(
                 ([, other]) => other.runner === runner && canInheritWorktree(other),
@@ -1674,7 +1777,6 @@ export class SessionCleanup {
                 }
 
                 heir[1].worktree = { ...own };
-                delete heir[1].worktreeAutoRelease;
                 delete heir[1].worktreeReleaseHandoff;
                 heirs.push({ id: Number(heir[0]), worktree: { ...own } });
             }
@@ -1790,6 +1892,8 @@ export class SessionCleanup {
         const step = async (what: string, run: () => Promise<unknown>) => {
             try {
                 await run();
+
+                return true;
             } catch (error) {
                 // A stop cut it off: the removal stays open, and the next start goes on (`resume`).
                 if (app.commands.stopping) {
@@ -1797,8 +1901,12 @@ export class SessionCleanup {
                 }
 
                 left.push(`${what}: ${describe(error)}`);
+
+                return false;
             }
         };
+
+        let backgroundStopped = true;
 
         for (const each of record.conversations) {
             const conversation = each as unknown as ConversationId;
@@ -1818,11 +1926,24 @@ export class SessionCleanup {
             // A session that was on another computer has no unfinished task left (`#removeOne`), and none of its
             // tasks' processes are this machine's.
             if (record.runner === undefined) {
-                await step("its background tasks", async () => {
+                const listed = await step("its background tasks", async () => {
                     for (const task of await app.background.list(conversation)) {
-                        await app.background.stop(conversation, task.id);
+                        const confirmed = await step(`its background task ${task.id}`, async () => {
+                            const stopped = await app.background.stop(conversation, task.id);
+
+                            if (
+                                stopped !== undefined &&
+                                (stopped.processAlive !== false || (stopped.left?.length ?? 0) > 0)
+                            ) {
+                                throw new Error("A background task may still be running.");
+                            }
+                        });
+
+                        backgroundStopped &&= confirmed;
                     }
                 });
+
+                backgroundStopped &&= listed;
             }
 
             await step("its browser page", () => app.browsers.close(each));
@@ -1834,16 +1955,23 @@ export class SessionCleanup {
 
         if (tree !== undefined) {
             await step(`its worktree ${tree.path}`, async () => {
-                const checkedFolder = () =>
-                    app.managedStorage.verifiedWorktreeFolder(tree.path, record.folders?.worktree);
-                const folder = checkedFolder();
+                const checkedFolder = async () => {
+                    await app.managedStorage.look(tree.path);
+
+                    return app.managedStorage.verifiedWorktreeFolder(
+                        tree.path,
+                        record.folders?.worktree,
+                    );
+                };
+
+                const folder = await checkedFolder();
 
                 if (folder === undefined) {
                     return;
                 }
 
-                if (await hasIgnoredEnv(folder).catch(() => true)) {
-                    throw new Error(ENV_STAYS);
+                if (!backgroundStopped) {
+                    throw new Error("Its background tasks did not stop.");
                 }
 
                 const size = await sizeOf(folder);
@@ -1856,26 +1984,49 @@ export class SessionCleanup {
                 await app.commands.whileRemoving(
                     tree,
                     async () => {
-                        handed = await this.#handOver(id, tree);
+                        const check = async () => {
+                            if ((await checkedFolder()) !== folder) {
+                                throw new Error("The worktree changed during cleanup.");
+                            }
+                        };
+
+                        // Another removal took it while this one waited. There is no folder to hand over.
+                        if (!(await present(tree.path))) {
+                            gone = true;
+
+                            return;
+                        }
+
+                        await check();
+                        handed = await this.#handOver(id, tree, check);
 
                         if (handed) {
                             return;
                         }
 
-                        await removeWorktree(tree, false, localAccess, () => {
-                            if (checkedFolder() === folder) {
-                                return;
-                            }
+                        await removeWorktree(
+                            tree,
+                            false,
+                            localAccess,
+                            async () => {
+                                if ((await checkedFolder()) === folder) {
+                                    return;
+                                }
 
-                            // Gone, with nothing in its place: another removal (Remove worktree) took it first.
-                            if (!present(tree.path)) {
-                                gone = true;
+                                if (!(await present(tree.path))) {
+                                    gone = true;
 
-                                return;
-                            }
+                                    return;
+                                }
 
-                            throw new Error("The worktree changed during cleanup.");
-                        });
+                                throw new Error("The worktree changed during cleanup.");
+                            },
+                            async () => {
+                                if (await hasIgnoredEnv(folder).catch(() => true)) {
+                                    throw new Error(ENV_STAYS);
+                                }
+                            },
+                        );
                     },
                     { again: true },
                 );
@@ -1885,6 +2036,8 @@ export class SessionCleanup {
                 }
             });
         }
+
+        await step("its scratch folder", () => app.workerSpace.remove(id));
 
         const retention = await this.#retention(new Set());
         const kept: number[] = [];
@@ -1948,7 +2101,11 @@ export class SessionCleanup {
      * with the removal record, which then no longer holds it. True when it was handed over; a worktree that sessions work
      * in but none can take stays with a note.
      */
-    async #handOver(id: ConversationId, tree: Worktree): Promise<boolean> {
+    async #handOver(
+        id: ConversationId,
+        tree: Worktree,
+        check: () => Promise<void>,
+    ): Promise<boolean> {
         const app = this.#app;
         let heir: number | undefined;
 
@@ -1977,11 +2134,12 @@ export class SessionCleanup {
                 );
             }
 
+            const item = (await tx.doc(DeletedDoc)).items[String(id)];
+
+            await check();
             next[1].worktree = { ...tree };
-            delete next[1].worktreeAutoRelease;
             delete next[1].worktreeReleaseHandoff;
             heir = Number(next[0]);
-            const item = (await tx.doc(DeletedDoc)).items[String(id)];
 
             if (item !== undefined) {
                 delete item.worktree;
