@@ -778,14 +778,14 @@ test("recall only returns inputs with a recorded provider when cross-provider re
     );
 });
 
-test("recall looks up a recent input without paging through all submissions", async (t) => {
+test("a permissive recall read bounds attribution and rechecks the policy", async (t) => {
     const { app, id } = await recallSession(openApps, "recall-input-page");
-    const entry = await app.harness.commit(async (tx) => {
+    const [older, recent] = await app.harness.commit(async (tx) => {
         const inputs: EntryId[] = [];
 
         for (let i = 0; i < 70; i++) {
             inputs.push(
-                (await tx.appendEntry(id, userTurn(i === 69 ? "RECENT_INPUT" : "Older input"))).id,
+                (await tx.appendEntry(id, userTurn(i === 69 ? "RECENT_INPUT" : "OLDER_INPUT"))).id,
             );
         }
 
@@ -793,19 +793,39 @@ test("recall looks up a recent input without paging through all submissions", as
 
         await recordAnswer(app, tx, id, answer.id, ...inputs);
 
-        return Number(inputs.at(-1));
+        return [Number(inputs[0]), Number(inputs.at(-1))] as const;
     }, context);
     const storage = app.durableStorage()!;
+    const actualScan = storage.scanSubmissions.bind(storage);
     const scan = t.mock.method(storage, "scanSubmissions");
-    const read = (turnKey: string) =>
-        app.transcriptRecall.read(id, { entryId: entry, before: 0, after: 0 }, { turnKey });
+    const read = (entryId: number, turnKey: string) =>
+        app.transcriptRecall.read(id, { entryId, before: 0, after: 0 }, { turnKey });
 
-    assert.match((await read("first-page-open")).text, /RECENT_INPUT/);
+    assert.match((await read(recent, "first-page-open")).text, /RECENT_INPUT/);
     assert.equal(scan.mock.callCount(), 1, "a recorded answer on the first page is enough");
     scan.mock.resetCalls();
     app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: false });
-    assert.match((await read("first-page-closed")).text, /RECENT_INPUT/);
+    assert.match((await read(recent, "first-page-closed")).text, /RECENT_INPUT/);
     assert.equal(scan.mock.callCount(), 0, "reuse the recorded answer, not the earlier setting");
+
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: true });
+    assert.match((await read(older, "older-open")).text, /OLDER_INPUT/);
+    assert.equal(scan.mock.callCount(), 1, "permissive reads must not scan a second page");
+
+    app.transcriptRecall.onDisabled();
+    scan.mock.mockImplementationOnce(async (...args: Parameters<typeof actualScan>) => {
+        app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, {
+            crossProviderRecall: false,
+        });
+
+        return actualScan(...args);
+    });
+    const tightened = await read(older, "older-tightened");
+
+    assert.deepEqual(tightened.details.entries, []);
+    assert.equal(tightened.details.providerAttributionIncomplete, true);
+    assert.doesNotMatch(tightened.text, /OLDER_INPUT/);
+    assert.match((await read(older, "older-verified")).text, /OLDER_INPUT/);
 });
 
 test("recall retries input attribution past 10,000 newer submissions without returning unverified text", async (t) => {
@@ -1023,6 +1043,43 @@ test("recall rechecks a completed attribution miss when that input receives an a
         await recordAnswer(app, tx, id, answer.id, input);
     }, context);
     assert.match((await read("attribution-after-answer")).text, /ANSWERED_LATER/);
+});
+
+test("a provider answer committed after a read captures its tail is available on the next read", async (t) => {
+    const { app, id } = await recallSession(openApps, "recall-answer-after-snapshot");
+
+    await say(app, id, "Start the session.");
+    const input = await app.harness.commit(
+        async (tx) => (await tx.appendEntry(id, userTurn("ANSWERS_AFTER_TAIL"))).id,
+        context,
+    );
+    const actualState = app.agentState.bind(app);
+    let answered = false;
+
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: false });
+    t.mock.method(app, "agentState", async (target: typeof id) => {
+        if (target === id && !answered) {
+            answered = true;
+            await app.harness.commit(async (tx) => {
+                const answer = await tx.appendEntry(id, assistantTurn("Verified on this provider"));
+
+                await recordAnswer(app, tx, id, answer.id, input);
+            }, context);
+        }
+
+        return actualState(target);
+    });
+    const read = (turnKey: string) =>
+        app.transcriptRecall.read(id, { entryId: Number(input), before: 0, after: 0 }, { turnKey });
+    const first = await read("answer-after-snapshot");
+
+    assert.equal(answered, true);
+    assert.deepEqual(
+        first.details.entries,
+        [],
+        "the captured snapshot does not include the answer",
+    );
+    assert.match((await read("answer-in-snapshot")).text, /ANSWERS_AFTER_TAIL/);
 });
 
 test("with crossProviderRecall turned off, a provider switch withholds earlier-provider turns until it is on again", async () => {

@@ -1312,7 +1312,7 @@ export class TranscriptRecall {
         editMap: ReadonlyMap<number, RecallEditRef>,
         tail: number,
         callContext: typeof background,
-        caller: ConversationId = id,
+        options: { caller?: ConversationId; submissionLimit?: number } = {},
     ): (
         entry: EntryRecord,
         messages: readonly Message[],
@@ -1329,7 +1329,8 @@ export class TranscriptRecall {
         const answerProviders = new Map<EntryId, string | undefined>();
         const epoch = this.#epoch;
         const attributionRevision = this.#attributionRevision;
-        let remaining = MAX_INPUT_SUBMISSIONS;
+        const caller = options.caller ?? id;
+        let remaining = options.submissionLimit ?? MAX_INPUT_SUBMISSIONS;
 
         return async (entry, messages, fallback) => {
             if (!isCitableEntry(entry) || !messages.some((message) => message.role === "user")) {
@@ -1355,19 +1356,17 @@ export class TranscriptRecall {
 
             // A resumed seek is only for this input. It must not advance the shared scan.
             while (answer === undefined && !complete && remaining > 0) {
+                const limit = Math.min(RECALL_SCAN_PAGE_SIZE, remaining);
                 const page = await this.#storage().scanSubmissions(
                     { conversationId: entry.conversationId, status: "done", order: "descending" },
-                    Math.min(RECALL_SCAN_PAGE_SIZE, remaining),
+                    limit,
                     cursor,
                     callContext,
                 );
 
+                // Keep even an answer beyond this snapshot: caching a miss would hide it from the next read.
                 for (const record of page.items) {
-                    if (
-                        record.type === "input" &&
-                        record.status === "done" &&
-                        Number(record.answer) <= tail
-                    ) {
+                    if (record.type === "input" && record.status === "done") {
                         if (resumable === undefined && !scan.answers.has(record.entry)) {
                             scan.answers.set(record.entry, record.answer);
                         }
@@ -1378,7 +1377,7 @@ export class TranscriptRecall {
                     }
                 }
 
-                remaining -= page.items.length;
+                remaining -= limit;
                 advanced = true;
                 cursor = page.next;
                 complete = cursor === undefined;
@@ -1413,7 +1412,11 @@ export class TranscriptRecall {
                 return PROVIDER_ATTRIBUTION_PENDING;
             }
 
-            if (answer === undefined || editMap.get(Number(answer))?.action === "replace") {
+            if (
+                answer === undefined ||
+                Number(answer) > tail ||
+                editMap.get(Number(answer))?.action === "replace"
+            ) {
                 return undefined;
             }
 
@@ -2528,12 +2531,15 @@ export class TranscriptRecall {
         this.#assertAuthorized(id, signal);
         const crossProvider = this.crossProviderEnabled();
 
+        // A permissive read can label recent inputs without a deep scan. The final policy check still withholds
+        // unverified inputs if the setting changes during the read.
         const providerFor = this.#providerResolver(
             id,
             indexResult.state.providers,
             editMap,
             snapshotTail,
             callContext,
+            { submissionLimit: crossProvider ? RECALL_SCAN_PAGE_SIZE : MAX_INPUT_SUBMISSIONS },
         );
 
         const normalize = async (entry: EntryRecord): Promise<NormalizedEntry | undefined> => {
@@ -3098,7 +3104,7 @@ export class TranscriptRecall {
                 editMap,
                 liveTail,
                 callContext,
-                options?.caller,
+                { caller: options?.caller ?? id },
             ),
         };
     }

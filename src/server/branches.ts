@@ -11,6 +11,7 @@ import {
     CHECKOUT_TIMEOUT_MS,
     FilterRefusedError,
     GitError,
+    gitLine,
     gitWithoutRepoFilters,
     REPO_FILTERS_OFF_ENV,
     repoFilterNames,
@@ -326,7 +327,8 @@ async function refuseFilteredSwitch(
     // both run at the top, so a session in a subfolder checks the same files. `--no-relative`: a `diff.relative`
     // setting changes none of them. `--diff-filter=d`: a file the branch does not have is only deleted, so nothing goes
     // through its filter. A renamed file still counts, by its new name (`--no-renames`).
-    const top = (await run(cwd, ["rev-parse", "--show-toplevel"])).replace(/\r?\n$/, "");
+    const windows = access.path.sep === "\\";
+    const top = gitLine(await run(cwd, ["rev-parse", "--show-toplevel"]), windows);
     // Before the first commit there is no `HEAD` to compare with: the switch writes every file of the branch.
     const hasHead = await run(top, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).then(
         () => true,
@@ -370,7 +372,7 @@ async function refuseFilteredSwitch(
     // The branch's side is read into an index of Pocket's own, apart from the repository's: `check-attr --source` would
     // do it in one, but git has it only since 2.40 (Debian 12, under the Docker image, has 2.39). The paths go as
     // arguments, a batch at a time: a computer's folder access passes no input.
-    const gitDir = (await run(top, ["rev-parse", "--absolute-git-dir"])).trim();
+    const gitDir = gitLine(await run(top, ["rev-parse", "--absolute-git-dir"]), windows);
     const index = access.path.join(gitDir, `pocket-attributes-${randomUUID()}.index`);
     const inBranch = { GIT_INDEX_FILE: index };
     const inGit = (args: string[], env: Record<string, string>) =>

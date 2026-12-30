@@ -142,8 +142,8 @@ function endTree(child: ChildProcess, giveUp: () => void): void {
 }
 
 /** Read one path-valued result without stripping whitespace that belongs to the path. */
-export function gitLine(output: string): string {
-    return output.replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
+export function gitLine(output: string, windows = process.platform === "win32"): string {
+    return output.replace(windows ? /\r?\n$/ : /\n$/, "");
 }
 
 const GIT_PATH_ESCAPES: Readonly<Record<string, number>> = {
