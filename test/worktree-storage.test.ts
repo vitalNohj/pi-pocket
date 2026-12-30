@@ -10,7 +10,7 @@ import {
     unlinkSync,
     writeFileSync,
 } from "node:fs";
-import { lstat } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import {
@@ -30,6 +30,7 @@ import {
     WorktreeSpaceLedger,
     type WorktreeStorageFsOps,
 } from "../src/server/worktree-storage.ts";
+import { createWorktree } from "../src/server/worktrees.ts";
 import {
     canEnforcePosixPermissions,
     createRegisteredRootFixture,
@@ -102,6 +103,75 @@ test("same-volume repo reuses <dataDir>/worktrees without creating new directori
     assert.equal(preview.placement?.sameVolumeAsProject, true);
     assert.equal(preview.placement?.projectRoot, repo);
     assert.equal(existsSync(join(dataDir, WORKTREE_ROOT_REGISTRY)), false);
+});
+
+test("project and override paths keep significant trailing spaces", async (t) => {
+    if (process.platform === "win32") {
+        return t.skip("trailing spaces are not ordinary directory names on Windows");
+    }
+
+    const { sandbox, dataDir } = makeStorageSandbox(t, "pp-wt-edge-space-");
+    const repo = initRepo(join(sandbox, "repo "));
+    const overrideDir = join(sandbox, "Worktrees ");
+
+    mkdirSync(overrideDir);
+    const resolved = await resolveWorktreeProject(join(repo, "sub"));
+
+    assert.equal(resolved.ok, true);
+    assert.equal(resolved.project.mainCheckout, repo);
+    const result = await previewWorktreePlacement({ cwd: repo, dataDir, overrideDir });
+
+    assert.equal(result.ok, true);
+    assert.equal(dirname(result.placement!.rootPath), overrideDir);
+});
+
+test("project discovery and creation preserve line breaks and whitespace in Git paths", async (t) => {
+    if (process.platform === "win32") {
+        return t.skip("line breaks are not ordinary directory names on Windows");
+    }
+
+    const { sandbox, worktreesDir } = makeStorageSandbox(t, "pp-wt-line-break-");
+    const repo = initRepo(join(sandbox, "first\nlast\r "), { "sub\nfolder /app.ts": "hello\n" });
+    const sub = join(repo, "sub\nfolder ");
+    const result = await resolveWorktreeProject(sub);
+
+    assert.equal(result.ok, true);
+    assert.equal(result.project.sourceTop, repo);
+    assert.equal(result.project.mainCheckout, repo);
+    assert.equal(result.project.commonDir, join(repo, ".git"));
+    assert.equal(result.project.within, "sub\nfolder /");
+
+    const made = await createWorktree(sub, worktreesDir, "multiline source");
+
+    assert.equal(made.cwd, join(made.worktree.path, "sub\nfolder "));
+    assert.equal(made.worktree.gitDir, join(repo, ".git"));
+    assert.equal(await readFile(join(made.cwd, "app.ts"), "utf8"), "hello\n");
+});
+
+test("a guest reuses an ancestor root without creating a closer root", async (t) => {
+    const { sandbox, dataDir } = makeStorageSandbox(t, "pp-wt-ancestor-");
+    const ancestor = join(sandbox, "project-volume");
+    const repo = initRepo(join(ancestor, "project-parent", "repo"));
+    const resolved = await resolveWorktreeProject(repo);
+
+    assert.equal(resolved.ok, true);
+    const name = externalWorktreeRootName(dataDir);
+    const registered = join(ancestor, name);
+    const { registry } = createRegisteredRootFixture(dataDir, registered, "project-volume", 701n);
+    const placement = selectWorktreeRoot({
+        dataDir,
+        project: resolved.project,
+        registry,
+        allowCreateExternalRoot: false,
+        fsOps: {
+            lstatSync: makeFakeDevLstat((target) => (target.startsWith(ancestor) ? 701n : 702n)),
+        },
+    });
+
+    assert.equal(placement.ok, true);
+    assert.equal(placement.rootPath, registered);
+    assert.equal(placement.exists, true);
+    assert.equal(existsSync(join(dirname(repo), name)), false);
 });
 
 test("cross-device repo, subfolder, symlink, and legacy profile-device worktree forks place on project volume", async (t) => {
@@ -317,6 +387,26 @@ test("never adopts unknown existing folders and verifies registered roots with m
         { mode: 0o600 },
     );
     assertRejected(verifyExternalWorktreeRoot(rootPath, dataDir, record, crossDevFs), "untrusted");
+});
+
+test("a Windows override accepts a real path with different capitalization", async (t) => {
+    if (process.platform !== "win32") {
+        return t.skip("requires a Windows filesystem");
+    }
+
+    const { sandbox, dataDir } = makeStorageSandbox(t, "pp-wt-case-");
+    const repo = initRepo(join(sandbox, "repo"));
+    const actual = join(sandbox, "Worktree Override");
+
+    mkdirSync(actual);
+    const result = await previewWorktreePlacement({
+        cwd: repo,
+        dataDir,
+        overrideDir: join(sandbox, "worktree override"),
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(dirname(result.placement!.rootPath), actual);
 });
 
 test("explicit launch-time override isolates under profile leaf and rejects unsafe overrides", async (t) => {

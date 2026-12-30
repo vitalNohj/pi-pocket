@@ -189,7 +189,12 @@ function useFileText(path, key, wanted, attempt = 0) {
                         ? file.text.replace(/\n$/, "").split("\n")
                         : false,
                 ),
-            () => keep(false),
+            () => {
+                if (live && changesCache.get(conversationId) === known) {
+                    settled.current = token;
+                    setRead((count) => count + 1);
+                }
+            },
         );
 
         return () => {

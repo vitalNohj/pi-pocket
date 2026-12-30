@@ -487,6 +487,43 @@ test("GitHub's posts of strangers' words reach Pi only through a hook for anyone
     await app.commands.removeHook(owner(app), open.id);
 });
 
+test("rotating a secret before a screened post is admitted stops its delivery", async () => {
+    const id = await newSession(app);
+    const hook = await app.hooks.add(owner(app), id, { name: "Screened", signed: true });
+    const checking = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const gh = app.watches.gh;
+
+    app.watches.gh = async (args) => {
+        checking.resolve();
+        await resume.promise;
+
+        return gh(args);
+    };
+
+    const post = github(hook, "issues", {
+        repository: { full_name: "acme/api", html_url: "https://github.com/acme/api" },
+        issue: { author_association: "MEMBER", user: { login: "ann" }, body: "Test delivery" },
+    });
+
+    try {
+        await Promise.race([
+            checking.promise,
+            post.then((response) =>
+                assert.fail(`Post finished before screening: ${response.status}`),
+            ),
+        ]);
+        await app.hooks.rotate(owner(app), hook.id);
+    } finally {
+        resume.resolve();
+        app.watches.gh = gh;
+    }
+
+    // The inbox intentionally does not tell senders why admission failed.
+    assert.equal((await post).status, 409);
+    assert.deepEqual(await messages(id), []);
+});
+
 test("a post that does not go gives its place in the hour back", async () => {
     const id = await newSession(app);
     const hook = await app.commands.addHook(owner(app), { target: Number(id), name: "Busy" });

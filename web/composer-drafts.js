@@ -35,7 +35,13 @@ export function brokenPastes(text, pastes) {
         .filter(
             (match) =>
                 pastes[match[1]] !== undefined &&
-                !whole.some((token) => match.index > token.start && match.index < token.end),
+                !whole.some(
+                    (token) =>
+                        (match.index > token.start && match.index < token.end) ||
+                        (token.n === match[1] &&
+                            text[match.index - 1] !== "[" &&
+                            !text.slice(match.index + match[0].length).startsWith(" · ")),
+                ),
         )
         .map((match) => match[1]);
 }

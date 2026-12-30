@@ -91,9 +91,9 @@ function withOmissions(parts: readonly Part[], dropped: ReadonlySet<number>): Pa
     return out;
 }
 
-// Enumerate the old algorithm's candidate text in order, rebuilding it after each drop.
+// Rebuild the candidate text after each drop as a reference for the incremental length tracker.
 // The fixtures are too short per turn for clipping or water-filling to change their text.
-function legacyOutputs(parts: readonly Part[]): string[] {
+function referenceOutputs(parts: readonly Part[]): string[] {
     const join = (rows: readonly Part[]) => rows.map((part) => part.text).join("\n\n");
     const outputs = [join(parts)];
     const dropped = new Set<number>();
@@ -116,10 +116,18 @@ function legacyOutputs(parts: readonly Part[]): string[] {
         outputs.push(join(withOmissions(surviving, finalDropped)));
     }
 
+    // If the protected parts still exceed the cap, the fallback drops them in order too.
+    for (let i = 0; i < surviving.length; i++) {
+        if (!finalDropped.has(i)) {
+            finalDropped.add(i);
+            outputs.push(join(withOmissions(surviving, finalDropped)));
+        }
+    }
+
     return outputs;
 }
 
-test("both drop passes preserve the legacy text and sources at exact budget boundaries", () => {
+test("drop passes and the fallback preserve the reference text and sources at exact budget boundaries", () => {
     for (let seed = 1; seed <= 24; seed++) {
         let state = seed;
 
@@ -150,14 +158,15 @@ test("both drop passes preserve the legacy text and sources at exact budget boun
         const parts = serialize()
             .serialized.split("\n\n")
             .map((text, i) => ({ kind: kinds[i]!, text }));
-        const outputs = legacyOutputs(parts);
+        const outputs = referenceOutputs(parts);
         const budgets = new Set(outputs.flatMap((text) => [text.length, text.length - 1]));
 
         for (const budget of budgets) {
-            const expected = outputs.find((text) => text.length <= budget) ?? outputs.at(-1)!;
+            const expected = outputs.find((text) => text.length <= budget) ?? "";
             const { serialized, submitted } = serialize(budget);
             const label = `seed ${String(seed)}, budget ${String(budget)}`;
 
+            assert.ok(serialized.length <= budget, label);
             assert.equal(serialized, expected, label);
             assert.deepEqual(
                 [...submitted.keys()],

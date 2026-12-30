@@ -876,8 +876,9 @@ function compressParts(
     pushSkipped();
 
     const trimmed = waterFillUserTurns(surviving, max);
+    let length = joinedLength(trimmed);
 
-    if (joinedLength(trimmed) <= max) {
+    if (length <= max) {
         return { serialized: trimmed.map((part) => part.text).join("\n\n"), parts: trimmed };
     }
 
@@ -890,14 +891,19 @@ function compressParts(
     const finalDropped = new Set<number>();
     const dropTrimmed = trackOmissionLength(trimmed, finalDropped);
 
-    for (let i = keepHeadUntil + 1; i < trimmed.length - 2; i++) {
-        if (dropTrimmed(i) <= max) {
-            break;
+    for (let i = keepHeadUntil + 1; i < trimmed.length - 2 && length > max; i++) {
+        length = dropTrimmed(i);
+    }
+
+    // If even the protected parts do not fit, drop whole parts, never a piece of a trust fence.
+    for (let i = 0; i < trimmed.length && length > max; i++) {
+        if (!finalDropped.has(i)) {
+            length = dropTrimmed(i);
         }
     }
 
     return {
-        serialized: joinWithOmissions(trimmed, finalDropped),
+        serialized: length <= max ? joinWithOmissions(trimmed, finalDropped) : "",
         parts: trimmed,
         dropped: finalDropped,
     };

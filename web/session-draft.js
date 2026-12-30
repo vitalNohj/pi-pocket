@@ -177,21 +177,20 @@ export function DraftPreview({ session, menu }) {
     const shown = mode === "shown";
 
     useLayoutEffect(() => {
-        if (!mode) {
-            return;
-        }
-
         // Clear immediately, even during the sheet's exit animation. Never keep words in state.
         const node = snippet.current;
 
         const hide = (next) => {
-            node.textContent = "";
+            if (node !== null) {
+                node.textContent = "";
+            }
+
             setMode(next);
         };
 
         const changed = (target) => {
             if (target === id || target === undefined) {
-                hide(null);
+                hide(allowed(store.state) && read() ? "ready" : null);
             }
         };
 
@@ -206,7 +205,13 @@ export function DraftPreview({ session, menu }) {
 
         draftListeners.add(changed);
 
-        if (shown) {
+        if (mode && !allowed(store.state)) {
+            hide(null);
+        } else if (shown && node?.textContent === "") {
+            setMode("ready");
+        }
+
+        if (shown && node !== null) {
             const dismiss = (event) => {
                 if (
                     event?.type !== "focusin" ||
@@ -234,7 +239,7 @@ export function DraftPreview({ session, menu }) {
         }
 
         return () => {
-            if (shown) {
+            if (shown && node !== null) {
                 node.textContent = "";
             }
 
@@ -243,7 +248,7 @@ export function DraftPreview({ session, menu }) {
             controller.abort();
             clearTimeout(timer);
         };
-    }, [mode]);
+    }, [mode, id, me, sheet, conversationId, session, sessions]);
 
     if (!mode) {
         return null;

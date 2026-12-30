@@ -13,6 +13,7 @@ import {
     CHECKOUT_TIMEOUT_MS,
     git as runGit,
     GitError,
+    gitLine,
     gitRefusingRepoFilters,
     gitWithoutRepoFilters,
     REPO_FILTERS_OFF_ENV,
@@ -355,7 +356,11 @@ const LOCK_RACE = /\b(?:index|packed-refs|config)\.lock\b|Unable to create .*\.l
 /** The common `.git` folder of the repository `cwd` is in, or undefined when it is in none. */
 async function gitCommonDirOf(cwd: string): Promise<string | undefined> {
     return git(cwd, ["rev-parse", "--git-common-dir"]).then(
-        (dir) => (dir.trim() === "" ? undefined : real(resolve(cwd, dir.trim()))),
+        (out) => {
+            const dir = gitLine(out);
+
+            return dir === "" ? undefined : real(resolve(cwd, dir));
+        },
         () => undefined,
     );
 }
@@ -363,38 +368,15 @@ async function gitCommonDirOf(cwd: string): Promise<string | undefined> {
 /** The top folder of the repository `cwd` is in, or undefined when it is in none. */
 async function repositoryOf(cwd: string): Promise<string | undefined> {
     return git(cwd, ["rev-parse", "--show-toplevel"]).then(
-        (root) => root.trim(),
+        (out) => gitLine(out) || undefined,
         () => undefined,
     );
 }
 
-/** Inspect repository root, subdir prefix, common git dir, and HEAD in one git invocation. */
+/** Inspect repository root, subdir prefix, common git dir, and HEAD without splitting path data. */
 async function inspectRepo(
     cwd: string,
 ): Promise<{ root: string; within: string; gitDir: string; head: string }> {
-    try {
-        const out = await git(cwd, [
-            "rev-parse",
-            "--show-toplevel",
-            "--show-prefix",
-            "--git-common-dir",
-            "--verify",
-            "HEAD",
-        ]);
-        const lines = out.replace(/\r\n/g, "\n").split("\n");
-
-        if (lines.length >= 4 && lines[0]!.trim() !== "" && lines[3]!.trim() !== "") {
-            return {
-                root: lines[0]!.trim(),
-                within: lines[1]!,
-                gitDir: await real(resolve(cwd, lines[2]!.trim())),
-                head: lines[3]!.trim(),
-            };
-        }
-    } catch {
-        // Fall through to distinguish "not a git repository" from "no commits yet".
-    }
-
     const root = await repositoryOf(cwd);
 
     if (root === undefined) {
@@ -404,7 +386,24 @@ async function inspectRepo(
         );
     }
 
-    throw new HttpError(400, "The repository has no commits yet: commit once, then try again.");
+    const head = gitLine(
+        await git(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], { allowExit: [1] }),
+    );
+
+    if (head === "") {
+        throw new HttpError(400, "The repository has no commits yet: commit once, then try again.");
+    }
+
+    const [within, dir] = await Promise.all([
+        git(cwd, ["rev-parse", "--show-prefix"]).then(gitLine),
+        git(cwd, ["rev-parse", "--git-common-dir"]).then(gitLine),
+    ]);
+
+    if (dir === "") {
+        throw new HttpError(400, "Could not inspect this git repository.");
+    }
+
+    return { root, within, gitDir: await real(resolve(cwd, dir)), head };
 }
 
 export type WorktreeGuard = {

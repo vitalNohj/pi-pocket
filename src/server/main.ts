@@ -38,7 +38,7 @@ const CONFIG_ERROR_CODE = 78;
 const launcher = process.env.PI_POCKET_LAUNCHER === "1" && typeof process.send === "function";
 
 function parseArgs(argv: string[]) {
-    const envWorktrees = process.env.PI_POCKET_WORKTREES_DIR?.trim();
+    const envWorktrees = process.env.PI_POCKET_WORKTREES_DIR;
     const options = {
         host: process.env.PI_POCKET_HOST ?? "127.0.0.1",
         port: Number(process.env.PI_POCKET_PORT ?? 8787),
@@ -77,7 +77,7 @@ function parseArgs(argv: string[]) {
         } else if (arg === "--data") {
             options.data = resolve(value());
         } else if (arg === "--worktrees") {
-            const dir = value().trim();
+            const dir = value();
 
             if (dir === "") {
                 throw new Error("--worktrees needs a folder path");

@@ -16,6 +16,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { switchBranch } from "../src/server/branches.ts";
 import { localAccess } from "../src/server/folder-access.ts";
 
 let app: App;
@@ -44,6 +45,30 @@ after(async () => {
     await app?.close();
     cleanUp();
 });
+
+for (const [ending, suffix] of [
+    ["space", " "],
+    ["carriage return", "\r"],
+] as const) {
+    test(`branch preflight preserves a trailing ${ending} in Git paths`, async (t) => {
+        if (process.platform === "win32") {
+            return t.skip("these endings are not ordinary directory names on Windows");
+        }
+
+        const checkout = join(root, `checkout ${ending}${suffix}`);
+        // Git itself treats a carriage return at the end of a gitfile path as part of the newline.
+        const gitDir = join(root, `separate git dir ${ending} `);
+
+        git(root, "clone", "-q", "--separate-git-dir", gitDir, upstream, checkout);
+        git(checkout, "switch", "-qc", "next");
+        writeFileSync(join(checkout, "a.txt"), "next\n");
+        git(checkout, "commit", "-qam", "next");
+        git(checkout, "switch", "-q", "main");
+        git(checkout, "config", "filter.unused.required", "false");
+        await switchBranch(checkout, { name: "next" });
+        assert.equal(readFileSync(join(checkout, "a.txt"), "utf8"), "next\n");
+    });
+}
 
 test("switching from the app changes the branch, tells Pi, and shows in the view", async () => {
     const id = await newSession(app, repo);

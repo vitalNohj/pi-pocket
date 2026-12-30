@@ -403,11 +403,9 @@ test(
             "it on the canvas",
             `return JSON.stringify(document.querySelector(".dsn-picker .dsn-version-tag")?.textContent === "v4")`,
         );
-        assert.match(
-            await inPage<string>(
-                `return JSON.stringify(document.querySelector(".dsn-version.on").textContent)`,
-            ),
-            /from v1/,
+        await waitFor(
+            "the restored version's source",
+            `return JSON.stringify(document.querySelector(".dsn-version.on")?.textContent?.includes("from v1") === true)`,
         );
         assert.match(await frameSrc(), /\/landing\/4$/);
     },

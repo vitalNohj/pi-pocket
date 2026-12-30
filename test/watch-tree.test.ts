@@ -3,8 +3,10 @@
 import { cleanUp, root, until } from "./helpers.ts";
 import { noDirectoryWatch } from "./directory-watch.ts";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import {
     chmodSync,
+    type FSWatcher,
     mkdirSync,
     readFileSync,
     renameSync,
@@ -20,6 +22,41 @@ import { watchTree } from "../src/server/reload.ts";
 after(cleanUp);
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 600));
+
+test("a replacement directory watcher reports an error without throwing", async (t) => {
+    if (process.platform !== "linux") {
+        return t.skip("only Linux replaces a watcher after an inode change");
+    }
+
+    const directory = join(root, "replacement-watch");
+    const file = join(directory, "module.js");
+
+    mkdirSync(directory);
+    writeFileSync(file, "before");
+    const watchers: FSWatcher[] = [];
+    const warnings: string[] = [];
+    const stop = watchTree(
+        directory,
+        () => {},
+        (message) => warnings.push(message),
+        (_path, change) => {
+            const watcher = Object.assign(new EventEmitter(), { close() {} }) as FSWatcher;
+
+            watcher.on("change", change);
+            watchers.push(watcher);
+
+            return watcher;
+        },
+    );
+
+    t.after(stop);
+    writeFileSync(`${file}.tmp`, "after");
+    renameSync(`${file}.tmp`, file);
+    watchers[0]!.emit("change", "rename", "module.js");
+    await until(() => watchers.length === 2, "the replacement watcher");
+    assert.doesNotThrow(() => watchers[1]!.emit("error", new Error("watcher failed")));
+    assert.match(warnings[0]!, /watcher failed/);
+});
 
 test("a watched tree tells of added, written, and removed files, and not of reads or new attributes", async (t) => {
     if (noDirectoryWatch) {

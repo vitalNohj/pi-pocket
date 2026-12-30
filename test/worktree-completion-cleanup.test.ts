@@ -2891,10 +2891,30 @@ test("Released worker history filters non-visible content, enforces reset/omit/r
 
     await setProvider("faux");
     const matchingPage = await app.linkedSessions.readHistory(lead.id, { to: worker.address });
+    const matchingText = matchingPage.items.map((item) => item.text).join("\n");
 
     assert.equal(matchingPage.status, "ok");
-    assert.ok(matchingPage.items.length > 0);
-    assert.equal(matchingPage.providerWithheld, undefined);
+    assert.match(matchingText, /MIXED_ASSISTANT_TURN/);
+    assert.match(matchingText, /VISIBLE_ASSISTANT_TEXT/);
+    // The directly appended inputs have no recorded answer, even with a matching recipient.
+    assert.doesNotMatch(matchingText, /VISIBLE_USER_LINE|REPLACED_VISIBLE_TEXT|LONG_START_/);
+    assert.equal(matchingPage.providerWithheld, true);
+
+    const verifiedWorker = await startFinishedWorker(app, lead.id, "Verified Worker", "b2-flt-w2");
+
+    await app.linkedSessions.accept(lead.id, { to: verifiedWorker.address }, "b2-flt-acc2");
+    await waitReleased(app, verifiedWorker.session, "verified worker released");
+
+    const verifiedPage = await app.linkedSessions.readHistory(lead.id, {
+        to: verifiedWorker.address,
+    });
+    const verifiedText = verifiedPage.items.map((item) => item.text).join("\n");
+
+    assert.equal(verifiedPage.status, "ok");
+    assert.match(verifiedText, /complete Verified Worker/);
+    assert.match(verifiedText, /Worker ok\./);
+    assert.equal(verifiedPage.more, false);
+    assert.equal(verifiedPage.providerWithheld, undefined);
 });
 
 test("delay extension during isolation rearms completion timer after in-flight clears without rearming cancelled handoffs", async (t) => {

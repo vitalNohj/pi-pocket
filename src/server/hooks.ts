@@ -42,6 +42,10 @@ export const PAYLOAD_CLOSE = "</webhook-payload>";
 /** What a hook shows its people: its address, and a signed hook's secret, to give GitHub. */
 export type HookView = Omit<Hook, "secret"> & { path: string; secret?: string };
 
+export function rotateHookSecret(hook: Hook): void {
+    hook.secret = randomBytes(24).toString("base64url");
+}
+
 /** A post as it came: what the server read of it. */
 export type Post = {
     secret?: string;
@@ -494,7 +498,11 @@ export class Hooks {
         return this.view(hook);
     }
 
-    async update(user: User, id: string, instructions: unknown): Promise<HookView> {
+    async update(
+        user: User,
+        id: string,
+        instructions: unknown,
+    ): Promise<HookView & { secretRotated?: true }> {
         if (typeof instructions !== "string") {
             throw new HttpError(400, "instructions must be a string.");
         }
@@ -518,7 +526,7 @@ export class Hooks {
         // renewed first (`requireDriver`), before the change is saved.
         await this.#app.requireDriver(found.target as unknown as ConversationId, user);
 
-        const hook = await this.#app.harness.commit(async (tx) => {
+        const { hook, ownerChanged } = await this.#app.harness.commit(async (tx) => {
             const { items } = await tx.doc(HooksDoc);
             const item = Object.hasOwn(items, id) ? items[id] : undefined;
 
@@ -532,20 +540,25 @@ export class Hooks {
 
             // What Pi is told now is theirs: its posts go as their work, with their checks and spend limit, as a
             // schedule's edit makes it its editor's (`schedules.ts`). So it counts toward their webhooks.
-            if (
-                item.by !== user.id &&
-                Object.values(items).filter((each) => each.by === user.id).length >= MAX_HOOKS
-            ) {
-                throw new HttpError(409, `A person can have ${MAX_HOOKS} webhooks at most.`);
+            const ownerChanged = item.by !== user.id;
+
+            if (ownerChanged) {
+                if (
+                    Object.values(items).filter((each) => each.by === user.id).length >= MAX_HOOKS
+                ) {
+                    throw new HttpError(409, `A person can have ${MAX_HOOKS} webhooks at most.`);
+                }
+
+                item.by = user.id;
+                rotateHookSecret(item);
             }
 
             item.instructions = text;
-            item.by = user.id;
 
-            return { ...item };
+            return { hook: { ...item }, ownerChanged };
         }, context);
 
-        return this.view(hook);
+        return { ...this.view(hook), ...(ownerChanged ? { secretRotated: true } : {}) };
     }
 
     /** A new secret for a hook whose address or secret got out: the old one lets nothing in from now on. */
@@ -559,7 +572,7 @@ export class Hooks {
                 throw new HttpError(404, "No such webhook");
             }
 
-            item.secret = randomBytes(24).toString("base64url");
+            rotateHookSecret(item);
 
             return { ...item };
         }, context);
@@ -730,21 +743,35 @@ export class Hooks {
         // GitHub's event names are short: a longer one is not GitHub's, and does not get to fill the tag.
         const what = event === undefined ? "" : `GitHub ${attribute(event).slice(0, 60)}`;
         const { sent } = await app.inbox
-            .deliver(target, {
-                by: person.id,
-                via: `webhook ${label(hook.name)}`,
-                instructions: hook.instructions,
-                tag: PAYLOAD_TAG,
-                ...(what === "" ? {} : { attributes: { event: what } }),
-                // Raw: the inbox makes it safe between the tags and cuts it. A post that says how it lands carries its
-                // words alone, so the sender's envelope does not reach the session.
-                payload:
-                    (asked.mode === undefined ? undefined : askedText(content)) ??
-                    payloadRaw(content),
-                key,
-                ...(asked.mode === undefined ? {} : { mode: asked.mode }),
-                limit: { bucket: `hook:${hook.id}`, perHour: POSTS_PER_HOUR },
-            })
+            .deliver(
+                target,
+                {
+                    by: person.id,
+                    via: `webhook ${label(hook.name)}`,
+                    instructions: hook.instructions,
+                    tag: PAYLOAD_TAG,
+                    ...(what === "" ? {} : { attributes: { event: what } }),
+                    // Raw: the inbox makes it safe between the tags and cuts it. A post that says how it lands carries its
+                    // words alone, so the sender's envelope does not reach the session.
+                    payload:
+                        (asked.mode === undefined ? undefined : askedText(content)) ??
+                        payloadRaw(content),
+                    key,
+                    ...(asked.mode === undefined ? {} : { mode: asked.mode }),
+                    limit: { bucket: `hook:${hook.id}`, perHour: POSTS_PER_HOUR },
+                },
+                undefined,
+                async (tx) => {
+                    // The owner or secret can change while GitHub checks writers or while the inbox waits to admit the post.
+                    const current = (await tx.doc(HooksDoc)).items[hook.id];
+
+                    if (current?.by !== hook.by || current.secret !== hook.secret) {
+                        throw new HttpError(404, "Not found");
+                    }
+
+                    delete current.reconnectAfterHandover;
+                },
+            )
             .catch((error: unknown) => {
                 // A webhook's own words for its limit, as before the inbox: a sender may match them.
                 if (error instanceof HttpError && error.status === 429) {

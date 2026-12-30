@@ -25,6 +25,7 @@ import {
     entryText,
     isCompactionPrompt,
     recallSession,
+    recordAnswer,
     toolResultTurn,
     userTurn,
 } from "./recall-helpers.ts";
@@ -39,7 +40,13 @@ import {
     fauxThinking,
     fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { type ConversationId, type EntryId, ToolResultEntry } from "@earendil-works/pi-durable";
+import {
+    type ConversationId,
+    type Cursor,
+    type EntryId,
+    type SubmissionQuery,
+    ToolResultEntry,
+} from "@earendil-works/pi-durable";
 import {
     CompactionAnchorsDoc,
     MemoryDoc,
@@ -727,6 +734,514 @@ test("pre-match secret redaction prevents prefix-search oracle and never returns
     assert.ok(secretArgRead.text.includes("[arg-secret]"), secretArgRead.text);
 });
 
+test("recall only returns inputs with a recorded provider when cross-provider recall is off", async () => {
+    const { app, id } = await recallSession(openApps, "recall-input-provenance");
+    const [unanswered] = await appendTurns(app, id, [userTurn("PROVENANCE_UNANSWERED")]);
+
+    // A later run on this provider does not supply provenance for the unpaired input.
+    await say(app, id, "PROVENANCE_ANSWERED");
+    const answered = Number(
+        (await allRawEntries(app, id)).find(
+            (entry) => entry.kind === "pi.user" && entryText(entry).includes("PROVENANCE_ANSWERED"),
+        )!.id,
+    );
+
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: false });
+    const search = () =>
+        app.transcriptRecall.search(
+            id,
+            { query: "PROVENANCE_", role: "user" },
+            { turnKey: "input-provenance" },
+        );
+    const read = (entryId: number) =>
+        app.transcriptRecall.read(
+            id,
+            { entryId, before: 1, after: 0 },
+            { turnKey: "input-provenance" },
+        );
+
+    assert.deepEqual(
+        (await search()).details.hits.map((hit) => hit.entryId),
+        [answered],
+    );
+    assert.equal((await read(unanswered!)).details.entries.length, 0);
+    const kept = await read(answered);
+
+    assert.match(kept.text, /PROVENANCE_ANSWERED/);
+    assert.doesNotMatch(kept.text, /PROVENANCE_UNANSWERED/);
+
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: true });
+    assert.match((await read(unanswered!)).text, /PROVENANCE_UNANSWERED/);
+    assert.deepEqual(
+        (await search()).details.hits.map((hit) => hit.entryId),
+        [answered, unanswered],
+    );
+});
+
+test("a permissive recall read bounds attribution and rechecks the policy", async (t) => {
+    const { app, id } = await recallSession(openApps, "recall-input-page");
+    const [older, recent] = await app.harness.commit(async (tx) => {
+        const inputs: EntryId[] = [];
+
+        for (let i = 0; i < 70; i++) {
+            inputs.push(
+                (await tx.appendEntry(id, userTurn(i === 69 ? "RECENT_INPUT" : "OLDER_INPUT"))).id,
+            );
+        }
+
+        const answer = await tx.appendEntry(id, assistantTurn("Completed on this provider"));
+
+        await recordAnswer(app, tx, id, answer.id, ...inputs);
+
+        return [Number(inputs[0]), Number(inputs.at(-1))] as const;
+    }, context);
+    const storage = app.durableStorage()!;
+    const actualScan = storage.scanSubmissions.bind(storage);
+    const scan = t.mock.method(storage, "scanSubmissions");
+    const read = (entryId: number, turnKey: string) =>
+        app.transcriptRecall.read(id, { entryId, before: 0, after: 0 }, { turnKey });
+
+    assert.match((await read(recent, "first-page-open")).text, /RECENT_INPUT/);
+    assert.equal(scan.mock.callCount(), 1, "a recorded answer on the first page is enough");
+    scan.mock.resetCalls();
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: false });
+    assert.match((await read(recent, "first-page-closed")).text, /RECENT_INPUT/);
+    assert.equal(scan.mock.callCount(), 0, "reuse the recorded answer, not the earlier setting");
+
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: true });
+    assert.match((await read(older, "older-open")).text, /OLDER_INPUT/);
+    assert.equal(scan.mock.callCount(), 1, "permissive reads must not scan a second page");
+
+    app.transcriptRecall.onDisabled();
+    scan.mock.mockImplementationOnce(async (...args: Parameters<typeof actualScan>) => {
+        app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, {
+            crossProviderRecall: false,
+        });
+
+        return actualScan(...args);
+    });
+    const tightened = await read(older, "older-tightened");
+
+    assert.deepEqual(tightened.details.entries, []);
+    assert.equal(tightened.details.providerAttributionIncomplete, true);
+    assert.doesNotMatch(tightened.text, /OLDER_INPUT/);
+    assert.match((await read(older, "older-verified")).text, /OLDER_INPUT/);
+});
+
+test("recall retries input attribution past 10,000 newer submissions without returning unverified text", async (t) => {
+    const { app, id } = await recallSession(openApps, "recall-input-beyond-scan");
+    const input = await app.harness.commit(async (tx) => {
+        const padding = await tx.appendEntry(id, assistantTurn("x".repeat(16_000)));
+        const older = await tx.appendEntry(id, assistantTurn("OLDER_VERIFIED_ASSISTANT"));
+        const same = await tx.appendEntry(id, userTurn("DEEP_SAME_PROVIDER"));
+        const other = await tx.appendEntry(id, userTurn("DEEP_OTHER_PROVIDER"));
+        const unanswered = await tx.appendEntry(id, userTurn("DEEP_UNANSWERED"));
+        const sameAnswer = await tx.appendEntry(id, assistantTurn("Same provider answer"));
+        const otherAnswer = await tx.appendEntry(
+            id,
+            assistantTurn("Other provider answer", { provider: "faux-other" }),
+        );
+        const filler = await tx.appendEntry(id, userTurn("Newer input"));
+
+        await recordAnswer(app, tx, id, sameAnswer.id, same.id);
+        await recordAnswer(app, tx, id, otherAnswer.id, other.id);
+        await recordAnswer(app, tx, id, sameAnswer.id, filler.id);
+
+        return {
+            padding: Number(padding.id),
+            older: Number(older.id),
+            same: Number(same.id),
+            other: Number(other.id),
+            unanswered: Number(unanswered.id),
+        };
+    }, context);
+    const storage = app.durableStorage()!;
+    const query = { conversationId: id, status: "done", order: "descending" } as const;
+    const [filler, ...answers] = (await storage.scanSubmissions(query, 10, undefined, context))
+        .items;
+    const backlog = 10_001;
+    const total = backlog + answers.length;
+    const scan = t.mock.method(
+        storage,
+        "scanSubmissions",
+        async (filter: SubmissionQuery, limit: number, cursor: Cursor | undefined) => {
+            assert.deepEqual(filter, query);
+            const start = Number(cursor?.offset ?? 0);
+            const end = Math.min(total, start + limit);
+            const items = Array.from({ length: end - start }, (_, at) => {
+                const index = start + at;
+
+                return index < backlog ? filler! : answers[index - backlog]!;
+            });
+
+            return end < total ? { items, next: { offset: end } } : { items };
+        },
+    );
+
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: false });
+
+    const read = (entryId: number, suffix: string) =>
+        app.transcriptRecall.read(
+            id,
+            { entryId, before: 0, after: 0 },
+            { turnKey: `deep-${suffix}` },
+        );
+
+    const assertPending = (first: Awaited<ReturnType<typeof read>>, hidden: RegExp) => {
+        assert.equal(first.details.incomplete, true);
+        assert.deepEqual(first.details.entries, []);
+        assert.match(first.text, /attribution is incomplete.*retry/i);
+        assert.doesNotMatch(first.text, hidden);
+    };
+
+    assertPending(await read(input.same, "same-first"), /DEEP_SAME_PROVIDER/);
+    assert.equal(
+        scan.mock.calls.map(({ arguments: [, limit] }) => limit).reduce((a, b) => a + b, 0),
+        10_000,
+    );
+    // A different input starts at the head, not at the previous input's saved position.
+    scan.mock.resetCalls();
+    assertPending(await read(input.other, "other-first"), /DEEP_OTHER_PROVIDER/);
+    assert.equal(scan.mock.calls[0]?.arguments[2], undefined);
+    scan.mock.resetCalls();
+    assert.match((await read(input.same, "same-retry")).text, /DEEP_SAME_PROVIDER/);
+    assert.deepEqual(scan.mock.calls[0]?.arguments[2], { offset: 10_000 });
+    const other = await read(input.other, "other-retry");
+
+    assert.equal(other.details.incomplete, undefined);
+    assert.deepEqual(other.details.entries, []);
+    assert.doesNotMatch(other.text, /DEEP_OTHER_PROVIDER|retry/i);
+    assertPending(await read(input.unanswered, "no-answer-first"), /DEEP_UNANSWERED/);
+    const unanswered = await read(input.unanswered, "no-answer-retry");
+
+    assert.equal(unanswered.details.incomplete, undefined);
+    assert.deepEqual(unanswered.details.entries, []);
+    assert.doesNotMatch(unanswered.text, /DEEP_UNANSWERED|retry/i);
+
+    app.transcriptRecall.onDisabled();
+    const args = {
+        query: "DEEP_SAME_PROVIDER",
+        role: "user",
+        beforeEntryId: input.same + 1,
+    } as const;
+    const firstSearch = await app.transcriptRecall.search(id, args, {
+        turnKey: "deep-search-first",
+    });
+
+    assert.deepEqual(firstSearch.details.hits, []);
+    assert.match(firstSearch.text, /attribution is incomplete.*retry/i);
+    assert.equal(firstSearch.details.providerAttributionIncomplete, true);
+    assert.equal(firstSearch.details.nextBeforeEntryId, undefined);
+    const retriedSearch = await app.transcriptRecall.search(
+        id,
+        { ...args, snapshotEntryId: firstSearch.details.snapshotEntryId! },
+        { turnKey: "deep-search-retry" },
+    );
+
+    assert.deepEqual(
+        retriedSearch.details.hits.map((hit) => hit.entryId),
+        [input.same],
+    );
+
+    const verified = await app.transcriptRecall.search(
+        id,
+        { query: "OLDER_VERIFIED_ASSISTANT", beforeEntryId: input.unanswered + 1 },
+        { turnKey: "deep-search-older-verified" },
+    );
+
+    assert.deepEqual(
+        verified.details.hits.map((hit) => hit.entryId),
+        [input.older],
+    );
+    assert.equal(verified.details.providerAttributionIncomplete, true);
+    assert.match(verified.text, /retry with transcript_read/i);
+    assert.doesNotMatch(verified.text, /DEEP_(SAME_PROVIDER|OTHER_PROVIDER|UNANSWERED)/);
+
+    app.transcriptRecall.onDisabled();
+    const broad = (suffix: string) =>
+        app.transcriptRecall.search(
+            id,
+            { query: "DEEP_SAME_PROVIDER", beforeEntryId: input.other + 1, role: "user" },
+            { turnKey: `deep-broad-${suffix}` },
+        );
+    const retryHint = (entryId: number) => `transcript_read({ entryId: ${String(entryId)},`;
+    const beforeRetry = await broad("first");
+
+    assert.ok(beforeRetry.text.includes(retryHint(input.other)));
+    assert.equal((await read(input.other, "verify-newer")).details.entries.length, 0);
+    // Calls themselves can append to history. Unrelated entries must not lose verified attribution.
+    await appendTurns(app, id, [assistantTurn("Unrelated entry from a later call")]);
+    const afterRetry = await broad("after-newer");
+
+    assert.ok(afterRetry.text.includes(retryHint(input.same)), afterRetry.text);
+    assert.ok(!afterRetry.text.includes(retryHint(input.other)), afterRetry.text);
+    assert.match((await read(input.same, "verify-older")).text, /DEEP_SAME_PROVIDER/);
+    assert.deepEqual(
+        (await broad("final")).details.hits.map((hit) => hit.entryId),
+        [input.same],
+    );
+
+    app.transcriptRecall.onDisabled();
+    const searchArgs = { query: "OLDER_VERIFIED_ASSISTANT", beforeEntryId: input.unanswered + 1 };
+    const wide = await app.transcriptRecall.search(id, searchArgs, { turnKey: "deep-wide" });
+    const budget = 28_000;
+    const available = wide.text.length - 25;
+    const turnKey = "deep-tight";
+    let used = 0;
+
+    app.transcriptRecall.onDisabled();
+
+    for (let page = 0; page < 4; page++) {
+        const result = await app.transcriptRecall.read(
+            id,
+            {
+                entryId: input.padding,
+                before: 0,
+                after: 0,
+                maxChars: Math.min(8_000, budget - available - used),
+            },
+            { turnKey },
+        );
+
+        used += result.text.length;
+    }
+
+    const remaining = budget - used;
+
+    assert.ok(remaining >= available && remaining <= available + 10);
+    const tight = await app.transcriptRecall.search(id, searchArgs, { turnKey });
+
+    assert.deepEqual(
+        tight.details.hits.map((hit) => hit.entryId),
+        [input.older],
+    );
+    assert.equal(tight.details.providerAttributionIncomplete, true);
+    assert.equal(tight.details.retryAttributionEntryId, input.unanswered);
+    assert.ok(tight.text.length <= remaining);
+});
+
+test("recall rechecks a completed attribution miss when that input receives an answer", async () => {
+    const { app, id } = await recallSession(openApps, "recall-input-answered-later");
+
+    await say(app, id, "Start the session.");
+    const input = await app.harness.commit(
+        async (tx) => (await tx.appendEntry(id, userTurn("ANSWERED_LATER"))).id,
+        context,
+    );
+
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: false });
+    const read = (turnKey: string) =>
+        app.transcriptRecall.read(id, { entryId: Number(input), before: 0, after: 0 }, { turnKey });
+
+    const missing = await read("attribution-before-answer");
+
+    assert.equal(missing.details.incomplete, undefined);
+    assert.deepEqual(missing.details.entries, []);
+    await app.harness.commit(async (tx) => {
+        const answer = await tx.appendEntry(id, assistantTurn("Finished on this provider"));
+
+        await recordAnswer(app, tx, id, answer.id, input);
+    }, context);
+    assert.match((await read("attribution-after-answer")).text, /ANSWERED_LATER/);
+});
+
+for (const changed of [
+    "another session",
+    "this input",
+    "this input with an evicted revision",
+] as const) {
+    test(`deep recall attribution handles an answer for ${changed} during the scan`, async (t) => {
+        const { app, id } = await recallSession(
+            openApps,
+            `recall-scan-race-${changed.replaceAll(" ", "-")}`,
+        );
+
+        await say(app, id, "Start the session.");
+        const other = await newSession(app);
+        const input = await app.harness.commit(
+            async (tx) => (await tx.appendEntry(id, userTurn("DEEP_RACING_INPUT"))).id,
+            context,
+        );
+        const answer = () =>
+            app.harness.commit(async (tx) => {
+                const result = await tx.appendEntry(id, assistantTurn("Answer in this provider"));
+
+                await recordAnswer(app, tx, id, result.id, input);
+            }, context);
+        const unrelated = changed === "another session";
+
+        if (unrelated) {
+            await answer();
+        }
+
+        const storage = app.durableStorage()!;
+        const actualScan = storage.scanSubmissions.bind(storage);
+        const query = { conversationId: id, status: "done", order: "descending" } as const;
+        const snapshot = await actualScan(query, 10, undefined, context);
+        const filler = snapshot.items.find(
+            (item) => item.type === "input" && item.entry !== input,
+        )!;
+        const backlog = 10_000;
+        let committed = false;
+        const scan = t.mock.method(
+            storage,
+            "scanSubmissions",
+            async (filter: SubmissionQuery, limit: number, cursor: Cursor | undefined) => {
+                assert.deepEqual(filter, query);
+                const start = Number(cursor?.offset ?? 0);
+
+                if (!committed) {
+                    committed = true;
+
+                    if (!unrelated) {
+                        await answer();
+                    }
+
+                    if (changed !== "this input") {
+                        await app.harness.commit(async (tx) => {
+                            const inputs: EntryId[] = [];
+                            const count = unrelated ? 1 : 257;
+
+                            for (let i = 0; i < count; i++) {
+                                inputs.push(
+                                    (await tx.appendEntry(other, userTurn("Other input"))).id,
+                                );
+                            }
+
+                            const result = await tx.appendEntry(
+                                other,
+                                assistantTurn("Other answer"),
+                            );
+
+                            await recordAnswer(app, tx, other, result.id, ...inputs);
+                        }, context);
+                    }
+                } else if (!unrelated && cursor === undefined) {
+                    // A new scan sees the committed answer; a stale cursor skips it.
+                    return actualScan(filter, limit, cursor, context);
+                }
+
+                if (start === backlog) {
+                    return snapshot;
+                }
+
+                assert.ok(start + limit <= backlog);
+
+                return {
+                    items: Array.from({ length: limit }, () => filler),
+                    next: { offset: start + limit },
+                };
+            },
+        );
+
+        app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, {
+            crossProviderRecall: false,
+        });
+        const read = (turnKey: string) =>
+            app.transcriptRecall.read(
+                id,
+                { entryId: Number(input), before: 0, after: 0 },
+                { turnKey },
+            );
+        const first = await read("scan-race-first");
+
+        assert.deepEqual(first.details.entries, []);
+        assert.equal(first.details.providerAttributionIncomplete, true);
+        const firstCalls = scan.mock.callCount();
+        const next = await read("scan-race-retry");
+
+        assert.equal(
+            scan.mock.calls[firstCalls]!.arguments[2]?.offset,
+            unrelated ? backlog : undefined,
+        );
+        assert.match(next.text, /DEEP_RACING_INPUT/);
+    });
+}
+
+test("an assistant-only recall search skips submission scans for effective user entries", async (t) => {
+    const { app, id } = await recallSession(openApps, "recall-search-role-before-attribution");
+
+    await say(app, id, "Start the session.");
+    const expected = await app.harness.commit(async (tx) => {
+        for (let i = 0; i < 16; i++) {
+            await tx.appendEntry(id, userTurn("ROLE_MATCH old input"));
+        }
+
+        const assistant = await tx.appendEntry(id, assistantTurn("ROLE_MATCH answer"));
+        const changesToUser = await tx.appendEntry(id, assistantTurn("ROLE_MATCH becomes user"));
+        const changesToAssistant = await tx.appendEntry(
+            id,
+            userTurn("ROLE_MATCH becomes assistant"),
+        );
+
+        await tx.appendEntry(id, {
+            kind: FROM_PI_ENTRY,
+            data: {},
+            edits: [
+                {
+                    target: changesToUser.id,
+                    action: "replace",
+                    messages: userTurn("ROLE_MATCH user edit").model!,
+                },
+                {
+                    target: changesToAssistant.id,
+                    action: "replace",
+                    messages: assistantTurn("ROLE_MATCH assistant edit").model!,
+                },
+            ],
+        });
+
+        return [Number(changesToAssistant.id), Number(assistant.id)];
+    }, context);
+
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: false });
+    const scan = t.mock.method(app.durableStorage()!, "scanSubmissions");
+    const found = await app.transcriptRecall.search(id, { query: "ROLE_MATCH", role: "assistant" });
+
+    assert.deepEqual(
+        found.details.hits.map((hit) => hit.entryId),
+        expected,
+    );
+    assert.equal(scan.mock.callCount(), 0);
+});
+
+test("a provider answer committed after a read captures its tail is available on the next read", async (t) => {
+    const { app, id } = await recallSession(openApps, "recall-answer-after-snapshot");
+
+    await say(app, id, "Start the session.");
+    const input = await app.harness.commit(
+        async (tx) => (await tx.appendEntry(id, userTurn("ANSWERS_AFTER_TAIL"))).id,
+        context,
+    );
+    const actualState = app.agentState.bind(app);
+    let answered = false;
+
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: false });
+    t.mock.method(app, "agentState", async (target: typeof id) => {
+        if (target === id && !answered) {
+            answered = true;
+            await app.harness.commit(async (tx) => {
+                const answer = await tx.appendEntry(id, assistantTurn("Verified on this provider"));
+
+                await recordAnswer(app, tx, id, answer.id, input);
+            }, context);
+        }
+
+        return actualState(target);
+    });
+    const read = (turnKey: string) =>
+        app.transcriptRecall.read(id, { entryId: Number(input), before: 0, after: 0 }, { turnKey });
+    const first = await read("answer-after-snapshot");
+
+    assert.equal(answered, true);
+    assert.deepEqual(
+        first.details.entries,
+        [],
+        "the captured snapshot does not include the answer",
+    );
+    assert.match((await read("answer-in-snapshot")).text, /ANSWERS_AFTER_TAIL/);
+});
+
 test("with crossProviderRecall turned off, a provider switch withholds earlier-provider turns until it is on again", async () => {
     const fauxA = fauxProvider({
         provider: "faux",
@@ -855,18 +1370,16 @@ test("with crossProviderRecall turned off, a provider switch withholds earlier-p
 
     const assistantOf = (provider: string, text: string) =>
         assistantTurn(text, { provider, model: "m" }).model![0]!;
-    let replacedAssistantId = 0;
-
-    await app.harness.commit(async (tx) => {
-        replacedAssistantId = Number(
-            (
-                await tx.appendEntry(
-                    id,
-                    assistantTurn("beta answer", { provider: "faux-b", model: "m" }),
-                )
-            ).id,
+    const replacedAssistantId = await app.harness.commit(async (tx) => {
+        const input = await tx.appendEntry(id, userTurn("REPLACE_GUARD_FACT"));
+        const answer = await tx.appendEntry(
+            id,
+            assistantTurn("beta answer", { provider: "faux-b", model: "m" }),
         );
-        await tx.appendEntry(id, userTurn("REPLACE_GUARD_FACT"));
+
+        await recordAnswer(app, tx, id, answer.id, input.id);
+
+        return answer.id;
     }, context);
 
     const beforeReplace = await app.transcriptRecall.search(
@@ -883,7 +1396,7 @@ test("with crossProviderRecall turned off, a provider switch withholds earlier-p
             data: {},
             edits: [
                 {
-                    target: replacedAssistantId as unknown as EntryId,
+                    target: replacedAssistantId,
                     action: "replace",
                     messages: [assistantOf("faux", "alpha answer")],
                 },
@@ -924,11 +1437,17 @@ test("with crossProviderRecall turned off, a provider switch withholds earlier-p
     });
     await say(app, tailId, "tail session seed");
 
-    const [, tailFactId, placeholderId] = await appendTurns(app, tailId, [
-        assistantTurn("beta again", { provider: "faux-b" }),
-        userTurn("TAIL_GUARD_FACT"),
-        userTurn("TAIL_PLACEHOLDER"),
-    ]);
+    const [tailFactId, tailAnswerId] = await app.harness.commit(async (tx) => {
+        const input = await tx.appendEntry(tailId, userTurn("TAIL_GUARD_FACT"));
+        const answer = await tx.appendEntry(
+            tailId,
+            assistantTurn("beta again", { provider: "faux-b" }),
+        );
+
+        await recordAnswer(app, tx, tailId, answer.id, input.id);
+
+        return [Number(input.id), answer.id] as const;
+    }, context);
     const tailBefore = await app.transcriptRecall.search(
         tailId,
         { query: "TAIL_GUARD_FACT" },
@@ -942,7 +1461,7 @@ test("with crossProviderRecall turned off, a provider switch withholds earlier-p
             data: {},
             edits: [
                 {
-                    target: placeholderId as unknown as EntryId,
+                    target: tailAnswerId,
                     action: "replace",
                     messages: [assistantOf("faux", "alpha tail answer")],
                 },

@@ -1388,9 +1388,12 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                             ? " Scan limit reached on this page; pass the next cursor to scan older turns."
                             : "";
                     const providerNote =
-                        page.providerWithheld === true
+                        (page.providerWithheld === true
                             ? " Note: some turns recorded under another model provider were withheld."
-                            : "";
+                            : "") +
+                        (page.providerAttributionIncomplete === true
+                            ? " Provider attribution is incomplete. Retry with the next cursor to continue verification."
+                            : "");
                     const details: { [key: string]: JsonValue } = {
                         history: true,
                         status: "ok",
@@ -1402,6 +1405,9 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                         ...(page.nextFrom === undefined ? {} : { nextFrom: page.nextFrom }),
                         ...(page.scanTruncated === true ? { scanTruncated: true } : {}),
                         ...(page.providerWithheld === true ? { providerWithheld: true } : {}),
+                        ...(page.providerAttributionIncomplete === true
+                            ? { providerAttributionIncomplete: true }
+                            : {}),
                     };
 
                     if (page.items.length === 0) {

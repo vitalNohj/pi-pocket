@@ -787,6 +787,30 @@ test("a long paste is never lost without notice", real, async () => {
     });
 });
 
+test(
+    "literal paste labels do not break an intact pasting and history highlights each offset once",
+    real,
+    async () => {
+        await withComposer(async (page) => {
+            const actual = JSON.parse(
+                await page.evaluate(`
+            const { brokenPastes } = await import("/composer-drafts.js");
+            const { wordHits } = await import("/composer.js");
+            const pastes = { 1: "line\\n".repeat(30) };
+
+            return JSON.stringify([
+                brokenPastes("The label Pasted text #1 means [Pasted text #1 · 30 lines]", pastes),
+                brokenPastes("[Pasted text #1 · 30 lines", pastes),
+                wordHits("Ferry ferry", "ferry FER ferry"),
+            ]);
+        `),
+            );
+
+            assert.deepEqual(actual, [[], ["1"], [0, 1, 2, 3, 4, 6, 7, 8, 9, 10]]);
+        });
+    },
+);
+
 test("Ctrl+R searches what was sent and gives the draft back", real, async () => {
     await withComposer(async (page) => {
         await page.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
@@ -798,19 +822,54 @@ test("Ctrl+R searches what was sent and gives the draft back", real, async () =>
             remember("Check the ferry timetable import", scope);
             remember("Remember the keyboard focus", scope);
         `);
-        const value = async () =>
-            await page.evaluate(`return document.querySelector(".composer textarea").value`);
+        const draft = "Please check the ";
+        const value = () =>
+            page.evaluate(`return document.querySelector(".composer textarea")?.value ?? null`);
+        const focusBox = (expected?: string) =>
+            until(
+                async () =>
+                    (await page.evaluate(`
+                        const box = document.querySelector(".composer textarea");
+                        const expected = ${JSON.stringify(expected ?? null)};
 
-        await page.type({ selector: ".composer textarea" }, "Please check the ");
-        await page.press("Ctrl+r");
-        await until(async () => (await value()) === "", "the box empty for the search");
+                        if (!box || (expected !== null && box.value !== expected)) {
+                            return false;
+                        }
+
+                        box.focus();
+                        return box === document.activeElement;
+                    `)) === "true",
+                "the focused message box",
+            );
+
+        const startSearch = async () => {
+            await page.press("Ctrl+r");
+            assert.ok(
+                await page.waitFor({ text: "History · type to search · Esc for your draft" }),
+            );
+            await until(async () => (await value()) === "", "the box empty for the search");
+        };
+
+        await focusBox();
+        await page.type(undefined, draft);
+        // Without focus in the box, Ctrl+R reloads the page instead of searching history.
+        await focusBox(draft);
+        await startSearch();
         await page.type(undefined, "ferry", { append: true });
         assert.ok(await page.waitFor({ text: "Check the ferry timetable import" }));
 
         await page.press("Escape");
-        await until(async () => (await value()) === "Please check the ", "the draft back");
+        await until(
+            async () =>
+                (await page.evaluate(`
+                    const box = document.querySelector(".composer textarea");
 
-        await page.press("Ctrl+r");
+                    return box === document.activeElement && box?.value === ${JSON.stringify(draft)};
+                `)) === "true",
+            "the draft and focus back in the message box after Escape",
+        );
+
+        await startSearch();
         await page.type(undefined, "ferry", { append: true });
         await page.press("Enter");
         await until(
@@ -818,7 +877,7 @@ test("Ctrl+R searches what was sent and gives the draft back", real, async () =>
             "the message found",
         );
         await page.click({ selector: ".history-hint button" });
-        await until(async () => (await value()) === "Please check the ", "Back to draft");
+        await until(async () => (await value()) === draft, "Back to draft");
     });
 });
 

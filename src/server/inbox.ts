@@ -1,7 +1,7 @@
 /** The one path by which outside data (a webhook's post, a relay's message) reaches a session as a person's message. */
 import { createHash } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import type { ConversationId, Tx } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import { HttpError } from "./errors.ts";
 import { attribute, clip, defang } from "./fence.ts";
@@ -186,6 +186,7 @@ export class Inbox {
         target: ConversationId,
         delivery: InboxDelivery,
         checkCurrent?: () => void,
+        checkPolicy?: (tx: Tx) => Promise<void>,
     ): Promise<{ sent: boolean }> {
         checkCurrent?.();
         check(delivery);
@@ -247,6 +248,7 @@ export class Inbox {
                 undefined,
                 true,
                 checkCurrent,
+                checkPolicy,
             );
         } catch (error) {
             // A message that did not go gives its place in the hour back.

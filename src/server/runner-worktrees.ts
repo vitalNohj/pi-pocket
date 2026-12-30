@@ -234,7 +234,7 @@ export async function createRunnerWorktree(
             root,
             ["worktree", "add", "-b", worktree.branch, worktree.path, "HEAD"],
             "make the worktree",
-            { beforeRun: () => guard?.beforeGit?.() },
+            { beforeRun: () => guard?.beforeGit?.(), windows: access.path.sep === "\\" },
         );
     } catch (error) {
         if (error instanceof FilterRefusedError) {
@@ -251,7 +251,15 @@ export async function createRunnerWorktree(
         // Uncommitted changes to tracked files, as a commit object that changes nothing here; empty when there are none.
         // A changed file that a filter the repository names covers cannot be stored or put back without it.
         const changes = (
-            await gitRefusingRepoFilters(access.git, root, ["stash", "create"], "make the worktree")
+            await gitRefusingRepoFilters(
+                access.git,
+                root,
+                ["stash", "create"],
+                "make the worktree",
+                {
+                    windows: access.path.sep === "\\",
+                },
+            )
         ).trim();
 
         if (changes !== "") {
@@ -260,6 +268,7 @@ export async function createRunnerWorktree(
                 worktree.path,
                 ["stash", "apply", changes],
                 "make the worktree",
+                { windows: access.path.sep === "\\" },
             );
         }
 
@@ -371,7 +380,9 @@ export async function removeRunnerWorktree(
     await beforeRemove?.();
 
     try {
-        await removeWithoutRepoFilters(access.git, root, worktree.path, force, check);
+        await removeWithoutRepoFilters(access.git, root, worktree.path, force, check, {
+            windows: access.path.sep === "\\",
+        });
     } catch (error) {
         // What `check` refused, as it said it.
         if (!(error instanceof GitError)) {

@@ -973,6 +973,91 @@ test("clearing a Changes filter restores the file and its reading offset", real,
     await reach({ files: false, layers: 0 }, "back to the session");
 });
 
+test("Changes can read hidden lines after a temporary file read error", real, async () => {
+    const cwd = mkdtempSync(join(work, "retry-lines-"));
+    const path = join(cwd, "route.txt");
+    const contents = Array.from({ length: 30 }, (_, index) => `Station ${index + 1}`);
+
+    execFileSync("git", ["init", "-q"], { cwd });
+    writeFileSync(path, `${contents.join("\n")}\n`);
+    execFileSync("git", ["add", "route.txt"], { cwd });
+    execFileSync(
+        "git",
+        ["-c", "user.email=test@example.invalid", "-c", "user.name=Test", "commit", "-qm", "route"],
+        { cwd },
+    );
+    contents[14] = "Moved station";
+    writeFileSync(path, `${contents.join("\n")}\n`);
+    const id = await newSession(app, cwd);
+
+    await fresh();
+    await goTo(id);
+    await reach({ path: `/s/${id}` }, "the review session");
+    await page.evaluate(`
+        const read = window.fetch;
+        let failed = false;
+        window.fetch = (input, init) => {
+            if (!failed && input === "/api/c/${id}/view?path=route.txt") {
+                failed = true;
+                return Promise.resolve(Response.json({ error: "Temporary file error" }, { status: 503 }));
+            }
+            return read(input, init);
+        };
+        (await import("/files-panel.js")).setFilesOpen(true, "changes");
+    `);
+
+    const gap = '[data-path="route.txt"] .dv-gap:first-of-type button';
+
+    try {
+        await tap(gap);
+        assert.ok(await page.waitFor({ selector: gap }), "the gap still lets the reader retry");
+        await tap(gap);
+        assert.ok(await page.waitFor({ selector: '[data-path="route.txt"] .dv-go[data-n="2"]' }));
+    } finally {
+        await page.navigate(`${base}/`);
+    }
+});
+
+test("Background log resumes after a temporary output error", real, async () => {
+    const id = await newSession(app);
+
+    await fresh();
+    await goTo(id);
+    await reach({ path: `/s/${id}` }, "the job session");
+    await page.evaluate(`
+        const read = window.fetch;
+        const item = { id: 19, taskId: 7, command: "read stations", status: "running", startedAt: Date.now() };
+        let reads = 0;
+        window.fetch = (input, init) => {
+            if (input === "/api/c/${id}/background") {
+                return Promise.resolve(Response.json({ tasks: [item] }));
+            }
+            if (typeof input === "string" && input.startsWith("/api/c/${id}/background/19/output?")) {
+                reads++;
+                return Promise.resolve(reads === 1
+                    ? Response.json({ error: "Temporary output error" }, { status: 503 })
+                    : Response.json({ item: { ...item, status: "exited", code: 0, endedAt: Date.now() },
+                        text: "Station list recovered", to: 22, skipped: 0 }));
+            }
+            return read(input, init);
+        };
+        (await import("/store.js")).openSheet({
+            type: "background", job: { id: 7, conversationId: ${id} },
+        });
+    `);
+
+    try {
+        assert.ok(await page.waitFor({ text: "Temporary output error" }));
+        assert.ok(await page.waitFor({ text: "Station list recovered" }));
+        assert.doesNotMatch(
+            await page.evaluate("return document.body.textContent"),
+            /Temporary output error/,
+        );
+    } finally {
+        await page.navigate(`${base}/`);
+    }
+});
+
 test("Changes keeps the reading line on wrap, split and rotation", real, async () => {
     const cwd = mkdtempSync(join(work, "reflow-"));
     const text = "Follow the path from the dry dock to the old ferry landing. ".repeat(3);

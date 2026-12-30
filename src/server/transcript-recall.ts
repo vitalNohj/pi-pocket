@@ -32,6 +32,8 @@ import { defang } from "./fence.ts";
 export const TRANSCRIPT_RECALL_FILE = "transcript-recall.ts";
 export const TRANSCRIPT_RECALL_MODULE = "transcript-recall";
 export const TRANSCRIPT_RECALL_EXTENSION = "pocket-transcript-recall";
+export const PROVIDER_ATTRIBUTION_PENDING = Symbol("provider attribution pending");
+export type EntryProviderAttribution = string | undefined | typeof PROVIDER_ATTRIBUTION_PENDING;
 
 const RECALL_SCAN_PAGE_SIZE = 64;
 
@@ -103,6 +105,8 @@ type TranscriptSearchResult = {
         limitExceeded?: boolean;
         limitReason?: RecallControlLimitReason;
         providerWithheld?: boolean;
+        providerAttributionIncomplete?: true;
+        retryAttributionEntryId?: number;
         hits: Array<{
             entryId: number;
             role: RecallRole;
@@ -131,6 +135,7 @@ type TranscriptReadResult = {
         hasMore?: boolean;
         nextOffset?: number;
         incomplete?: boolean;
+        providerAttributionIncomplete?: true;
         indexedThrough?: number;
         limitExceeded?: boolean;
         limitReason?: RecallControlLimitReason;
@@ -173,6 +178,7 @@ type NormalizedEntry = {
     readonly clipReason?: string;
     readonly containedFencedExternalData: boolean;
     readonly providerAtTime?: string;
+    readonly providerAttributionIncomplete?: true;
 };
 
 type HeadMarkerScanResult = {
@@ -202,7 +208,7 @@ export type HistoryControls =
               entry: EntryRecord,
               messages: readonly Message[],
               fallbackProvider: string | undefined,
-          ) => string | undefined;
+          ) => Promise<EntryProviderAttribution>;
       }
     | { readonly status: "incomplete"; readonly retryable: boolean }
     | { readonly status: "limit_exceeded"; readonly reason: string }
@@ -253,13 +259,22 @@ const MAX_INDEXED_EDITS = 2_048;
 const MAX_INDEXED_PROVIDERS = 1_024;
 const MAX_INDEX_CACHE_CONVERSATIONS = 256;
 const MAX_NEIGHBOR_SEEK_ENTRIES = 256;
+const MAX_INPUT_SUBMISSIONS = 10_000;
+const MAX_INPUT_ATTRIBUTION_STATES = 256;
+const MAX_INPUT_ANSWER_REVISIONS = 256;
+
+type InputAttributionState =
+    | { readonly input: EntryId; readonly cursor: Cursor }
+    | { readonly input: EntryId; readonly answer: EntryId | undefined; readonly tail: number };
 const PERSIST_WATERMARK_DELTA = 64;
 const MAX_TOOL_ARG_VALUE_CHARS = 200;
 const MAX_TOOL_CALL_CHARS = 600;
 const MAX_META_VALUE_CHARS = 80;
 
+const PROVIDER_PENDING_MESSAGE =
+    "Provider attribution is incomplete. Retry to continue verification.";
 const PROVIDER_WITHHELD_MESSAGE =
-    "Entry unavailable: recorded under a different model provider while cross-provider recall is off. The owner can allow cross-provider recall in Menu → Extensions → Total Recall.";
+    "Entry unavailable: recorded under a different model provider, or its provider is unknown, while cross-provider recall is off. The owner can allow cross-provider recall in Menu → Extensions → Total Recall.";
 
 function yieldToEventLoop(): Promise<void> {
     return new Promise((resolve) => {
@@ -520,9 +535,9 @@ function effectiveEditMapAt(
 const EDITED_PROVIDER = "unknown (edited history)";
 
 /**
- * The provider an entry was recorded under: its own assistant provider, else the nearest assistant run's. A tool
- * result follows its call, so it takes the run before it; a user turn takes the run that answered it. A neighbor
- * replaced with an assistant message can change that, so such an entry gets `EDITED_PROVIDER` (withheld).
+ * Provider attribution for entries other than user inputs: use the recorded assistant provider or nearby run
+ * metadata. A tool result follows its call, so prefer the preceding run. An edited assistant can change that
+ * inference, so use `EDITED_PROVIDER` in that case (withheld).
  */
 function resolveEntryProvider(
     entry: EntryRecord,
@@ -773,6 +788,23 @@ function extractAssistantText(content: unknown, redactText: (s: string) => strin
     return parts.join("\n");
 }
 
+function recallMessageBody(
+    entry: EntryRecord,
+    message: Message,
+    redactText: (value: string) => string = (value) => value,
+): string | undefined {
+    if (message.role === "system" || !isCitableEntry(entry, message)) {
+        return undefined;
+    }
+
+    const body =
+        message.role === "assistant"
+            ? extractAssistantText(message.content, redactText)
+            : extractTextAndImages(message.content);
+
+    return message.role === "toolResult" || body.trim() !== "" ? body : undefined;
+}
+
 /** `lowerPos` in `text.toLowerCase()` as a position in `text`: lowercasing can change the length (`İ`). */
 function originalIndex(text: string, lower: string, lowerPos: number): number {
     if (lowerPos <= 0 || lower.length === text.length) {
@@ -935,8 +967,15 @@ function isWithheld(
     currentProvider: string | undefined,
     crossProvider: boolean,
 ): boolean {
+    if (crossProvider) {
+        return false;
+    }
+
+    if (entry.role === "user" || entry.providerAttributionIncomplete === true) {
+        return currentProvider === undefined || entry.providerAtTime !== currentProvider;
+    }
+
     return (
-        !crossProvider &&
         currentProvider !== undefined &&
         entry.providerAtTime !== undefined &&
         entry.providerAtTime !== currentProvider
@@ -947,7 +986,13 @@ export class TranscriptRecall {
     readonly #app: PocketApp;
     readonly #budgets = new Map<string, TurnBudget>();
     readonly #controls = new Map<ConversationId, Control>();
+    // Linked sessions need the same controls when Recall is off, but must not write the Recall index.
+    readonly #linkedControls = new Map<ConversationId, RecallIndexState>();
     readonly #busy = new Map<ConversationId, Promise<void>>();
+    readonly #inputAttribution = new Map<string, InputAttributionState>();
+    readonly #inputAnswerRevisions = new Map<EntryId, number>();
+    #attributionRevision = 0;
+    #attributionRevisionFloor = 0;
     #epoch = 0;
 
     constructor(app: PocketApp) {
@@ -964,7 +1009,11 @@ export class TranscriptRecall {
     onDisabled(): void {
         this.#epoch++;
         this.#controls.clear();
+        this.#linkedControls.clear();
         this.#busy.clear();
+        this.#inputAttribution.clear();
+        this.#inputAnswerRevisions.clear();
+        this.#attributionRevisionFloor = this.#attributionRevision;
     }
 
     #isEligibleConversation(id: ConversationId): boolean {
@@ -1027,6 +1076,44 @@ export class TranscriptRecall {
     }
 
     observeCommit(publication: CommitPublication): void {
+        // A new answer can supersede an earlier missing result or be before a saved cursor.
+        // Linked history uses the same attribution when the Recall tools are off.
+        let answered: Set<EntryId> | undefined;
+
+        for (const change of publication.changes) {
+            if (
+                change.type === "submission" &&
+                change.value.type === "input" &&
+                change.value.status === "done"
+            ) {
+                (answered ??= new Set()).add(change.value.entry);
+            }
+        }
+
+        if (answered !== undefined) {
+            const revision = ++this.#attributionRevision;
+
+            for (const input of answered) {
+                this.#inputAnswerRevisions.delete(input);
+                this.#inputAnswerRevisions.set(input, revision);
+
+                if (this.#inputAnswerRevisions.size > MAX_INPUT_ANSWER_REVISIONS) {
+                    const [oldestInput, oldestRevision] = this.#inputAnswerRevisions
+                        .entries()
+                        .next().value!;
+
+                    this.#inputAnswerRevisions.delete(oldestInput);
+                    this.#attributionRevisionFloor = oldestRevision;
+                }
+            }
+
+            for (const [key, state] of this.#inputAttribution) {
+                if (answered.has(state.input)) {
+                    this.#inputAttribution.delete(key);
+                }
+            }
+        }
+
         if (!this.enabled()) {
             if (this.#controls.size > 0) {
                 this.onDisabled();
@@ -1252,6 +1339,134 @@ export class TranscriptRecall {
         const stored = await this.#storage().entry(id, entryId as unknown as EntryId, callContext);
 
         return stored?.entry;
+    }
+
+    /** A submission's own recorded answer establishes its run provider. A nearby answer is not proof. */
+    #providerResolver(
+        id: ConversationId,
+        spans: readonly RecallProviderSpan[],
+        editMap: ReadonlyMap<number, RecallEditRef>,
+        tail: number,
+        callContext: typeof background,
+        options: { caller?: ConversationId; submissionLimit?: number } = {},
+    ): (
+        entry: EntryRecord,
+        messages: readonly Message[],
+        fallback: string | undefined,
+    ) => Promise<EntryProviderAttribution> {
+        const submissions = new Map<
+            ConversationId,
+            {
+                answers: Map<EntryId, EntryId>;
+                cursor: Cursor | undefined;
+                complete: boolean;
+            }
+        >();
+        const answerProviders = new Map<EntryId, string | undefined>();
+        const epoch = this.#epoch;
+        const attributionRevision = this.#attributionRevision;
+        const caller = options.caller ?? id;
+        let remaining = options.submissionLimit ?? MAX_INPUT_SUBMISSIONS;
+
+        return async (entry, messages, fallback) => {
+            if (!isCitableEntry(entry) || !messages.some((message) => message.role === "user")) {
+                return resolveEntryProvider(entry, messages, spans, editMap, tail, fallback);
+            }
+
+            let scan = submissions.get(entry.conversationId);
+
+            if (scan === undefined) {
+                scan = { answers: new Map(), cursor: undefined, complete: false };
+                submissions.set(entry.conversationId, scan);
+            }
+
+            const key = `${String(caller)}:${String(id)}:${String(entry.id)}`;
+            const saved = this.#inputAttribution.get(key);
+            const resumable = saved !== undefined && "cursor" in saved ? saved.cursor : undefined;
+            const finished =
+                saved !== undefined && "tail" in saved && saved.tail <= tail ? saved : undefined;
+            let cursor = resumable ?? scan.cursor;
+            let complete = scan.complete || finished !== undefined;
+            let answer = scan.answers.get(entry.id) ?? finished?.answer;
+            let advanced = false;
+
+            // A resumed seek is only for this input. It must not advance the shared scan.
+            while (answer === undefined && !complete && remaining > 0) {
+                const limit = Math.min(RECALL_SCAN_PAGE_SIZE, remaining);
+                const page = await this.#storage().scanSubmissions(
+                    { conversationId: entry.conversationId, status: "done", order: "descending" },
+                    limit,
+                    cursor,
+                    callContext,
+                );
+
+                // Keep even an answer beyond this snapshot: caching a miss would hide it from the next read.
+                for (const record of page.items) {
+                    if (record.type === "input" && record.status === "done") {
+                        if (resumable === undefined && !scan.answers.has(record.entry)) {
+                            scan.answers.set(record.entry, record.answer);
+                        }
+
+                        if (record.entry === entry.id) {
+                            answer ??= record.answer;
+                        }
+                    }
+                }
+
+                remaining -= limit;
+                advanced = true;
+                cursor = page.next;
+                complete = cursor === undefined;
+
+                if (resumable === undefined) {
+                    scan.cursor = cursor;
+                    scan.complete = complete;
+                }
+            }
+
+            const pending = answer === undefined && !complete;
+
+            // A concurrent answer for another input does not cancel this scan. Below the floor, its record may
+            // already have been evicted, so we cannot tell whether this input was answered.
+            if (
+                this.#epoch === epoch &&
+                attributionRevision >= this.#attributionRevisionFloor &&
+                (this.#inputAnswerRevisions.get(entry.id) ?? 0) <= attributionRevision &&
+                this.#inputAttribution.get(key) === saved
+            ) {
+                if (!pending && (finished === undefined || finished.answer !== answer)) {
+                    // Cache the recorded answer ID or the completed miss, never text or a provider decision.
+                    this.#inputAttribution.set(key, { input: entry.id, answer, tail });
+                } else if (pending && advanced && cursor !== undefined) {
+                    this.#inputAttribution.set(key, { input: entry.id, cursor });
+                }
+
+                if (this.#inputAttribution.size > MAX_INPUT_ATTRIBUTION_STATES) {
+                    this.#inputAttribution.delete(this.#inputAttribution.keys().next().value!);
+                }
+            }
+
+            if (pending) {
+                return PROVIDER_ATTRIBUTION_PENDING;
+            }
+
+            if (
+                answer === undefined ||
+                Number(answer) > tail ||
+                editMap.get(Number(answer))?.action === "replace"
+            ) {
+                return undefined;
+            }
+
+            if (!answerProviders.has(answer)) {
+                // A fork might inherit the input but not the answer. Use the caller's visible history.
+                const result = await this.#lookupVisibleEntry(id, Number(answer), callContext);
+
+                answerProviders.set(answer, assistantProviderOf(result?.model ?? []));
+            }
+
+            return answerProviders.get(answer);
+        };
     }
 
     async #lookupReplacementEdit(
@@ -1621,7 +1836,7 @@ export class TranscriptRecall {
         id: ConversationId,
         entry: EntryRecord,
         edit: ContextEdit | undefined,
-        entryProvider: string | undefined,
+        entryProvider: EntryProviderAttribution,
         redact: boolean,
     ): NormalizedEntry | undefined {
         if (edit?.action === "omit") {
@@ -1649,16 +1864,9 @@ export class TranscriptRecall {
         const segments: string[] = [];
 
         for (const message of effectiveMessages) {
-            if (!isCitableEntry(entry, message) || message.role === "system") {
-                continue;
-            }
+            let body = recallMessageBody(entry, message, redactText);
 
-            let body =
-                message.role === "assistant"
-                    ? extractAssistantText(message.content, redactText)
-                    : extractTextAndImages(message.content);
-
-            if (message.role !== "toolResult" && body.trim() === "") {
+            if (body === undefined || message.role === "system") {
                 continue;
             }
 
@@ -1702,7 +1910,11 @@ export class TranscriptRecall {
             clipped,
             ...(clipReason === undefined ? {} : { clipReason }),
             containedFencedExternalData: FENCED_EXTERNAL_DATA_RE.test(text),
-            ...(entryProvider === undefined ? {} : { providerAtTime: entryProvider }),
+            ...(entryProvider === PROVIDER_ATTRIBUTION_PENDING
+                ? { providerAttributionIncomplete: true }
+                : entryProvider === undefined
+                  ? {}
+                  : { providerAtTime: entryProvider }),
         };
     }
 
@@ -1743,7 +1955,12 @@ export class TranscriptRecall {
         const body = limited
             ? `Total Recall is unavailable for this session epoch because its control metadata reached the supported safety ceiling (${formatLimitReason(limitReason)}). Retrying will not advance indexing; do not loop. Recall resumes automatically after a session reset, or verify live state directly.`
             : `Historical control metadata is still being indexed across a large unindexed gap (through e#${String(indexResult.indexedThrough)} of e#${String(controlTail)}). Call transcript_search again with the same parameters and snapshotEntryId=${String(pageCeiling)} to continue.`;
-        const text = wrapEvidence(`${header}\n\n${body}`);
+        const inner = `${header}\n\n${body}`;
+        const max = innerCharsFor(budget, RECALL_MAX_SEARCH_RESPONSE_CHARS);
+        const short = limited
+            ? "Control limit reached. Do not retry."
+            : "Search is still indexing. See the result details.";
+        const text = wrapEvidence(defang(inner).length <= max ? inner : short);
 
         budget.chars += text.length;
 
@@ -1783,11 +2000,14 @@ export class TranscriptRecall {
         const { targetEntryId, controlTail, indexResult } = params;
         const limitReason = indexResult.limitReason ?? "control_metadata";
         const limited = indexResult.limitExceeded === true;
-        const text = wrapEvidence(
-            limited
-                ? `--- e#${String(targetEntryId)} [unsupported control limit] ---\nstatus=limit_exceeded | limitReason=${limitReason} | snapshotEntryId=${String(controlTail)}\nTotal Recall is unavailable for this session epoch because its control metadata reached the supported safety ceiling (${formatLimitReason(limitReason)}). Retrying will not advance verification; do not loop. Recall resumes automatically after a session reset, or verify live state directly.`
-                : `--- e#${String(targetEntryId)} [indexing in progress] ---\nstatus=incomplete | indexedThrough=e#${String(indexResult.indexedThrough)} | snapshotEntryId=${String(controlTail)}\nHistorical control metadata (resets, edits, provider boundaries) is still being indexed across a large unindexed gap. Call transcript_read({ entryId: ${String(targetEntryId)} }) again to continue verification.`,
-        );
+        const inner = limited
+            ? `--- e#${String(targetEntryId)} [unsupported control limit] ---\nstatus=limit_exceeded | limitReason=${limitReason} | snapshotEntryId=${String(controlTail)}\nTotal Recall is unavailable for this session epoch because its control metadata reached the supported safety ceiling (${formatLimitReason(limitReason)}). Retrying will not advance verification; do not loop. Recall resumes automatically after a session reset, or verify live state directly.`
+            : `--- e#${String(targetEntryId)} [indexing in progress] ---\nstatus=incomplete | indexedThrough=e#${String(indexResult.indexedThrough)} | snapshotEntryId=${String(controlTail)}\nHistorical control metadata (resets, edits, provider boundaries) is still being indexed across a large unindexed gap. Call transcript_read({ entryId: ${String(targetEntryId)} }) again to continue verification.`;
+        const max = innerCharsFor(budget, RECALL_MAX_READ_CHARS);
+        const short = limited
+            ? "Control limit reached. Do not retry."
+            : "History is still indexing. See the result details.";
+        const text = wrapEvidence(defang(inner).length <= max ? inner : short);
 
         budget.chars += text.length;
 
@@ -1920,6 +2140,13 @@ export class TranscriptRecall {
             beforeEntryId === undefined ? pageCeiling : Math.min(pageCeiling, beforeEntryId - 1);
 
         const initialProvider = (await this.#app.agentState(id))?.model?.provider;
+        const providerFor = this.#providerResolver(
+            id,
+            indexResult.state.providers,
+            editMap,
+            controlTail,
+            callContext,
+        );
         const scannedCandidates: NormalizedEntry[] = [];
         let scannedEntries = 0;
         let scannedChars = 0;
@@ -1974,18 +2201,22 @@ export class TranscriptRecall {
                     scannedChars += entryChars;
                     lastScannedEntryId = entryId;
 
+                    // Resolve the same role normalization will use, without spending the attribution budget on a mismatch.
+                    if (
+                        role !== "all" &&
+                        effectiveMessages.some((message) => message.role === "user") &&
+                        effectiveMessages.find(
+                            (message) => recallMessageBody(entry, message) !== undefined,
+                        )?.role !== role
+                    ) {
+                        continue;
+                    }
+
                     const normalized = this.#normalizeEntry(
                         id,
                         entry,
                         edit,
-                        resolveEntryProvider(
-                            entry,
-                            effectiveMessages,
-                            indexResult.state.providers,
-                            editMap,
-                            controlTail,
-                            initialProvider,
-                        ),
+                        await providerFor(entry, effectiveMessages, initialProvider),
                         true,
                     );
 
@@ -2038,11 +2269,22 @@ export class TranscriptRecall {
         };
 
         let sawProviderWithheld = false;
+        let pendingEntryId: number | undefined;
         let totalHits = 0;
         // Newest first, so `beforeEntryId` paging reaches every eligible hit exactly once.
         const selected: TranscriptSearchHit[] = [];
 
         for (const normalized of scannedCandidates) {
+            if (
+                !crossProvider &&
+                normalized.providerAttributionIncomplete === true &&
+                (role === "all" || role === normalized.role)
+            ) {
+                // Do not match unverified text or let it hide other verified results.
+                pendingEntryId ??= normalized.entryId;
+                continue;
+            }
+
             if (isWithheld(normalized, currentProvider, crossProvider)) {
                 sawProviderWithheld = true;
                 continue;
@@ -2164,12 +2406,31 @@ export class TranscriptRecall {
             })})`;
         const empty =
             nextBeforeEntryId === undefined
-                ? "No matching entries found."
+                ? pendingEntryId === undefined
+                    ? "No matching entries found."
+                    : "No verified matches on this page yet."
                 : `No matches in e#${String(nextBeforeEntryId)}–e#${String(maxId)}. Entries before e#${String(nextBeforeEntryId)} were not searched yet, so this is not evidence that they do not match. Continue with ${nextCall()}.`;
         let inner =
             hitLines.length === 0
                 ? `${finalHeader}\n\n${empty}`
                 : `${finalHeader}\n\n${hitLines.join("\n")}`;
+
+        if (pendingEntryId !== undefined) {
+            // The retry hint must not displace any verified hits. Details keep the pointer even when text is full.
+            const entry = String(pendingEntryId);
+
+            for (const notice of [
+                `Provider attribution is incomplete. Retry with transcript_read({ entryId: ${entry}, before: 0, after: 0 }) to continue verification.`,
+                `Attribution incomplete. Retry transcript_read for e#${entry}.`,
+            ]) {
+                const withNotice = `${finalHeader} | ${notice}${inner.slice(finalHeader.length)}`;
+
+                if (defang(withNotice).length <= maxInnerChars) {
+                    inner = withNotice;
+                    break;
+                }
+            }
+        }
 
         if (defang(inner).length > maxInnerChars) {
             inner = fitDefanged(inner, maxInnerChars);
@@ -2191,6 +2452,12 @@ export class TranscriptRecall {
                 ...(nextBeforeEntryId === undefined ? {} : { nextBeforeEntryId }),
                 snapshotEntryId: pageCeiling,
                 ...(sawProviderWithheld ? { providerWithheld: true } : {}),
+                ...(pendingEntryId === undefined
+                    ? {}
+                    : {
+                          providerAttributionIncomplete: true,
+                          retryAttributionEntryId: pendingEntryId,
+                      }),
                 hits: included.map((hit) => ({
                     entryId: hit.entryId,
                     role: hit.role,
@@ -2306,6 +2573,17 @@ export class TranscriptRecall {
         this.#assertAuthorized(id, signal);
         const crossProvider = this.crossProviderEnabled();
 
+        // A permissive read can label recent inputs without a deep scan. The final policy check still withholds
+        // unverified inputs if the setting changes during the read.
+        const providerFor = this.#providerResolver(
+            id,
+            indexResult.state.providers,
+            editMap,
+            snapshotTail,
+            callContext,
+            { submissionLimit: crossProvider ? RECALL_SCAN_PAGE_SIZE : MAX_INPUT_SUBMISSIONS },
+        );
+
         const normalize = async (entry: EntryRecord): Promise<NormalizedEntry | undefined> => {
             const { edit, messages } = await this.#effective(
                 id,
@@ -2314,14 +2592,7 @@ export class TranscriptRecall {
                 editEntryCache,
                 callContext,
             );
-            const provider = resolveEntryProvider(
-                entry,
-                messages,
-                indexResult.state.providers,
-                editMap,
-                snapshotTail,
-                currentProvider,
-            );
+            const provider = await providerFor(entry, messages, currentProvider);
 
             return this.#normalizeEntry(id, entry, edit, provider, true);
         };
@@ -2329,11 +2600,19 @@ export class TranscriptRecall {
         const resolvedTarget = (await normalize(targetEntry!)) ?? notFound();
 
         const withheldResult = (): TranscriptReadResult => {
-            budget.chars += PROVIDER_WITHHELD_MESSAGE.length;
+            const pending = resolvedTarget.providerAttributionIncomplete === true;
+            const text = pending ? PROVIDER_PENDING_MESSAGE : PROVIDER_WITHHELD_MESSAGE;
+
+            budget.chars += text.length;
 
             return {
-                text: PROVIDER_WITHHELD_MESSAGE,
-                details: { kind: "transcript_read", targetEntryId, entries: [] },
+                text,
+                details: {
+                    kind: "transcript_read",
+                    targetEntryId,
+                    ...(pending ? { incomplete: true, providerAttributionIncomplete: true } : {}),
+                    entries: [],
+                },
             };
         };
 
@@ -2381,6 +2660,12 @@ export class TranscriptRecall {
                     }
 
                     const normalized = await normalize(entry);
+
+                    if (!crossProvider && normalized?.providerAttributionIncomplete === true) {
+                        found.push(normalized);
+
+                        return found;
+                    }
 
                     if (
                         normalized !== undefined &&
@@ -2464,7 +2749,14 @@ export class TranscriptRecall {
         };
 
         const targetText = finalTarget.text;
-        const targetHeader = formatReadHeader(finalTarget, true, showCrossProviderFor(finalTarget));
+        const pendingNeighbor =
+            !postCrossProvider &&
+            [...beforeBuffer, ...afterBuffer].some(
+                (entry) => entry.providerAttributionIncomplete === true,
+            );
+        const targetHeader =
+            (pendingNeighbor ? `${PROVIDER_PENDING_MESSAGE}\n\n` : "") +
+            formatReadHeader(finalTarget, true, showCrossProviderFor(finalTarget));
         const moreFooter = (next: number) =>
             `\n--- more: call transcript_read({ entryId: ${String(finalTarget.entryId)}, offset: ${String(next)} }) ---`;
         let includedBefore = beforeEntries;
@@ -2565,6 +2857,7 @@ export class TranscriptRecall {
                 kind: "transcript_read",
                 targetEntryId: finalTarget.entryId,
                 ...(hasMore ? { hasMore: true, nextOffset } : {}),
+                ...(pendingNeighbor ? { providerAttributionIncomplete: true } : {}),
                 entries: windowEntries.map((entry) => ({
                     entryId: entry.entryId,
                     role: entry.role,
@@ -2711,7 +3004,7 @@ export class TranscriptRecall {
     /** Build verified controls against the live tail; when Recall is off, scan ephemerally with no cache/doc writes and always fail closed. */
     async inspectHistoryControls(
         id: ConversationId,
-        options?: { readonly signal?: AbortSignal },
+        options?: { readonly signal?: AbortSignal; readonly caller?: ConversationId },
     ): Promise<HistoryControls> {
         const signal = options?.signal;
 
@@ -2743,7 +3036,7 @@ export class TranscriptRecall {
                     edit: undefined,
                     messages: entry.model ?? [],
                 }),
-                resolveProvider: (_entry, _messages, fallbackProvider) => fallbackProvider,
+                resolveProvider: async (_entry, _messages, fallbackProvider) => fallbackProvider,
             };
         }
 
@@ -2761,6 +3054,7 @@ export class TranscriptRecall {
         let effectiveResetId: number;
 
         if (this.enabled()) {
+            this.#linkedControls.delete(id);
             const indexResult = await this.#ensureControlIndex(
                 id,
                 conversation,
@@ -2786,17 +3080,44 @@ export class TranscriptRecall {
             state = indexResult.state;
             effectiveResetId = indexResult.effectiveResetId;
         } else {
-            state = {
-                ...emptyIndexState(Number(id)),
-                latestResetId: headInfo.latestResetId,
-                watermark: headInfo.latestResetId,
-            };
-            await this.#scanIntoState(conversation, state, liveTail, callContext, () =>
-                this.#isEligibleConversation(id),
-            );
+            const previous = this.#linkedControls.get(id);
+            const epoch = this.#epoch;
+            const active = () =>
+                !this.enabled() && this.#epoch === epoch && this.#isEligibleConversation(id);
 
-            if (!this.#isEligibleConversation(id)) {
-                return { status: "unavailable", reason: "Conversation is no longer eligible." };
+            state =
+                previous !== undefined &&
+                previous.latestResetId === headInfo.latestResetId &&
+                previous.watermark <= liveTail
+                    ? cloneIndexState(previous)
+                    : {
+                          ...emptyIndexState(Number(id)),
+                          latestResetId: headInfo.latestResetId,
+                          watermark: headInfo.latestResetId,
+                      };
+
+            if (state.overflowed !== true) {
+                await this.#scanIntoState(conversation, state, liveTail, callContext, active);
+            }
+
+            callContext.abortSignal?.throwIfAborted();
+
+            if (!active()) {
+                return {
+                    status: "unavailable",
+                    reason: "History controls changed while indexing.",
+                };
+            }
+
+            const newest = this.#linkedControls.get(id);
+
+            if (newest === undefined || newest.watermark <= state.watermark) {
+                this.#linkedControls.delete(id);
+                this.#linkedControls.set(id, state);
+
+                if (this.#linkedControls.size > 16) {
+                    this.#linkedControls.delete(this.#linkedControls.keys().next().value!);
+                }
             }
 
             if (state.overflowed === true) {
@@ -2804,7 +3125,7 @@ export class TranscriptRecall {
             }
 
             if (state.watermark < liveTail) {
-                return { status: "incomplete", retryable: false };
+                return { status: "incomplete", retryable: true };
             }
 
             effectiveResetId = Math.max(headInfo.latestResetId, state.latestResetId);
@@ -2819,15 +3140,14 @@ export class TranscriptRecall {
             effectiveResetId,
             resolveEffective: (entry) =>
                 this.#effective(id, entry, editMap, editEntryCache, callContext),
-            resolveProvider: (entry, messages, fallbackProvider) =>
-                resolveEntryProvider(
-                    entry,
-                    messages,
-                    state.providers,
-                    editMap,
-                    liveTail,
-                    fallbackProvider,
-                ),
+            resolveProvider: this.#providerResolver(
+                id,
+                state.providers,
+                editMap,
+                liveTail,
+                callContext,
+                { caller: options?.caller ?? id },
+            ),
         };
     }
 }

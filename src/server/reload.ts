@@ -23,6 +23,7 @@ import {
     statSync,
     symlinkSync,
     watch,
+    type WatchListener,
     writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, normalize } from "node:path";
@@ -1395,6 +1396,8 @@ export function watchTree(
     directory: string,
     onChange: (file: string) => void,
     warn: (message: string) => void = console.warn,
+    watchDirectory = (path: string, listener: WatchListener<string>) =>
+        watch(path, { recursive: true }, listener),
 ): () => void {
     const stamps = new Map<string, string>();
 
@@ -1450,17 +1453,15 @@ export function watchTree(
     };
 
     const start = () =>
-        watch(directory, { recursive: true }, (_event, name) => {
-            pending.add(name === null ? "" : normalize(name.toString()));
+        watchDirectory(directory, (_event, name) => {
+            pending.add(name === null ? "" : normalize(name));
             clearTimeout(timer);
             timer = setTimeout(settle, 200);
-        });
+        }).on("error", (error) =>
+            warn(`Changes under ${directory} will not reload: ${describe(error)}`),
+        );
 
     watcher = start();
-
-    watcher.on("error", (error) =>
-        warn(`Changes under ${directory} will not reload: ${describe(error)}`),
-    );
 
     return () => {
         clearTimeout(timer);

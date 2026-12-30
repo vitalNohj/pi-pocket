@@ -172,10 +172,10 @@ function shortTitle(text) {
         : `${cut.slice(0, cut.lastIndexOf(" ")).replace(/[\s,;:.-]+$/, "")}…`;
 }
 
-function shortModel(slug) {
+export function shortModel(slug) {
     return slug
         .split("-")
-        .filter((word) => !/^(gemini|\d+)$/i.test(word))
+        .filter((word) => word !== "" && !/^(gemini|\d+)$/i.test(word))
         .map((word) => (word === "xhigh" ? "XHigh" : word[0].toUpperCase() + word.slice(1)))
         .join(" ");
 }
@@ -243,7 +243,7 @@ function validateAutoCompact(raw) {
     return "Auto-compact threshold must be a token count (e.g. 250K) or percentage (e.g. 40%).";
 }
 
-function validateBinaryPath(raw) {
+export function validateBinaryPath(raw) {
     const clean = String(raw ?? "").trim();
 
     if (clean === "") {
@@ -254,7 +254,7 @@ function validateBinaryPath(raw) {
         return "Path to agy cannot contain null bytes.";
     }
 
-    if (!clean.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(clean)) {
+    if (!clean.startsWith("/") && !/^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/.test(clean)) {
         return "Path to agy must be an absolute path, or empty to use PATH.";
     }
 
@@ -555,8 +555,8 @@ export default function setup(pocket) {
             return;
         }
 
-        // Only poll while a run is actively working in this session; idle and finished-only chats stay reactive.
-        if (!currentRuns.some(isActiveRun)) {
+        // Retry a failed read even if it has not returned any runs yet. Successful idle chats stay reactive.
+        if (currentError === null && !currentRuns.some(isActiveRun)) {
             return;
         }
 
@@ -702,7 +702,11 @@ export default function setup(pocket) {
     }
 
     const onVisibility = () => {
-        if (!document.hidden && currentSession !== null && currentRuns.some(isActiveRun)) {
+        if (
+            !document.hidden &&
+            currentSession !== null &&
+            (currentError !== null || currentRuns.some(isActiveRun))
+        ) {
             void fetchRuns(currentSession);
         }
     };
