@@ -25,13 +25,13 @@ import type { Duplex } from "node:stream";
 import { after, test } from "node:test";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { type ConversationId, InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
+import { type ConversationId, InboxDoc, LiveDoc, type TaskId } from "@earendil-works/pi-durable";
 import { Runner } from "../packages/runner/src/runner.ts";
 import { SubagentsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 import type { LimitTuning } from "../src/server/limit-gate.ts";
 import type { ResumeTuning } from "../src/server/resume-gate.ts";
-import { runningNow } from "../src/server/running.ts";
+import { runningBoard, runningNow } from "../src/server/running.ts";
 
 /** How many runs go on at once when nothing else is set. */
 const AT_ONCE = 4;
@@ -730,6 +730,131 @@ test("a queued message that its sender moves to Steer puts its session first", a
         "user: then",
         "assistant: answer to then",
     ]);
+});
+
+test("what a person sends with a widget puts its session first, and a retry of it does not", async () => {
+    const jobs = ["job a", "job b", "job c"];
+    const { app: before, ids } = await atWork("widget", jobs);
+    const { thing } = await before.things.create(owner(before), { name: "Board", html: "ok" });
+    const press = (app: App, id: ConversationId, what: string) =>
+        app.things.send(owner(app), thing.id, {
+            conversationId: id,
+            version: 1,
+            requestId: `${what}-${id}`,
+            value: what,
+        });
+
+    for (const id of ids) {
+        await press(before, id, "old");
+    }
+
+    const steps = stepping();
+    const app = await restart(before, "stop", steps.model, { ...LONG, atOnce: 1 });
+
+    await until(() => steps.open.size === 1, "the first run");
+    await settle();
+
+    const [going] = steps.open.keys();
+    const last = jobs.filter((job) => job !== going)[1]!;
+    const id = ids[jobs.indexOf(last)]!;
+
+    // The server saved these before it stopped, but the pages did not hear of it.
+    for (const each of ids) {
+        await press(app, each, "old");
+    }
+
+    await settle();
+    assert.deepEqual([...steps.open.keys()], [going], "the others wait for their turn");
+    await press(app, id, "new");
+    await until(() => steps.open.has(last), "the session a person sent to");
+    assert.deepEqual([...steps.open.keys()], [going, last]);
+    await until(
+        () => {
+            steps.answer();
+
+            return ids.every((each) => !app.isBusy(each));
+        },
+        "every run to end",
+        20_000,
+    );
+    assert.deepEqual(
+        (await said(app, id))
+            .filter((each) => each.startsWith("user: "))
+            .map((each) => each.replace(/<[^>]*>/g, "")),
+        [`user: ${last}`, 'user: "old"', 'user: "new"'],
+    );
+});
+
+test("a widget with live data hears that a run waits, until its turn comes", async () => {
+    const jobs = ["job a", "job b"];
+    const { app: before, ids } = await atWork("live-data", jobs);
+    const steps = stepping();
+    const app = await restart(before, "stop", steps.model, { ...LONG, atOnce: 1 });
+
+    await until(() => steps.open.size === 1, "the first run");
+    await settle();
+
+    const [going] = steps.open.keys();
+    const id = ids[jobs.findIndex((job) => job !== going)]!;
+    const me = owner(app);
+    const { thing } = await app.things.create(me, {
+        name: "Board",
+        html: `<!doctype html><meta name="pocket-live" content="1">`,
+    });
+    const wish = { version: 1, topics: ["agents" as const] };
+    const tab = fakeTab(undefined, me);
+
+    type Told = { set?: { agents?: { id: number; state: string; needsAttention: boolean }[] } };
+
+    /** What the widget heard last of a session. */
+    const heard = (of: ConversationId) =>
+        tab.events
+            .filter(({ event, data }) => event === "widget" && data.event === "live")
+            .flatMap(({ data }) => (data.data as Told).set?.agents ?? [])
+            .findLast((row) => row.id === Number(of));
+
+    await app.widgetLive.allow(me, thing.id, wish);
+    await app.attach(tab.client);
+    app.setWidgets(me, tab.client.connection, [thing.id], 1, [], {
+        [thing.id]: { ...wish, page: 1 },
+    });
+    await until(() => heard(id) !== undefined, "the widget's first rows");
+    assert.deepEqual(
+        ids.map((each) => heard(each)?.state),
+        jobs.map((job) => (job === going ? "working" : "waiting")),
+    );
+    assert.equal(heard(id)!.needsAttention, false, "it waits for no person");
+    steps.answer(going);
+    await until(() => heard(id)!.state === "working", "the widget to hear of its turn");
+    await until(() => steps.open.size === 1, "its request");
+    steps.answer();
+    await until(() => heard(id)!.state === "idle", "the widget to hear of its end");
+});
+
+test("Stop in Running now ends a run that waits for its turn, with no request", async () => {
+    const jobs = ["job a", "job b"];
+    const { app: before, ids } = await atWork("board-stop", jobs);
+    const steps = stepping();
+    const app = await restart(before, "stop", steps.model, { ...LONG, atOnce: 1 });
+
+    await until(() => steps.open.size === 1, "the first run");
+    await settle();
+
+    const [going] = steps.open.keys();
+    const id = ids[jobs.findIndex((job) => job !== going)]!;
+    const { runId } = (await runningBoard(app, owner(app))).sessions.find(
+        (each) => each.id === Number(id),
+    )!;
+
+    assert.notEqual(runId, undefined, "its row has a Stop");
+    await app.commands.abort(id, owner(app), {
+        by: "person",
+        task: runId as unknown as TaskId,
+    });
+    await until(() => !app.isBusy(id), "the stopped run to end", 2000);
+    steps.answer(going);
+    await until(() => ids.every((each) => !app.isBusy(each)), "the other run to end");
+    assert.deepEqual(steps.asked, [going]);
 });
 
 test("a run that was in the middle of its answer keeps that part, and its turn lasts until the new answer", async () => {

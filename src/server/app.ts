@@ -7411,7 +7411,7 @@ export class PocketApp {
             const ask = asks.get(id);
             const model = this.#agents.get(id)?.model?.modelId;
             const state: LiveRow["state"] = this.#busy.has(id)
-                ? limited.has(Number(id))
+                ? limited.has(Number(id)) || this.resumes.waits(id)
                     ? "waiting"
                     : "working"
                 : stopped

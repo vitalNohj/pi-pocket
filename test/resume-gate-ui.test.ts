@@ -162,6 +162,7 @@ test(
         await says(`${onBoard(going)} .rb-who-meta span`, /^Working$/);
         await keepPicture("board");
         await says(`${onBoard(stopped)} .rb-who-meta span`, /^Waiting$/);
+        await says(`${onBoard(stopped)} .rb-stop`, /^Stop$/);
 
         // Stop ends the wait as it ends a run at work, and the other one waits on.
         await page.navigate(`${base}/s/${stopped}`);

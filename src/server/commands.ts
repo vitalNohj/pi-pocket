@@ -1774,6 +1774,12 @@ export class Commands {
             undefined,
             checkPolicy,
         );
+
+        // As for a message: after a restart, its session goes first, unless this is a retry (`resume-gate.ts`).
+        if (admitted.known !== true) {
+            app.resumes.first(id);
+        }
+
         const submission = (await app.harness.submission(admitted.submissionId, context))!;
         const record = await submission.status(context);
 
