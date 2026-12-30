@@ -2495,7 +2495,11 @@ export class LinkedSessions implements LinkedSessionsApi {
             (!app.policy.isOwner(observer) &&
                 app.approvals.forConversation(id).some((review) => review.ownerOnly))
                 ? {}
-                : { doing: waitingOn(live).what }),
+                : {
+                      doing: app.resumes.waits(id)
+                          ? "its turn to continue after a server restart"
+                          : waitingOn(live).what,
+                  }),
             ...(worktree === undefined ? {} : { worktree }),
         };
     }

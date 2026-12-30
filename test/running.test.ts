@@ -180,6 +180,7 @@ function boardWithRuns(rootActive: boolean, onPromptRead = () => {}) {
         rootOf: () => root,
         isBusy: (id: ConversationId) => current.has(id),
         runTask: (id: ConversationId) => current.get(id),
+        resumes: { waits: () => false },
         subagentInfo: (id: ConversationId) =>
             id === child ? { name: "fixture-child" } : undefined,
         sessions: () => [],

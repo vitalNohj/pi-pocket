@@ -330,6 +330,9 @@ export function LiveLine({
         state = "Retrying";
     } else if (away) {
         state = `Waiting for ${away.name} to reconnect`;
+    } else if (live.resuming) {
+        // After a restart, the runs it cut off go on a few at a time (`resume-gate.ts`).
+        state = "Waiting to continue";
     } else if ((live.compactions ?? []).length > 0) {
         state = "Compacting context";
     } else if (sending && !live.busy) {
@@ -388,7 +391,7 @@ export function LiveLine({
         <//>`
     }
         <div
-            class=${`live-line ${waiting || away ? "waiting" : ""} ${fresh ? "arriving" : ""}`}
+            class=${`live-line ${waiting || away || live.resuming ? "waiting" : ""} ${fresh ? "arriving" : ""}`}
             data-part="live-line"
             ref=${line}
         >

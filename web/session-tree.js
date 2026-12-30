@@ -135,6 +135,7 @@ export function atWork(session) {
     return (
         session.busy ||
         session.limited !== undefined ||
+        session.resuming ||
         (counts.working ?? 0) + (counts.waiting ?? 0) > 0 ||
         session.background > 0
     );

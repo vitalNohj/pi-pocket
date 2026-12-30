@@ -388,6 +388,21 @@ export class RunnerLink {
     }
 
     /**
+     * Whether `whenOnline` would wait now: the computer is offline, or its daemon did not say hello yet. Not when the
+     * computer was removed, or is blocked: `whenOnline` fails then.
+     */
+    get awaited(): boolean {
+        const session = this.#session;
+
+        return (
+            !this.#closed &&
+            this.#runners.stored(this.id) !== undefined &&
+            !this.#runners.blocked(this.id) &&
+            (this.#socket === undefined || session?.live !== true || !session.known)
+        );
+    }
+
+    /**
      * Wait until the computer is online and its daemon said hello. A session's turn and each of its tool calls wait here
      * (`app.ts`), so Pi does not start on a message, or a tool, while its computer is offline. Ends when `signal` aborts,
      * and fails only when the computer was removed, or is blocked.

@@ -284,12 +284,24 @@ Installers, the launcher, and direct server starts use this same initialization.
     - read the session list;
     - for each conversation, in turn: its run, agent, chat, who Pi works for (`attribution.recover`), and its subagents;
     - then write back, in one commit, the authors that a crash kept out of the authors documents (`attribution.repair`).
-5. Load spend.
-6. Subscribe to commits, approvals, and browser pages.
-7. Warm Lancet Guard.
-8. Resume the work the last process left unfinished.
+5. Hold the runs and compactions that `#recover` found unfinished (`resume-gate.ts`, below).
+6. Load spend.
+7. Subscribe to commits, approvals, and browser pages.
+8. Warm Lancet Guard.
+9. Resume the work the last process left unfinished.
 
 Work resumes last, so that everything that follows commits is listening before the first one comes.
+
+### A few runs at a time
+
+A model request reads its session's whole history into memory. After a restart, every unfinished run asks its model at about the same time. Together, many long sessions can need more memory than the process may have, and the server stops again. `ResumeGate` (`resume-gate.ts`, `app.resumes`) spreads these requests out.
+
+- **What waits.** The first model request since the restart of each conversation with an unfinished run or compaction, before Pi Durable reads its history. The gate wraps the phases of `pi.generation` and `pi.compaction` that read it, in the registry that the Harness gets. A hook, an `env`, or a wrapped model stream comes after that read. Tools do not wait: they need little memory, and one can wait for another session. PiP does not wait: its history is short, and its person waits for it.
+- **A turn.** Four conversations have a turn at the same time. A turn ends when the answer begins, when the request ends or waits for a provider's limit, when the run ends, or after 30 seconds. So a slow session holds up the others only for a while, and linked sessions that wait for each other all go on.
+- **The order.** First come, first served. A session that a person writes to, or sends to with a widget, goes at once, also above the four, and its subagents are next. A session on a computer that is offline takes no turn until that computer is back, also when it goes offline again while the session waits.
+- **Nothing is stored.** A run waits in its `prepare` phase, where neither a stop nor a crash uses up one of its retries: the next process finds it there, and it waits again. A request that a clean stop left in the `request` phase goes back to `prepare` first. Stop and Interrupt end a wait through the run's signal, as they end one for a limit.
+- **What people see.** `resuming` in the room view's `live`, in the session list, and on a subagent: **Waiting to continue**, with the square of a wait for a limit. A widget with live data hears `waiting`, as for a limit (`liveRows`). The stall watches do not count this wait (`waitsOutside`).
+- **What it does not do.** It spreads out the first requests. It does not limit how many runs work at the same time later, and a run needs memory for its history while it works. In a test with 12 sessions of 16 MB, the server needed half the heap when each run ended with its first answer, and no less when each went on with tools.
 
 ## The commit coordinator
 

@@ -107,6 +107,11 @@ function boardTask(run, task, listed) {
             : task;
     }
 
+    // After a restart, its turn to go on has not come yet.
+    if (task.label === "waiting to continue") {
+        return { ...task, label: capital(task.label), status: "", resuming: true };
+    }
+
     const answer = task.kind === "pi.generation";
 
     if (!answer && task.kind !== "pi.tool") {
@@ -1534,6 +1539,7 @@ function Row({
     const requests = (run?.approvals ?? 0) + (run?.card ? 1 : 0);
     const stalled = tasks.some((task) => task.stalled);
     const working = tasks.some((task) => task.status === "running");
+    const resuming = tasks.some((task) => task.resuming);
     const scheduled = row.schedules.some((each) => each.paused === undefined);
     const eta = row.step ? stepEta(row.stepEta, now) : null;
     const confirmActive =
@@ -1582,7 +1588,7 @@ function Row({
                 run &&
                 requests === 0 &&
                 !stalled &&
-                html`<span>${working ? "Working" : "Pending"}</span>`
+                html`<span>${working ? "Working" : resuming ? "Waiting" : "Pending"}</span>`
             }
             ${
                 run?.busy &&
