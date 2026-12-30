@@ -5,7 +5,7 @@
  * new process gets the history again, and the first request of it is paid without the cache.
  */
 import { execFile, spawn } from "node:child_process";
-import { constants, existsSync } from "node:fs";
+import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -39,6 +39,7 @@ import {
     TOOL_PREFIX,
     ToolServer,
 } from "./process.ts";
+import { folders } from "../folders.ts";
 
 export const CLAUDE_CODE = "claude-code";
 
@@ -100,7 +101,7 @@ function places(): string[] {
     }
 
     const windows = process.platform === "win32";
-    const folders = [
+    const places = [
         ...(process.env.PATH ?? "").split(delimiter),
         join(homedir(), ".local", "bin"),
         ...(windows ? [] : ["/opt/homebrew/bin", "/usr/local/bin"]),
@@ -110,7 +111,7 @@ function places(): string[] {
         ? ["claude.exe", join("node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")]
         : ["claude"];
 
-    return folders
+    return places
         .filter((folder) => folder !== "")
         .flatMap((folder) => names.map((name) => join(folder, name)));
 }
@@ -755,6 +756,10 @@ export class ClaudeCode {
             options.sessionId === undefined || options.cacheRetention === "none"
                 ? undefined
                 : await this.#options.placeOf(options.sessionId);
+        const cwd = place?.cwd;
+        // In a helper: a folder that does not answer must not hold the server.
+        const there =
+            cwd !== undefined && (await folders.read(cwd, "exists", cwd).catch(() => false));
         const level = options.reasoning;
         const launch: Launch = {
             model: model.id,
@@ -766,7 +771,7 @@ export class ClaudeCode {
                 description: tool.description,
                 inputSchema: { type: "object", ...(tool.parameters as object) },
             })),
-            cwd: place?.cwd !== undefined && existsSync(place.cwd) ? place.cwd : undefined,
+            cwd: there ? cwd : undefined,
         };
         const [key, process] = await this.#take(place?.conversation, launch, items, options.signal);
         let resets = "";

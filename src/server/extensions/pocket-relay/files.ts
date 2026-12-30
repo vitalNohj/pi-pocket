@@ -92,8 +92,7 @@ export async function publishFetchedFile(
 
     try {
         await folders.read(folder, "newFile", temporary, data);
-        checkCurrent();
-        await folders.read(folder, "renameFile", temporary, path);
+        await folders.write(folder, checkCurrent, "renameFile", temporary, path);
     } catch (error) {
         await folders.read(folder, "removeFile", temporary).catch(() => {});
 

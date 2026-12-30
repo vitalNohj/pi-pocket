@@ -18,17 +18,10 @@ import { INVISIBLE_CLASS, defang } from "../fence.ts";
 import { openNoFollowSync } from "../no-follow.ts";
 import { SYSTEM_EXISTS, TOKEN_TYPES, boundedText } from "./tokens-base.ts";
 import { checkTokensBlock, scanProject, scanReport } from "./scan.ts";
-import type { Draft } from "./scan-scales.ts";
 import type { DesignSystem, SystemChange } from "./system-types.ts";
 import { folders } from "../folders.ts";
 import { localFolder, REMOTE_DESIGN } from "./files.ts";
-import {
-    planResync,
-    resyncChange,
-    resyncReport,
-    scanPathLabel,
-    type ResyncPlan,
-} from "./tokens-resync.ts";
+import { planCurrent, resyncReport, scanPathLabel, type ResyncPlan } from "./tokens-resync.ts";
 import { defaultModeName, problemLine, systemSummary } from "./tokens.ts";
 import { literal, record } from "../tool-schema.ts";
 
@@ -269,26 +262,6 @@ function checkParameters(action: string, args: Record<string, unknown>): void {
     }
 }
 
-/**
- * The plan of a resync for a scan's draft, and the system as the folder has it now. It reads `.pi/design/` again because
- * the scan runs in between and the folder can change while it does: an edit made in that time is in the plan, so a write
- * keeps it instead of writing the scan's token over it.
- */
-export async function resyncPlan(
-    cwd: string,
-    draft: Draft,
-): Promise<{ system: DesignSystem; plan: ResyncPlan }> {
-    const loaded = await folders.read(cwd, "designSystemWithRaw", cwd);
-
-    if (loaded === undefined || loaded.system.tokens.length === 0) {
-        throw new Error(
-            "The design system changed while the scan ran: .pi/design/ is gone or has no tokens now, so resync has nothing to keep. Run resync again.",
-        );
-    }
-
-    return { system: loaded.system, plan: planResync(loaded.system, draft, loaded.raw) };
-}
-
 export function designSystemTool(): ToolRegistration {
     return defineTool({
         name: "design_system",
@@ -517,24 +490,28 @@ export function designSystemTool(): ToolRegistration {
                     }
 
                     const scan = await scanned();
-                    // The scan runs between the two loads, and the folder can change while it does: resyncPlan reads
-                    // the system again, so an edit made in that time is in the plan and the write keeps it.
-                    const { system: current, plan } = await resyncPlan(cwd, scan.draft);
                     const path = scanPathLabel(args.path);
-                    const report = resyncReport({
-                        name: current.name,
-                        path,
-                        files: scan.files.length,
-                        partial: scan.partial,
-                        saved: args.apply === true,
-                        plan,
-                    });
+                    const report = (name: string, plan: ResyncPlan) =>
+                        resyncReport({
+                            name,
+                            path,
+                            files: scan.files.length,
+                            partial: scan.partial,
+                            saved: args.apply === true,
+                            plan,
+                        });
 
                     if (args.apply !== true) {
+                        const { system: current, plan } = planCurrent(
+                            await folders.read(cwd, "designSystemWithRaw", cwd),
+                            scan.draft,
+                        );
+                        const planned = report(current.name, plan);
+
                         // An apply of a scan with no style files is refused below: do not offer one.
                         if (scan.files.length === 0) {
                             return text(
-                                `${report}\n\nNothing was saved. The scan read no style files in ${path}, so an apply would be refused: point path at the folder with the project's styles.`,
+                                `${planned}\n\nNothing was saved. The scan read no style files in ${path}, so an apply would be refused: point path at the folder with the project's styles.`,
                             );
                         }
 
@@ -545,7 +522,7 @@ export function designSystemTool(): ToolRegistration {
                         });
 
                         return text(
-                            `${report}\n\nNothing was saved. ${plan.added.length === 0 ? `There is nothing to add; call design_system ${call} to record the scan's source in tokens.json.` : `Call design_system ${call} to add ${plan.added.length} token${plan.added.length === 1 ? "" : "s"}; nothing else changes.`}`,
+                            `${planned}\n\nNothing was saved. ${plan.added.length === 0 ? `There is nothing to add; call design_system ${call} to record the scan's source in tokens.json.` : `Call design_system ${call} to add ${plan.added.length} token${plan.added.length === 1 ? "" : "s"}; nothing else changes.`}`,
                         );
                     }
 
@@ -556,16 +533,17 @@ export function designSystemTool(): ToolRegistration {
                         );
                     }
 
-                    const written = await write(
-                        resyncChange(plan, {
-                            path,
-                            scannedAt: new Date().toISOString(),
-                            tokens: plan.scanned,
-                        }),
+                    // Planned and written in one step, so no other write comes in between.
+                    const { name, plan, written } = await folders.read(
+                        cwd,
+                        "resyncDesignSystem",
+                        cwd,
+                        scan.draft,
+                        { path, scannedAt: new Date().toISOString() },
                     );
 
                     return text(
-                        `${report}\n\n${afterWrite(written, plan.added.length === 0 ? "Saved the design system: no token was added; the scan's source is recorded in tokens.json." : `Saved the design system: added ${plan.added.length} token${plan.added.length === 1 ? "" : "s"}, and nothing else changed.`)}`,
+                        `${report(name, plan)}\n\n${afterWrite(written, plan.added.length === 0 ? "Saved the design system: no token was added; the scan's source is recorded in tokens.json." : `Saved the design system: added ${plan.added.length} token${plan.added.length === 1 ? "" : "s"}, and nothing else changed.`)}`,
                     );
                 }
 

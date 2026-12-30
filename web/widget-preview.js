@@ -91,8 +91,10 @@ export function InertPage({ source: written, title }) {
     const [pages, setPages] = useState({ front: 0, docs: [source, ""] });
     const wanted = useRef(source);
     const loading = useRef(null);
+    const now = useRef(pages);
 
     wanted.current = source;
+    now.current = pages;
 
     // At most one new page each 250 ms, however fast the words come.
     useEffect(() => {
@@ -101,13 +103,24 @@ export function InertPage({ source: written, title }) {
         }
 
         loading.current = setTimeout(() => {
-            setPages(({ front, docs }) => {
-                const next = [...docs];
+            const { front, docs } = now.current;
+            const back = 1 - front;
 
-                next[1 - front] = wanted.current;
+            // The frame behind has this page already, or there is none now: no load would come to go on from.
+            if (wanted.current === "" || docs[back] === wanted.current) {
+                loading.current = null;
 
-                return { front, docs: next };
-            });
+                if (wanted.current !== "") {
+                    setPages({ front: back, docs });
+                }
+
+                return;
+            }
+
+            const next = [...docs];
+
+            next[back] = wanted.current;
+            setPages({ front, docs: next });
         }, 250);
     }, [source, pages]);
     useEffect(() => () => clearTimeout(loading.current), []);

@@ -271,6 +271,99 @@ test("each size has its layout, and the session, its place, and its draft stay",
     }
 });
 
+/** Turn the unfolded phone from its folded size with `css` on the page: how far the word the reader is at moves. */
+async function movedByTurn(css: string) {
+    const word = `(() => {
+        const pane = document.querySelector(".pane > .scroller").getBoundingClientRect();
+        return window.turnedWord.getClientRect().top - pane.top;
+    })()`;
+    // Nothing in the page moves any more, and no scroll is to come.
+    const still = `Promise.all(document.getAnimations().map((each) => each.finished.catch(() => {})))
+        .then(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))))`;
+
+    await size(UNFOLDED);
+    await run(`navigate(${Number(lead)})`);
+    await see(shows(".topbar .family-context"), "the linked sessions in the top bar");
+    await size(FOLDED);
+    await see(shows(".topbar-back"), "the phone layout");
+    await run(still);
+    await run(`(() => {
+        document.head.insertAdjacentHTML("beforeend", "<style id=turn-css></style>");
+        document.getElementById("turn-css").textContent = ${JSON.stringify(css)};
+
+        const pane = document.querySelector(".pane > .scroller");
+        const row = [...document.querySelectorAll(".transcript p")].find((each) => /Line 4/.test(each.textContent));
+
+        pane.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+
+        // From another place each time: a scroll to the same place never ends.
+        pane.scrollTop = 200;
+
+        const ended = new Promise((resolve) => pane.addEventListener("scrollend", resolve, { once: true }));
+
+        pane.scrollTop += row.getBoundingClientRect().top - pane.getBoundingClientRect().top + 130;
+
+        return ended.then(() => {
+            const box = document.querySelector(".transcript").getBoundingClientRect();
+
+            window.turnedWord = document.caretPositionFromPoint(
+                box.left + box.width / 3,
+                pane.getBoundingClientRect().top + 12,
+            );
+        });
+    })()`);
+
+    try {
+        const before = Number(await run(word));
+
+        await size(TURNED);
+        await see(shows(".desktop-rail"), "the side rail");
+        await see(
+            `document.querySelector(".pane > .scroller").clientWidth === 620`,
+            "the pane's last width",
+        );
+        await run(still);
+
+        return Number(await run(word)) - before;
+    } finally {
+        await run(`document.getElementById("turn-css").remove()`);
+    }
+}
+
+test(
+    "the reader's place holds when the pane has its last width while it still grows in",
+    real,
+    async () => {
+        // The side list takes its room at once or in one late step: no later change of the width corrects the place.
+        for (const timing of ["1ms linear", "240ms steps(1, jump-end)"]) {
+            const moved = await movedByTurn(`.sidebar { transition: width ${timing} !important }`);
+
+            assert.ok(Math.abs(moved) < 4, `${timing}: the word moved ${moved}px`);
+        }
+    },
+);
+
+test(
+    "the reader's place holds with reduced motion, where the text changes its size",
+    real,
+    async () => {
+        await send("Emulation.setEmulatedMedia", {
+            features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+        });
+
+        try {
+            await see(`document.documentElement.dataset.motion === "reduced"`, "reduced motion");
+
+            const moved = await movedByTurn("");
+
+            assert.ok(Math.abs(moved) < 4, `the word moved ${moved}px`);
+        } finally {
+            await send("Emulation.setEmulatedMedia", { features: [] });
+            await see(`document.documentElement.dataset.motion !== "reduced"`, "motion again");
+        }
+    },
+);
+
 test(
     "an open widget shows after the phone unfolds, and one closed there does not",
     real,

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { designSystemTool } from "../src/server/design/system.ts";
+import { folders } from "../src/server/folders.ts";
 
 const dirs: string[] = [];
 
@@ -615,4 +616,43 @@ test("a remote workspace URI is refused, not used as a folder here", async () =>
     } finally {
         process.chdir(before);
     }
+});
+
+test("a token that someone saves while resync runs keeps its value", async (t) => {
+    const dir = project({
+        "styles.css": ":root { --color-brand: #112233; --color-accent: #445566; }\n",
+    });
+
+    await say(run(dir, { action: "init", fromScan: true }));
+    const { color } = JSON.parse(readFileSync(join(dir, ".pi", "design", "tokens.json"), "utf8"));
+    const report = await say(run(dir, { action: "read" }));
+
+    assert.ok(color, report);
+    writeFileSync(
+        join(dir, "styles.css"),
+        ":root { --color-brand: #112233; --color-accent: #445566; --color-late: #778899; }\n",
+    );
+    const plan = await say(run(dir, { action: "resync" }));
+    const late = /\bcolor\.[\w.-]*late[\w.-]*/.exec(plan)?.[0];
+
+    assert.ok(late, plan);
+    const read = folders.read.bind(folders) as (...args: unknown[]) => Promise<unknown>;
+    let saved = false;
+
+    t.mock.method(folders, "read", async (...args: unknown[]) => {
+        if (!saved && /^(write|resync)DesignSystem$/.test(String(args[1]))) {
+            saved = true;
+            await read(dir, "writeDesignSystem", dir, {
+                set: [{ mode: "light", token: late, value: "#abcdef", type: "color" }],
+            });
+        }
+
+        return read(...args);
+    });
+    await say(run(dir, { action: "resync", apply: true }));
+    assert.equal(saved, true);
+    const written = JSON.parse(readFileSync(join(dir, ".pi", "design", "tokens.json"), "utf8"));
+    const token = late.split(".").reduce((node: any, key) => node[key], written);
+
+    assert.match(JSON.stringify(token.$value), /abcdef/i);
 });

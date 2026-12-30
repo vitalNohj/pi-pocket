@@ -797,6 +797,17 @@ test("a folder that needs longer than the first try still gets its answer, and i
     assert.ok(performance.now() - at < 300, "without another slow read");
 });
 
+test("a folder that needs longer than the first try to answer with an error still says it", async () => {
+    const own = new Folders();
+    // Too long for any file system.
+    const file = join(project, "x".repeat(300));
+
+    drag(600);
+    await assert.rejects(own.read(project, "trustChanged", file), FolderSilent);
+    await own.back(project, "trustChanged");
+    await assert.rejects(own.read(project, "trustChanged", file), { code: "ENAMETOOLONG" });
+});
+
 test("a read whose process ends runs once more, a write never does", async () => {
     const own = new Folders();
     const ended = /The process that reads folders ended/;

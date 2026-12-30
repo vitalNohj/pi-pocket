@@ -2035,6 +2035,11 @@ button.pop-menu-row.on[data-touch-press] {
     transition-property: none;
 }
 
+/* Nor may a reply's text change its size after the reader's place was corrected for a new width. */
+:root[data-motion="reduced"] .transcript :is(.md, .md *) {
+    transition-property: none;
+}
+
 /* Turns stand apart: 10px more before each message or report (less at a tighter density). */
 .transcript > .user-row:not(:first-child) {
     margin-top: calc(10px * var(--space-y));

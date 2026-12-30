@@ -6,7 +6,16 @@
 // pool/user caps + stateless snapshot separation, SSRF/cookie isolation, zero unintended writes,
 // timeouts/410 tombstones, command queue overflow (429), frame coalescing, and dispose cleanup.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { addPerson, cleanUp, newSession, openApp, owner, root, scriptedModel } from "./helpers.ts";
+import {
+    addPerson,
+    cleanUp,
+    newSession,
+    openApp,
+    owner,
+    root,
+    scriptedModel,
+    until,
+} from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { getEventListeners } from "node:events";
@@ -30,7 +39,10 @@ import { SESSION_BRIDGE_BINDING } from "../src/server/design/session-dom.ts";
 import type { DesignBundle } from "../src/server/design/bundle.ts";
 import { type DesignBrowserHandle, openDesignBrowser } from "../src/server/design/render.ts";
 import { cleanTarget } from "../src/server/extensions/design.ts";
-import { RenderSessionManager } from "../src/server/extensions/design/render-sessions.ts";
+import {
+    editsToRevert,
+    RenderSessionManager,
+} from "../src/server/extensions/design/render-sessions.ts";
 import type { ConversationWebRequest, PocketHost } from "../src/server/host.ts";
 import { createHandler } from "../src/server/http.ts";
 import { VIEWPORT_SIZES } from "../web/viewport-sizes.js";
@@ -2271,11 +2283,11 @@ document.getElementById("save-btn").addEventListener("click", () => {
     parent.postMessage({ type: "pocket-state-set", requestId: "click", schema: "v1", state: { from: "input" } }, "*");
 });
 
-// Asynchronous save after input window closes -> MUST be rejected!
+// Asynchronous save after input window closes -> MUST be rejected! Much later than a slow input command ends.
 document.getElementById("async-btn").addEventListener("click", () => {
     setTimeout(() => {
         parent.postMessage({ type: "pocket-state-set", requestId: "async", schema: "v1", state: { from: "async" } }, "*");
-    }, 200);
+    }, 3000);
 });
 </script>
 </body></html>`;
@@ -2413,7 +2425,38 @@ parent.postMessage({ type: "pocket-state-set", requestId: "goto", schema: "v1", 
                 ).status,
                 200,
             );
-            await new Promise((r) => setTimeout(r, 320));
+
+            // The page records each answer in its log. A pick reads the log, and lets the page save nothing.
+            const logBlock = created.data!.geometry.find((g: any) => g.pid === "pw-log");
+            let asyncAnswer: string | undefined;
+
+            assert.ok(logBlock);
+
+            await until(
+                async () => {
+                    const { status, data } = await call(
+                        "owner",
+                        `${sessionsPath}/${sid}/commands`,
+                        {
+                            type: "pick",
+                            point: {
+                                x: Math.round(logBlock.rect.x + 4),
+                                y: Math.round(logBlock.rect.y + logBlock.rect.height / 2),
+                            },
+                        },
+                    );
+
+                    assert.equal(status, 200);
+                    asyncAnswer = data!.result.textBlock?.text
+                        .split("|")
+                        .find((entry: string) => entry.startsWith("async:"));
+
+                    return asyncAnswer !== undefined;
+                },
+                "the answer to the late save",
+                20_000,
+            );
+            assert.equal(asyncAnswer, "async:State saves require an active interaction");
             assert.deepEqual(await readPersisted(), { from: "input" });
 
             // goto IS allowed to persist on destination load!
@@ -2919,7 +2962,7 @@ document.getElementById("arm-a").addEventListener("click", () => {
 document.getElementById("delay-a").addEventListener("click", () => {
     setTimeout(() => {
         parent.postMessage({ type: "pocket-follow-up", text: "delayed-old-a" }, "*");
-    }, 180);
+    }, 3000);
 });
 addEventListener("pocket:tweak", () => {
     parent.postMessage({ type: "pocket-follow-up", text: "stale-after-failed-goto" }, "*");
@@ -3012,7 +3055,40 @@ document.getElementById("ask-b").addEventListener("click", () => {
             const armA = (created.geometry as any[]).find((g) => g.pid === "ga-arm");
             const delayA = (created.geometry as any[]).find((g) => g.pid === "ga-delay");
 
-            assert.ok(askA && armA && delayA);
+            const logBox = (created.geometry as any[]).find((g) => g.pid === "ga-log");
+
+            assert.ok(askA && armA && delayA && logBox);
+
+            /** Wait until page A has recorded `count` refusals, and give its log. A pick reads it, and is no gesture. */
+            const refusals = async (count: number) => {
+                let log = "";
+
+                await until(
+                    async () => {
+                        const picked = (await mgr.sendCommand(
+                            makeReq({
+                                type: "pick",
+                                point: {
+                                    x: Math.round(logBox.rect.x + 4),
+                                    y: Math.round(logBox.rect.y + 8),
+                                },
+                            }),
+                            sid,
+                        )) as Record<string, any>;
+
+                        log = picked.result.textBlock?.text ?? "";
+
+                        return (
+                            (log.match(/ERR:Only after the person taps the page/g) ?? []).length >=
+                            count
+                        );
+                    },
+                    `${count} refused follow-ups on page A`,
+                    20_000,
+                );
+
+                return log;
+            };
 
             // (d) Ordinary same-page server input -> page handler follow-up accepted.
             await mgr.sendCommand(
@@ -3053,7 +3129,7 @@ document.getElementById("ask-b").addEventListener("click", () => {
                 (err: any) => err?.status === 404,
             );
             await mgr.sendCommand(makeReq({ type: "tweak-set", values: { "--probe": "1" } }), sid);
-            await new Promise((r) => setTimeout(r, 60));
+            await refusals(1);
 
             // (c) Delayed old-page follow-up timer started before a navigation attempt -> MUST be rejected!
             await mgr.sendCommand(
@@ -3076,10 +3152,8 @@ document.getElementById("ask-b").addEventListener("click", () => {
                 ),
                 (err: any) => err?.status === 404,
             );
-            await new Promise((r) => setTimeout(r, 260));
 
-            const pollA = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
-            const logA = (pollA.textBlocks as any[]).find((b) => b.pid === "ga-log")?.text ?? "";
+            const logA = await refusals(2);
 
             assert.ok(
                 logA.includes("ERR:Only after the person taps the page"),
@@ -3117,11 +3191,8 @@ document.getElementById("ask-b").addEventListener("click", () => {
                     makeReq({ type: "tweak-set", values: { [`--invalid-${index}`]: "1" } }),
                     sid,
                 );
-                await new Promise((r) => setTimeout(r, 60));
 
-                const pollInvalid = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
-                const logInvalid =
-                    (pollInvalid.textBlocks as any[]).find((b) => b.pid === "ga-log")?.text ?? "";
+                const logInvalid = await refusals(errorCount + 1);
                 const nextErrorCount = (
                     logInvalid.match(/ERR:Only after the person taps the page/g) ?? []
                 ).length;
@@ -5487,3 +5558,621 @@ test("post-adoption commit failure fails closed without SSE state event or live 
         await mgr.disposeAll();
     }
 });
+
+test(
+    "a revert of an edited text gives back what was in it, also after an edit inside it",
+    { skip: findBrowser() === undefined, timeout: 30_000 },
+    async () => {
+        const id = "rich-revert";
+        const path = "c/" + session + "/render/sessions";
+        const content =
+            '<!doctype html><body><p id="rich">Read <a href="#more">the guide</a> first</p></body>';
+
+        await publishDesign(app, session, { id, title: "Rich text", content });
+        const created = await call("owner", path, { id, viewport: "mobile" });
+
+        assert.equal(created.status, 200);
+        const sid = path + "/" + created.data!.sessionId;
+        const edit = (body: Record<string, unknown>) =>
+            call("owner", sid + "/commands", { type: "edit-text", ...body });
+        const html = async (body: Record<string, unknown>) =>
+            (await edit(body)).data!.result.items.at(-1).target.html as string;
+
+        try {
+            assert.equal((await edit({ enabled: true })).status, 200);
+
+            for (const text of ["Plain", "Plain again"]) {
+                assert.equal((await edit({ selector: "#rich", text })).status, 200);
+            }
+
+            const rich = /Read <a href="#more">the guide<\/a> first/;
+
+            assert.match(await html({ selector: "#rich", revert: true }), rich);
+            assert.equal((await edit({ selector: "#rich > a", text: "the book" })).status, 200);
+            assert.equal((await edit({ selector: "#rich", text: "Plain" })).status, 200);
+            const all = await edit({ revert: true });
+
+            assert.equal(all.data!.result.reverted, 2);
+            assert.equal((await edit({ selector: "#rich", text: "Plain" })).status, 200);
+            assert.match(await html({ selector: "#rich", revert: true }), rich);
+        } finally {
+            await call("owner", sid, undefined, "DELETE");
+        }
+    },
+);
+
+test(
+    "a link and its paragraph with one pid both come back, whichever is reverted first",
+    { skip: findBrowser() === undefined, timeout: 30_000 },
+    async () => {
+        const id = "shared-pid";
+        const path = "c/" + session + "/render/sessions";
+        const content =
+            '<!doctype html><body><p data-pid="p1">Read <a href="#more">the guide</a> first</p></body>';
+
+        await publishDesign(app, session, { id, title: "Shared pid", content });
+        const created = await call("owner", path, { id, viewport: "mobile" });
+
+        assert.equal(created.status, 200);
+        const sid = path + "/" + created.data!.sessionId;
+
+        const edit = async (body: Record<string, unknown>) => {
+            const answer = await call("owner", sid + "/commands", { type: "edit-text", ...body });
+
+            assert.equal(answer.status, 200);
+
+            return answer.data!.result;
+        };
+
+        const rich = /Read <a href="#more">the guide<\/a> first/;
+        const link = "p > a";
+
+        const editBoth = async () => {
+            const { target } = await edit({ selector: link, text: "the book" });
+
+            assert.equal(target.pid, "p1");
+            await edit({ pid: "p1", text: "Plain" });
+
+            return target.selector as string;
+        };
+
+        try {
+            await edit({ enabled: true });
+            await editBoth();
+            const both = await edit({ pid: "p1", revert: true });
+
+            assert.equal(both.reverted, 2);
+            assert.match(both.items.at(-1).target.html, /^<a href="#more">the guide<\/a>$/);
+
+            // The link is not in the page while its paragraph is edited: its edit stays known until it is back.
+            const selector = await editBoth();
+
+            assert.equal((await edit({ selector, revert: true })).reverted, 0);
+            const all = await edit({ revert: true });
+
+            assert.equal(all.reverted, 2);
+            await edit({ pid: "p1", text: "Plain" });
+            assert.match((await edit({ pid: "p1", revert: true })).items[0].target.html, rich);
+        } finally {
+            await call("owner", sid, undefined, "DELETE");
+        }
+    },
+);
+
+test(
+    "edits of elements whose selectors are too long to keep whole are each reverted",
+    { skip: findBrowser() === undefined, timeout: 30_000 },
+    async () => {
+        const id = "long-ids";
+        const path = "c/" + session + "/render/sessions";
+        const long = "x".repeat(600);
+        const content = `<!doctype html><body><p data-pid="p1" id="${long}1">First</p><p data-pid="p2" id="${long}2">Second</p></body>`;
+
+        await publishDesign(app, session, { id, title: "Long ids", content });
+        const created = await call("owner", path, { id, viewport: "mobile" });
+
+        assert.equal(created.status, 200);
+        const sid = path + "/" + created.data!.sessionId;
+
+        const edit = async (body: Record<string, unknown>) => {
+            const answer = await call("owner", sid + "/commands", { type: "edit-text", ...body });
+
+            assert.equal(answer.status, 200);
+
+            return answer.data!.result;
+        };
+
+        const editBoth = async () => {
+            const { target } = await edit({ pid: "p1", text: "Changed" });
+            const other = await edit({ pid: "p2", text: "Changed too" });
+
+            assert.equal(target.selector, other.target.selector);
+
+            return target.selector as string;
+        };
+
+        const texts = (result: any) => result.items.map((item: any) => item.after);
+
+        try {
+            await edit({ enabled: true });
+            const selector = await editBoth();
+
+            // Both have this selector now: the pid says which one.
+            assert.deepEqual(texts(await edit({ selector, pid: "p1", revert: true })), ["First"]);
+            assert.deepEqual(texts(await edit({ pid: "p2", revert: true })), ["Second"]);
+            await editBoth();
+            assert.deepEqual(texts(await edit({ revert: true })), ["Second", "First"]);
+        } finally {
+            await call("owner", sid, undefined, "DELETE");
+        }
+    },
+);
+
+test(
+    "a revert finds the edited element that took the place of another edited one",
+    { skip: findBrowser() === undefined, timeout: 30_000 },
+    async () => {
+        const id = "replaced-edit";
+        const path = "c/" + session + "/render/sessions";
+        // The page puts a new element with the same selector in the place of the first edited one.
+        const content = `<!doctype html><body><p id="text">First</p><script>
+            new MutationObserver((_, observer) => {
+                observer.disconnect();
+                const next = document.createElement("p");
+                next.id = "text";
+                next.textContent = "Second";
+                document.getElementById("text").replaceWith(next);
+            }).observe(document.getElementById("text"), { childList: true });
+        </script></body>`;
+
+        await publishDesign(app, session, { id, title: "Replaced", content });
+        const created = await call("owner", path, { id, viewport: "mobile" });
+
+        assert.equal(created.status, 200);
+        const sid = path + "/" + created.data!.sessionId;
+
+        const edit = async (body: Record<string, unknown>) => {
+            const answer = await call("owner", sid + "/commands", { type: "edit-text", ...body });
+
+            assert.equal(answer.status, 200);
+
+            return answer.data!.result;
+        };
+
+        try {
+            await edit({ enabled: true });
+            await edit({ selector: "#text", text: "Changed" });
+            assert.equal((await edit({ selector: "#text", text: "Changed too" })).before, "Second");
+            const { items } = await edit({ selector: "#text", revert: true });
+
+            assert.deepEqual(
+                items.map((item: any) => item.after),
+                ["Second"],
+            );
+        } finally {
+            await call("owner", sid, undefined, "DELETE");
+        }
+    },
+);
+
+for (const [name, pid, text] of [
+    ["has no pid", "", "Changed"],
+    ["loses its pid, and was edited to nothing", 'data-pid="p1"', ""],
+]) {
+    test(
+        `a revert finds an edited element by the name of its last edit, when it ${name}`,
+        { skip: findBrowser() === undefined, timeout: 30_000 },
+        async () => {
+            const id = "renamed-edit";
+            const path = "c/" + session + "/render/sessions";
+            // The page gives the edited element another id, and takes its pid.
+            const content = `<!doctype html><body><p id="title" ${pid}>First</p><script>
+                const title = document.getElementById("title");
+                new MutationObserver((_, observer) => {
+                    observer.disconnect();
+                    title.id = "heading";
+                    title.removeAttribute("data-pid");
+                }).observe(title, { childList: true });
+            </script></body>`;
+
+            await publishDesign(app, session, { id, title: "Renamed", content });
+            const created = await call("owner", path, { id, viewport: "mobile" });
+
+            assert.equal(created.status, 200);
+            const sid = path + "/" + created.data!.sessionId;
+
+            const edit = async (body: Record<string, unknown>) => {
+                const answer = await call("owner", sid + "/commands", {
+                    type: "edit-text",
+                    ...body,
+                });
+
+                assert.equal(answer.status, 200);
+
+                return answer.data!.result;
+            };
+
+            try {
+                await edit({ enabled: true });
+                await edit({ selector: "#title", text });
+                const { target } = await edit({ selector: "#heading", text: "Changed too" });
+
+                assert.equal(target.selector, "#heading");
+                assert.equal((await edit({ pid: "p1", revert: true })).reverted, 0);
+                const { items } = await edit({ selector: target.selector, revert: true });
+
+                assert.deepEqual(
+                    items.map((item: any) => item.after),
+                    ["First"],
+                );
+            } finally {
+                await call("owner", sid, undefined, "DELETE");
+            }
+        },
+    );
+}
+
+test("a revert finds its edits by selector and pid", () => {
+    const edits = new Map([
+        ["link", { selector: "p > a", pid: "p1" }],
+        ["block", { selector: "#one", pid: "p1" }],
+        ["cut 1", { selector: "#long", pid: "p2" }],
+        ["cut 2", { selector: "#long", pid: "p3" }],
+        ["cut 3", { selector: "#long", pid: "p3" }],
+        ["no pid", { selector: "#two" }],
+    ]);
+
+    for (const [ref, found] of [
+        [{}, ["no pid", "cut 3", "cut 2", "cut 1", "block", "link"]],
+        [{ pid: "p1" }, ["block", "link"]],
+        [{ selector: "p > a" }, ["link"]],
+        [{ selector: "#long" }, ["cut 3", "cut 2", "cut 1"]],
+        // Both: only what has both.
+        [{ selector: "p > a", pid: "p1" }, ["link"]],
+        [{ selector: "#long", pid: "p2" }, ["cut 1"]],
+        [{ selector: "#long", pid: "p3" }, ["cut 3", "cut 2"]],
+        // Nothing has both: the selector, then the pid.
+        [{ selector: "#two", pid: "p1" }, ["no pid"]],
+        [{ selector: "#gone", pid: "p1" }, ["block", "link"]],
+        [{ selector: "#gone", pid: "gone" }, []],
+    ] as const) {
+        assert.deepEqual(editsToRevert(edits, ref), found, JSON.stringify(ref));
+    }
+});
+
+const cutId = "x".repeat(600);
+
+// After each edit, the page gives the edited element the next of `names`: an id and a pid.
+for (const { name, names, edits, revert, left = [] } of [
+    {
+        name: "after the edit",
+        names: [["heading", "p2"]],
+        edits: ["#title"],
+        revert: [{ selector: "#heading" }, { pid: "p2" }, { selector: "#heading", pid: "p2" }],
+    },
+    {
+        name: "after the edit, by the name that the edit gave",
+        names: [["heading", "p2"]],
+        edits: ["#title"],
+        revert: [{ selector: "#title" }, { pid: "p1" }, { selector: "#title", pid: "p1" }],
+    },
+    {
+        name: "and renamed back",
+        names: [
+            ["heading", "p2"],
+            ["title", "p1"],
+        ],
+        edits: ["#title", "#heading"],
+        revert: [{ selector: "#title" }, { pid: "p1" }, { selector: "#title", pid: "p1" }],
+    },
+    {
+        name: "to an id that is too long to keep whole",
+        names: [[cutId, "p2"]],
+        edits: ["#title"],
+        revert: [{ selector: `#${cutId}`.slice(0, 500) }],
+    },
+    {
+        name: "while a new element that is edited too has its old name",
+        names: [["heading", "p2", "new"]],
+        edits: ["#title", "#title"],
+        revert: [{ selector: "#title" }, { pid: "p1" }, { selector: "#title", pid: "p1" }],
+        left: ["First"],
+    },
+] as {
+    name: string;
+    names: string[][];
+    edits: string[];
+    revert: Record<string, string>[];
+    left?: string[];
+}[]) {
+    test(
+        `a revert finds an edited element that the page renamed ${name}`,
+        { skip: findBrowser() === undefined, timeout: 60_000 },
+        async () => {
+            const path = "c/" + session + "/render/sessions";
+            const id = "live-names";
+            const content = `<!doctype html><body><p id="title" data-pid="p1">First</p><script>
+                const title = document.getElementById("title");
+                const names = ${JSON.stringify(names)};
+                new MutationObserver(() => {
+                    const [id, pid, more] = names.shift() ?? [];
+                    if (id === undefined) return;
+                    title.id = id;
+                    title.dataset.pid = pid;
+                    if (more) title.insertAdjacentHTML("afterend", '<p id="title" data-pid="p1">Second</p>');
+                }).observe(title, { childList: true });
+            </script></body>`;
+
+            await publishDesign(app, session, { id, title: "Live names", content });
+
+            for (const ref of revert) {
+                const created = await call("owner", path, { id, viewport: "mobile" });
+
+                assert.equal(created.status, 200);
+                const sid = path + "/" + created.data!.sessionId;
+
+                const edit = async (body: Record<string, unknown>) => {
+                    const answer = await call("owner", sid + "/commands", {
+                        type: "edit-text",
+                        ...body,
+                    });
+
+                    assert.equal(answer.status, 200);
+
+                    return answer.data!.result;
+                };
+
+                const texts = (result: any) => result.items.map((item: any) => item.after);
+
+                try {
+                    await edit({ enabled: true });
+
+                    for (const selector of edits) {
+                        await edit({ selector, text: "Changed" });
+                    }
+
+                    assert.deepEqual(
+                        texts(await edit({ ...ref, revert: true })),
+                        [left.length > 0 ? "Second" : "First"],
+                        JSON.stringify(ref).slice(0, 80),
+                    );
+                    assert.deepEqual(texts(await edit({ revert: true })), left);
+                } finally {
+                    await call("owner", sid, undefined, "DELETE");
+                }
+            }
+        },
+    );
+}
+
+test("a revert asks for the names in the page first, then for those of the last edit", () => {
+    const edits = new Map([
+        ["old", { selector: "#one", pid: "p1" }],
+        ["held", { selector: "p > a", pid: "p1" }],
+        ["new", { selector: "#two", pid: "p2" }],
+    ]);
+
+    for (const [ref, inPage, found] of [
+        [{ selector: "#one" }, { old: false, new: true }, ["new"]],
+        [{ selector: "#one", pid: "p1" }, { old: false, new: true }, ["new"]],
+        // What an edit around it took out of the page has only its old names.
+        [{ pid: "p1" }, { old: true, new: false }, ["held", "old"]],
+        [{ selector: "p", pid: "p1" }, { old: true, new: false }, ["old"]],
+        // Nothing in the page has the name now.
+        [{ selector: "#one" }, { old: false, new: false }, ["old"]],
+        [{}, { old: false, new: true }, ["new", "held", "old"]],
+    ] as const) {
+        assert.deepEqual(
+            editsToRevert(edits, ref, new Map(Object.entries(inPage))),
+            found,
+            JSON.stringify(ref),
+        );
+    }
+});
+
+for (const edited of [true, false]) {
+    test(
+        `a revert by the selector of one ${edited ? "edited" : "unedited"} element leaves an edit whose cut selector is the same now`,
+        { skip: findBrowser() === undefined, timeout: 60_000 },
+        async () => {
+            const path = "c/" + session + "/render/sessions";
+            const id = "one-found";
+            // The whole selector of the first one is what is left of the one that the page gives the other.
+            const selector = `#${cutId}`.slice(0, 500);
+            const content = `<!doctype html><body><p id="${selector.slice(1)}" data-pid="p1">First</p><p id="other" data-pid="p2">Other</p><script>
+                const other = document.getElementById("other");
+                new MutationObserver((_, observer) => {
+                    observer.disconnect();
+                    other.id = "${cutId}";
+                }).observe(other, { childList: true });
+            </script></body>`;
+
+            await publishDesign(app, session, { id, title: "One found", content });
+
+            for (const ref of [{ selector }, { selector, pid: "p1" }]) {
+                const created = await call("owner", path, { id, viewport: "mobile" });
+
+                assert.equal(created.status, 200);
+                const sid = path + "/" + created.data!.sessionId;
+
+                const edit = async (body: Record<string, unknown>) => {
+                    const answer = await call("owner", sid + "/commands", {
+                        type: "edit-text",
+                        ...body,
+                    });
+
+                    assert.equal(answer.status, 200);
+
+                    return answer.data!.result;
+                };
+
+                const texts = (result: any) => result.items.map((item: any) => item.after);
+
+                try {
+                    await edit({ enabled: true });
+
+                    if (edited) {
+                        await edit({ pid: "p1", text: "Changed" });
+                    }
+
+                    await edit({ pid: "p2", text: "Changed too" });
+                    assert.deepEqual(
+                        texts(await edit({ ...ref, revert: true })),
+                        edited ? ["First"] : [],
+                    );
+                    assert.deepEqual(texts(await edit({ revert: true })), ["Other"]);
+                } finally {
+                    await call("owner", sid, undefined, "DELETE");
+                }
+            }
+        },
+    );
+}
+
+// Three edited elements: "First" with p1, "Other" with p2, which the page renames after its edit, and "Third" with p3.
+for (const { name, ids, renamed, cases } of [
+    {
+        name: "whose selectors are whole",
+        ids: ["one", "other"],
+        renamed: "new",
+        cases: [
+            [{ selector: "#one" }, ["First"]],
+            [{ selector: "#new" }, ["Other"]],
+            [{ pid: "p1" }, ["First"]],
+            [{ pid: "p2" }, ["Other"]],
+            [{ selector: "#one", pid: "p1" }, ["First"]],
+            [{ selector: "#new", pid: "p2" }, ["Other"]],
+            // Of two elements: nothing in the page has both, so the names of the last edits count.
+            [{ selector: "#one", pid: "p2" }, ["First"]],
+            [{ selector: "#new", pid: "p1" }, ["First"]],
+        ],
+    },
+    {
+        name: "of which one's whole selector is another one's cut selector",
+        ids: [cutId.slice(0, 499), "other"],
+        renamed: cutId,
+        cases: [
+            [{ selector: `#${cutId}`.slice(0, 500) }, ["First"]],
+            [{ pid: "p1" }, ["First"]],
+            [{ pid: "p2" }, ["Other"]],
+            [{ selector: `#${cutId}`.slice(0, 500), pid: "p1" }, ["First"]],
+            [{ selector: `#${cutId}`.slice(0, 500), pid: "p2" }, ["Other"]],
+            [{ selector: `#${cutId}`.slice(0, 500), pid: "p3" }, ["First"]],
+        ],
+    },
+    {
+        name: "of which two have the same cut selector",
+        ids: [`${cutId}1`, "other"],
+        renamed: `${cutId}2`,
+        cases: [
+            [{ selector: `#${cutId}`.slice(0, 500) }, ["Other", "First"]],
+            [{ pid: "p1" }, ["First"]],
+            [{ pid: "p2" }, ["Other"]],
+            [{ selector: `#${cutId}`.slice(0, 500), pid: "p1" }, ["First"]],
+            [{ selector: `#${cutId}`.slice(0, 500), pid: "p2" }, ["Other"]],
+            [{ selector: `#${cutId}`.slice(0, 500), pid: "p3" }, ["First"]],
+        ],
+    },
+] as {
+    name: string;
+    ids: string[];
+    renamed: string;
+    cases: [Record<string, string>, string[]][];
+}[]) {
+    test(
+        `a revert by selector, pid, or both finds its edits among elements ${name}`,
+        { skip: findBrowser() === undefined, timeout: 60_000 },
+        async () => {
+            const path = "c/" + session + "/render/sessions";
+            const id = "names-table";
+            const content = `<!doctype html><body><p id="${ids[0]}" data-pid="p1">First</p><p id="${ids[1]}" data-pid="p2">Other</p><p id="third" data-pid="p3">Third</p><script>
+                const other = document.getElementById("${ids[1]}");
+                new MutationObserver((_, observer) => {
+                    observer.disconnect();
+                    other.id = "${renamed}";
+                }).observe(other, { childList: true });
+            </script></body>`;
+
+            await publishDesign(app, session, { id, title: "Names", content });
+
+            for (const [ref, found] of cases) {
+                const created = await call("owner", path, { id, viewport: "mobile" });
+
+                assert.equal(created.status, 200);
+                const sid = path + "/" + created.data!.sessionId;
+
+                const edit = async (body: Record<string, unknown>) => {
+                    const answer = await call("owner", sid + "/commands", {
+                        type: "edit-text",
+                        ...body,
+                    });
+
+                    assert.equal(answer.status, 200);
+
+                    return answer.data!.result;
+                };
+
+                try {
+                    await edit({ enabled: true });
+
+                    for (const pid of ["p1", "p2", "p3"]) {
+                        await edit({ pid, text: "Changed" });
+                    }
+
+                    const { items } = await edit({ ...ref, revert: true });
+
+                    assert.deepEqual(
+                        items.map((item: any) => item.after),
+                        found,
+                        `${ref.selector?.slice(0, 8)} (${ref.selector?.length}) ${ref.pid}`,
+                    );
+                } finally {
+                    await call("owner", sid, undefined, "DELETE");
+                }
+            }
+        },
+    );
+}
+
+test(
+    "a revert by the name of a hidden form is not stopped by controls named like DOM methods",
+    { skip: findBrowser() === undefined, timeout: 60_000 },
+    async () => {
+        const path = "c/" + session + "/render/sessions";
+        const id = "form-names";
+        // The page gives the name of the edited element to a form, whose controls hide its own methods.
+        const content = `<!doctype html><body><p id="title" data-pid="p1">First</p>
+            <form hidden data-pid="p2"><input name="closest"><input name="getAttribute"></form><script>
+            const title = document.getElementById("title");
+            new MutationObserver((_, observer) => {
+                observer.disconnect();
+                title.id = "heading";
+                document.querySelector("form").id = "title";
+            }).observe(title, { childList: true });
+        </script></body>`;
+
+        await publishDesign(app, session, { id, title: "Form names", content });
+
+        for (const ref of [{ selector: "#title" }, { selector: "#title", pid: "p1" }]) {
+            const created = await call("owner", path, { id, viewport: "mobile" });
+
+            assert.equal(created.status, 200);
+            const sid = path + "/" + created.data!.sessionId;
+            const edit = (body: Record<string, unknown>) =>
+                call("owner", sid + "/commands", { type: "edit-text", ...body });
+
+            try {
+                assert.equal((await edit({ selector: "#title", text: "Changed" })).status, 200);
+                const answer = await edit({ ...ref, revert: true });
+
+                assert.equal(answer.status, 200, JSON.stringify(answer.data));
+                assert.deepEqual(
+                    answer.data!.result.items.map((item: any) => item.after),
+                    ["First"],
+                );
+            } finally {
+                await call("owner", sid, undefined, "DELETE");
+            }
+        }
+    },
+);
