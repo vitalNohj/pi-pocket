@@ -985,6 +985,13 @@ export interface PocketHost {
      */
     registerPiSessionCompanion(companion: PiSessionCompanion): () => void;
     /**
+     * Leave the extension named in `defineExtension` out of each new subagent for which `when()` is true.
+     * Returns how to remove this rule. @experimental @since next
+     */
+    leaveOutOfSubagents(extension: string, when: () => boolean): () => void;
+    /** Extension names to leave out of this spawn. Built-in modules only. */
+    subagentExclusions(): string[];
+    /**
      * Shape the request every model call sends: `shape` returns a replacement payload, or undefined to keep it. It runs
      * after Pi and the caller shaped the request, closest to the wire. Returns how to stop shaping. Only the modules
      * the owner turned on shape requests.

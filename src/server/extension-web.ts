@@ -19,7 +19,7 @@ import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { User } from "./config.ts";
-import { describe } from "./errors.ts";
+import { safeDescribe } from "./errors.ts";
 import { isOwner, prompts } from "./roles.ts";
 import type {
     CommandInfo,
@@ -1551,15 +1551,6 @@ function isItself(directory: string, client: Client): boolean {
         return realpathSync(client.root) === join(realpathSync(directory), client.name);
     } catch {
         return false;
-    }
-}
-
-/** An error in words, from anything thrown: never a throw itself (an object's own `toString` may throw). */
-function safeDescribe(error: unknown): string {
-    try {
-        return describe(error);
-    } catch {
-        return "an error that cannot be shown";
     }
 }
 

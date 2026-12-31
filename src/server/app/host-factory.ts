@@ -7,6 +7,7 @@ import type { ConversationId, Registry } from "@earendil-works/pi-durable";
 import { computerLines, placeFor } from "../agent-computers.ts";
 import type { PocketApp } from "../app.ts";
 import { classifyThrough } from "../classify.ts";
+import { safeDescribe } from "../errors.ts";
 import { ask, browserFor } from "../extension-points.ts";
 import { defang, quoted } from "../fence.ts";
 import type { ModelRequestShaper, PocketHost } from "../host.ts";
@@ -76,6 +77,9 @@ export function createPocketHost(
     registry: Registry,
     internal: HostAccess,
 ): PocketHost {
+    // Each registration stands alone, even when a reload registers the same name before the old module leaves.
+    const exclusions = new Set<{ extension: string; when: () => boolean }>();
+
     return {
         guard: app.guard,
         approvals: app.approvals,
@@ -113,6 +117,30 @@ export function createPocketHost(
         registerWorkspaceProvider: (scheme, provider) =>
             app.registerWorkspaceProvider(scheme, provider),
         registerPiSessionCompanion: (companion) => app.piSessions.registerCompanion(companion),
+        leaveOutOfSubagents: (extension, when) => {
+            const rule = { extension, when };
+
+            exclusions.add(rule);
+
+            return () => {
+                exclusions.delete(rule);
+            };
+        },
+        subagentExclusions: () => {
+            const names = new Set<string>();
+
+            for (const { extension, when } of [...exclusions]) {
+                try {
+                    if (when() === true) {
+                        names.add(extension);
+                    }
+                } catch (error) {
+                    app.log(`Subagent rule for ${extension} failed: ${safeDescribe(error)}`);
+                }
+            }
+
+            return [...names];
+        },
         placeSubagent: (source, requester, request, signal) =>
             placeFor(app, source, requester, request, signal),
         computerLines: (source) => computerLines(app, source),

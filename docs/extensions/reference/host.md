@@ -236,6 +236,28 @@ Registers a file that an extension keeps beside Pi's session files, to carry it 
 
 `PiSessionContinued` has `conversationId`, `piFile` (Pi's session file), `companion` (the file beside it), and `entries`: the new session's context, in order, as its first request sends it. Each item is `{ from?: string; id: EntryId; message: Message }`. `id` is the entry here, and `from` is the id of the entry of Pi's that it copies. A message made here, such as the result for a tool call that never finished, has no `from`. Messages that a Pi compaction summarized are not in `entries`.
 
+### `leaveOutOfSubagents`
+
+```ts
+leaveOutOfSubagents(extension: string, when: () => boolean): () => void;
+```
+
+Since next · Experimental
+
+Leaves an extension out of new subagents. Give the `name` from `defineExtension`, not the module's file name. Pi Pocket calls `when()` synchronously once at each spawn, also for a subagent on another computer. Return `true` to leave the extension out, or `false` for the usual choice. If `when` throws, Pi Pocket logs the error and ignores that rule for this spawn.
+
+The subagent gets none of that extension's tools or prompt sections. Even [`subagents: "always"`](../tools.md) or naming a tool in `tools` does not bring the extension back. A tool name the parent knows is still accepted. The rule does not change the parent, a fork, a linked session, or an existing subagent, even when you send it more work.
+
+The returned function removes just this rule. Pass it to `web.onDispose` so that the rule goes away when the module reloads or is turned off. Check for the method on older servers:
+
+```ts
+if (typeof host.leaveOutOfSubagents === "function") {
+    web.onDispose(host.leaveOutOfSubagents("example-session-brief", () => true));
+}
+```
+
+[The session brief example](../../examples/session-brief.ts) leaves out both a tool and a prompt section. For a switch that a person can change, read its current value in `when` instead of returning a constant.
+
 ### `requesterOf`
 
 ```ts

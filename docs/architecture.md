@@ -151,7 +151,7 @@ For ordinary agent sends and completion reports, the transaction that admits the
 
 Agent Teams restricts the lead to its planning and coordination tools in **Strict delegation**. Core enforces **Lead-only cards** through `team-tool-policy.ts`. It denies `ask` and `ui` to subagents and, by default, to any session with `linkedFrom`, including sandbox workers. Only an active Agent Teams module outside strict mode can opt linked workers out. The same policy filters outgoing declarations, prompt sections and the agent seen by tool search, Codemode and subagent selection. The stored agent stays unchanged. The `beforeTool` hook checks calls against the current setting. Card tools check again on execution because recovery can resume after the hook. A waiting surface can resume from its checkpoint. A question that already pinned its requester can recover from the same task after a restart. Plan mode, guard and core checks still apply.
 
-Subagents leave Ask, Surfaces and Agent Teams out of every subagent (`extensions/subagents.ts`), even while it is off, so turning it on later gives no subagent a way to start sessions.
+Subagents leave Ask, Surfaces and Agent Teams out of every subagent (`extensions/subagents.ts`), even while it is off, so turning it on later gives no subagent a way to start sessions. The same list includes the extensions that modules leave out through `host.leaveOutOfSubagents`. The spawn reads each rule once before the commit. For a subagent on another computer, `SubagentRecord.leftOut` keeps that choice when `PocketApp.#tuneRemote` updates the computer's extension list.
 
 ## Plan drafts
 

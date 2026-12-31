@@ -82,6 +82,7 @@ type Internal =
     | "repoWatches"
     | "approvals"
     | "runnerOf"
+    | "subagentExclusions"
     | "placeSubagent"
     | "computerLines"
     | "otherComputers"

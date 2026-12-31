@@ -2400,15 +2400,6 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                           ).values(),
                       ]
                     : [];
-            const removed = [
-                SubagentTools,
-                AgentTeams,
-                Ask,
-                Surfaces,
-                TranscriptRecallExt,
-                PlanDrafts,
-                ...OtherComputersOff,
-            ];
             // Where it runs, when the spawn names a computer or a folder: checked, and approved where the person is not
             // in charge there, before anything is saved. Stop ends that wait.
             const placed =
@@ -2420,10 +2411,24 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                           context.abortSignal,
                       )
                     : undefined;
+            // Read the rules once, after any wait for placement and before the commit. A send does not read them.
+            // An older host has no rules until the server restarts.
+            const leftOut = action === "spawn" ? (host.subagentExclusions?.() ?? []) : [];
+            const removed = [
+                SubagentTools,
+                AgentTeams,
+                Ask,
+                Surfaces,
+                TranscriptRecallExt,
+                PlanDrafts,
+                ...OtherComputersOff,
+                ...leftOut.map((name) => ({ name })),
+            ];
+            const keep = (name: string) => !removed.some((each) => each.name === name);
             // Marked tools this session enables, of the extensions a subagent keeps: a tool it disabled stays out.
             const kept = new Set(
                 parent.extensions
-                    .filter((extension) => !removed.some((each) => each.name === extension.name))
+                    .filter((extension) => keep(extension.name))
                     .flatMap((extension) => (extension.tools ?? []).map((tool) => tool.name)),
             );
             const always = parentTools.filter(
@@ -2547,16 +2552,11 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                             : (await tx.doc(AgentDoc, child.id)).extensions;
                     const extensions = Array.isArray(placed?.extensions)
                         ? // On another computer than its session's: that computer's list, whatever this session runs with.
-                          placed.extensions.map((name) => ({ name }))
+                          placed.extensions.filter(keep).map((name) => ({ name }))
                         : remote
-                          ? parent.extensions.filter(
-                                (extension) =>
-                                    !removed.some((each) => each.name === extension.name),
-                            )
+                          ? parent.extensions.filter((extension) => keep(extension.name))
                           : Array.isArray(inherited)
-                            ? inherited
-                                  .filter((name) => !removed.some((each) => each.name === name))
-                                  .map((name) => ({ name }))
+                            ? inherited.filter(keep).map((name) => ({ name }))
                             : {
                                   ...(inherited?.add === undefined
                                       ? {}
@@ -2588,6 +2588,10 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                         conversationId: child.id,
                         reported: [],
                         ...(placed === undefined ? {} : { place: placed.place }),
+                        // Only a remote list is rebuilt when modules reload (`PocketApp.#tuneRemote`).
+                        ...((remote || Array.isArray(placed?.extensions)) && leftOut.length > 0
+                            ? { leftOut }
+                            : {}),
                     };
                 }
 

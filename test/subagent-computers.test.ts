@@ -3,12 +3,12 @@
 // new session of theirs there would: each rule here has one spawn that goes through and one that is refused. The "other
 // computer" is this one, through a real runner, in a folder of its own (as in `remote-sessions.test.ts`).
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync } from "node:fs";
+import { copyFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import type { FauxResponseStep } from "@earendil-works/pi-ai";
+import type { FauxResponseStep, SystemMessage } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { AgentDoc, type ConversationId } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
@@ -73,6 +73,8 @@ let answer: (request: FolderRequestView) => boolean | undefined = () => true;
 
 let stopAnswering: () => void = () => {};
 
+const childPrompts: SystemMessage[] = [];
+
 /**
  * Pi calls the subagent tool when a person's message says `SUB {…}`, and answers anything else in a line. A subagent
  * prints its folder with a command, so a test reads where it ran, and then answers.
@@ -82,6 +84,14 @@ const route: FauxResponseStep = (request) => {
     const { role, text } = lastText(request as never);
 
     if (all.includes("You are the subagent")) {
+        const system = request.messages.find(
+            (each): each is SystemMessage => each.role === "system",
+        );
+
+        if (system !== undefined) {
+            childPrompts.push(system);
+        }
+
         return role === "toolResult"
             ? fauxAssistantMessage([fauxText(`ran in ${text}`)])
             : fauxAssistantMessage([fauxToolCall("bash", { command: "pwd" })], {
@@ -329,6 +339,61 @@ describe("where a subagent runs", () => {
         assert.deepEqual(app.subagentComputer(near.conversationId, owner(app)), {
             name: "This server",
         });
+        await idle();
+    });
+
+    it("leaves an extension out on another computer, from here and from there, even after a reload", async (t) => {
+        const file = "session-brief.ts";
+        const path = join(app.dataDir, "extensions", file);
+
+        copyFileSync(new URL(`../docs/examples/${file}`, import.meta.url), path);
+        t.after(async () => {
+            await app.setExtensionEnabled(owner(app), file, false);
+        });
+        await app.setExtensionEnabled(owner(app), file, true);
+        assert.ok(placedExtensions(app).includes("example-session-brief"));
+        const here = await sourceOf(owner(app));
+        const away = await sourceOf(owner(app), { computer: laptop });
+        const parent = await (await app.conversation(away)).agent(context);
+
+        assert.ok(parent.tools.some((tool) => tool.name === "session_brief"));
+        assert.ok(parent.sections.some((each) => each.key === "session_brief"));
+        const children: ConversationId[] = [];
+
+        for (const source of [here, away]) {
+            childPrompts.length = 0;
+            await spawn(source, owner(app), "notes", { computer: "Laptop", folder: there });
+            const { conversationId } = await ran(source, "notes", there);
+
+            children.push(conversationId);
+            const childPrompt = childPrompts[0];
+
+            assert.ok(childPrompt?.toolsAdded);
+            assert.ok(childPrompt.toolsAdded.some((tool) => tool.name === "bash"));
+            assert.ok(!childPrompt.toolsAdded.some((tool) => tool.name === "session_brief"));
+            assert.equal(childPrompt.sections?.session_brief, undefined);
+        }
+
+        // A second extension makes the refresh observable. The first must stay out even when its rule goes away.
+        writeFileSync(
+            path,
+            `export const remoteSessions = true;
+export default () => [{ name: "example-session-brief" }, { name: "test-remote-extra" }];
+`,
+        );
+        await app.loader.reload(file);
+
+        for (const id of children) {
+            await until(async () => {
+                const list = (await app.agentState(id))?.extensions;
+
+                return Array.isArray(list) && list.includes("test-remote-extra");
+            }, "the other computer's extension list to update");
+            const agent = await (await app.conversation(id)).agent(context);
+
+            assert.ok(!agent.extensions.some((each) => each.name === "example-session-brief"));
+        }
+
         await idle();
     });
 
