@@ -250,7 +250,7 @@ test("a rule that throws is logged once and does not remove the extension", asyn
     );
 });
 
-test("only the installed module version can leave an extension out of a new subagent", async () => {
+test("a rule-only module can leave an extension out only after it installs", async () => {
     app.loader.stopWatching();
 
     const file = "subagent-policy.ts";
@@ -261,7 +261,6 @@ test("only the installed module version can leave an extension out of a new suba
 export default async (host) => {
     host.leaveOutOfSubagents("test-subagent-tools", () => ${omit});
     ${load}
-    return { name: "test-subagent-policy" };
 };
 `,
         );
@@ -299,8 +298,10 @@ export default async (host) => {
         offered("Check it.", true);
     } finally {
         finish.resolve();
-        assert.match(String(await failed), /the replacement cannot load/);
+        const error = await failed;
+
         delete (shared as Partial<typeof shared>).subagentPolicyReload;
+        assert.match(String(error), /the replacement cannot load/);
     }
 
     await spawn(["read"]);

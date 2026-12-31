@@ -885,10 +885,12 @@ export class ExtensionLoader {
             ) as Extension[];
 
             // A default export that forgot to return its extensions would load as nothing at all.
+            // A rule on its own is useful, even without an extension or a web part.
             if (
                 (built === undefined || built === null) &&
                 part.empty &&
-                part.disposers.length === 0
+                part.disposers.length === 0 &&
+                rules.size === 0
             ) {
                 throw new Error(
                     "the module returned no extensions and added nothing to the app: return its extensions",
