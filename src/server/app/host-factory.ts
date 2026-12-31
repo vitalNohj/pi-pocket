@@ -1,6 +1,6 @@
 /**
- * The `PocketHost` that `PocketApp` gives every extension module: its parts, and functions over the app. `PocketApp.#open`
- * builds it once, after the registry and before the extension loader.
+ * The app-wide parts of `PocketHost`. `PocketApp.#open` builds them once, before the extension loader binds each
+ * module to its version.
  */
 import { getAgentDir, type ProviderConfig } from "@earendil-works/pi-coding-agent";
 import type { ConversationId, Registry } from "@earendil-works/pi-durable";
@@ -10,7 +10,7 @@ import { classifyThrough } from "../classify.ts";
 import { safeDescribe } from "../errors.ts";
 import { ask, browserFor } from "../extension-points.ts";
 import { defang, quoted } from "../fence.ts";
-import type { ModelRequestShaper, PocketHost } from "../host.ts";
+import type { ModelRequestShaper, PocketHost, PocketHostBase } from "../host.ts";
 import type { InboxDelivery } from "../inbox.ts";
 import { readJobSupervision } from "../job-supervision.ts";
 import { modelInfo, resolveModel, THINKING_LEVELS } from "../models.ts";
@@ -76,10 +76,7 @@ export function createPocketHost(
     app: PocketApp,
     registry: Registry,
     internal: HostAccess,
-): PocketHost {
-    // Each registration stands alone, even when a reload registers the same name before the old module leaves.
-    const exclusions = new Set<{ extension: string; when: () => boolean }>();
-
+): PocketHostBase {
     return {
         guard: app.guard,
         approvals: app.approvals,
@@ -117,19 +114,10 @@ export function createPocketHost(
         registerWorkspaceProvider: (scheme, provider) =>
             app.registerWorkspaceProvider(scheme, provider),
         registerPiSessionCompanion: (companion) => app.piSessions.registerCompanion(companion),
-        leaveOutOfSubagents: (extension, when) => {
-            const rule = { extension, when };
-
-            exclusions.add(rule);
-
-            return () => {
-                exclusions.delete(rule);
-            };
-        },
         subagentExclusions: () => {
             const names = new Set<string>();
 
-            for (const { extension, when } of [...exclusions]) {
+            for (const { extension, when } of app.loader.subagentRules()) {
                 try {
                     if (when() === true) {
                         names.add(extension);

@@ -250,6 +250,76 @@ test("a rule that throws is logged once and does not remove the extension", asyn
     );
 });
 
+test("only the installed module version can leave an extension out of a new subagent", async () => {
+    app.loader.stopWatching();
+
+    const file = "subagent-policy.ts";
+    const writeRule = (omit: boolean, load = "") =>
+        writeFileSync(
+            join(root, "data", "extensions", file),
+            `/** Subagent policy for tests. */
+export default async (host) => {
+    host.leaveOutOfSubagents("test-subagent-tools", () => ${omit});
+    ${load}
+    return { name: "test-subagent-policy" };
+};
+`,
+        );
+
+    writeRule(false);
+    await app.setExtensionEnabled(owner(app), file, true);
+
+    let registered = false;
+    const finish = Promise.withResolvers<void>();
+    const shared = Object.assign(globalThis, {
+        subagentPolicyReload: {
+            ready: () => {
+                registered = true;
+            },
+            wait: finish.promise,
+        },
+    });
+
+    writeRule(
+        true,
+        `
+    globalThis.subagentPolicyReload.ready();
+    await globalThis.subagentPolicyReload.wait;
+    throw new Error("the replacement cannot load");
+    `,
+    );
+    const failed = app.loader.reload(file).then(
+        () => undefined,
+        (error: unknown) => error,
+    );
+
+    try {
+        await until(() => registered, "the pending module registered its rule");
+        await spawn(["read"]);
+        offered("Check it.", true);
+    } finally {
+        finish.resolve();
+        assert.match(String(await failed), /the replacement cannot load/);
+        delete (shared as Partial<typeof shared>).subagentPolicyReload;
+    }
+
+    await spawn(["read"]);
+    offered("Check it.", true);
+    writeRule(true);
+    await app.loader.reload(file);
+    await spawn(["read"]);
+    offered("Check it.", false);
+    writeRule(false);
+    await app.loader.reload(file);
+    await spawn(["read"]);
+    offered("Check it.", true);
+    writeRule(true);
+    await app.loader.reload(file);
+    await app.setExtensionEnabled(owner(app), file, false);
+    await spawn(["read"]);
+    offered("Check it.", true);
+});
+
 test("an explicit list also gets tools marked for every subagent, but not other tools", async () => {
     const { agent } = await spawn(["read", "bash"]);
     const offered = agent.tools.map((tool) => tool.name);

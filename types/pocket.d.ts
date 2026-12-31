@@ -366,7 +366,8 @@ export interface Host {
     /**
      * Leaves the extension named in `defineExtension` out of a new subagent when `when()` returns true.
      * Pi Pocket calls `when` synchronously once per spawn. A thrown error is logged and this rule has no effect.
-     * Returns how to remove the rule: pass it to `web.onDispose`. Existing subagents and linked sessions do not change.
+     * The rule goes with its installed module version. The returned function removes it early.
+     * Existing subagents and linked sessions do not change.
      * @since next
      * @experimental
      */

@@ -248,11 +248,11 @@ Leaves an extension out of new subagents. Give the `name` from `defineExtension`
 
 The subagent gets none of that extension's tools or prompt sections. Even [`subagents: "always"`](../tools.md) or naming a tool in `tools` does not bring the extension back. A tool name the parent knows is still accepted. The rule does not change the parent, a fork, a linked session, or an existing subagent, even when you send it more work.
 
-The returned function removes just this rule. Pass it to `web.onDispose` so that the rule goes away when the module reloads or is turned off. Check for the method on older servers:
+Only installed module versions have active rules. An edit that fails to load leaves the previous rules in effect. Turning a module off removes its rules. Call the returned function to remove just that rule early. Check for the method on older servers:
 
 ```ts
 if (typeof host.leaveOutOfSubagents === "function") {
-    web.onDispose(host.leaveOutOfSubagents("example-session-brief", () => true));
+    host.leaveOutOfSubagents("example-session-brief", () => true);
 }
 ```
 
