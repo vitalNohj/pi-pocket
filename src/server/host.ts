@@ -985,6 +985,13 @@ export interface PocketHost {
      */
     registerPiSessionCompanion(companion: PiSessionCompanion): () => void;
     /**
+     * Leave the extension named in `defineExtension` out of each new subagent for which `when()` is true.
+     * The rule goes with its module version. Returns how to remove it sooner. @experimental @since next
+     */
+    leaveOutOfSubagents(extension: string, when: () => boolean): () => void;
+    /** Extension names to leave out of this spawn. Built-in modules only. */
+    subagentExclusions(): string[];
+    /**
      * Shape the request every model call sends: `shape` returns a replacement payload, or undefined to keep it. It runs
      * after Pi and the caller shaped the request, closest to the wire. Returns how to stop shaping. Only the modules
      * the owner turned on shape requests.
@@ -1292,6 +1299,9 @@ export interface PocketHost {
  * Who may use a module's web part: the owner alone (the default), anyone who can steer, or anyone who can view. People
  * invited to one session never may: a web part belongs to the whole app.
  */
+/** The app-wide host, before the loader binds a registration to a specific module version. */
+export type PocketHostBase = Omit<PocketHost, "leaveOutOfSubagents">;
+
 export type WebAccess = "owner" | "steer" | "view";
 
 export type WebMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";

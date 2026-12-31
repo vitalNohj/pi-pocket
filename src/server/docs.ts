@@ -847,6 +847,8 @@ export type SubagentRecord = {
      * agent's own. Absent: its session's computer, folder, and permission, as every subagent before.
      */
     place?: SubagentPlace;
+    /** Extensions left out at spawn, so a refresh of the list on another computer does not put them back. */
+    leftOut?: string[];
 };
 
 /** Where a subagent placed apart from its session runs (`SubagentRecord.place`). */

@@ -1,15 +1,16 @@
 /**
- * The `PocketHost` that `PocketApp` gives every extension module: its parts, and functions over the app. `PocketApp.#open`
- * builds it once, after the registry and before the extension loader.
+ * The app-wide parts of `PocketHost`. `PocketApp.#open` builds them once, before the extension loader binds each
+ * module to its version.
  */
 import { getAgentDir, type ProviderConfig } from "@earendil-works/pi-coding-agent";
 import type { ConversationId, Registry } from "@earendil-works/pi-durable";
 import { computerLines, placeFor } from "../agent-computers.ts";
 import type { PocketApp } from "../app.ts";
 import { classifyThrough } from "../classify.ts";
+import { safeDescribe } from "../errors.ts";
 import { ask, browserFor } from "../extension-points.ts";
 import { defang, quoted } from "../fence.ts";
-import type { ModelRequestShaper, PocketHost } from "../host.ts";
+import type { ModelRequestShaper, PocketHost, PocketHostBase } from "../host.ts";
 import type { InboxDelivery } from "../inbox.ts";
 import { readJobSupervision } from "../job-supervision.ts";
 import { modelInfo, resolveModel, THINKING_LEVELS } from "../models.ts";
@@ -75,7 +76,7 @@ export function createPocketHost(
     app: PocketApp,
     registry: Registry,
     internal: HostAccess,
-): PocketHost {
+): PocketHostBase {
     return {
         guard: app.guard,
         approvals: app.approvals,
@@ -113,6 +114,21 @@ export function createPocketHost(
         registerWorkspaceProvider: (scheme, provider) =>
             app.registerWorkspaceProvider(scheme, provider),
         registerPiSessionCompanion: (companion) => app.piSessions.registerCompanion(companion),
+        subagentExclusions: () => {
+            const names = new Set<string>();
+
+            for (const { extension, when } of app.loader.subagentRules()) {
+                try {
+                    if (when() === true) {
+                        names.add(extension);
+                    }
+                } catch (error) {
+                    app.log(`Subagent rule for ${extension} failed: ${safeDescribe(error)}`);
+                }
+            }
+
+            return [...names];
+        },
         placeSubagent: (source, requester, request, signal) =>
             placeFor(app, source, requester, request, signal),
         computerLines: (source) => computerLines(app, source),

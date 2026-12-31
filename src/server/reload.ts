@@ -32,7 +32,7 @@ import type { Extension, Registry } from "@earendil-works/pi-durable";
 import { describe } from "./errors.ts";
 import { documentImports } from "./extension-document-imports.ts";
 import { ExtensionWebs, OLDEST_POCKET_API, POCKET_API } from "./extension-web.ts";
-import type { ExtensionModule, PocketHost, WebAccess } from "./host.ts";
+import type { ExtensionModule, PocketHost, PocketHostBase, WebAccess } from "./host.ts";
 
 /**
  * How long a module may take to load (its import, and an async default export) before its load fails. At the server's
@@ -249,6 +249,7 @@ export interface ExtensionInfo {
 }
 
 type Module = { file: string; directory: string; source: ModuleSource };
+type SubagentRule = { extension: string; when: () => boolean };
 type InstalledModule = {
     module: Module;
     extensions: Extension[];
@@ -406,13 +407,15 @@ export class ExtensionLoader {
         file: string,
         mayGiveExtraPaths: () => boolean,
         source: ModuleSource,
-    ) => PocketHost;
+    ) => PocketHostBase;
     readonly #builtIn: string;
     readonly #dropIn: string | undefined;
     readonly #choice: (file: string) => boolean | undefined;
     readonly #webs: ExtensionWebs;
     /** The accepted version of each module, including what it installed and what its header declares. */
     readonly #installed = new Map<string, InstalledModule>();
+    /** Rules of the installed versions only. A load collects its rules separately until it commits. */
+    readonly #subagentRules = new Map<string, ReadonlySet<SubagentRule>>();
     /** Files whose installed version says it works in sessions on another computer (`remoteSessions`). */
     readonly #remote = new Set<string>();
     /** Told after a module's extensions were installed or taken away. */
@@ -449,7 +452,7 @@ export class ExtensionLoader {
      */
     constructor(
         registry: Registry,
-        host: PocketHost,
+        host: PocketHostBase,
         folders: { builtIn: string; dropIn?: string },
         choice: (file: string) => boolean | undefined = () => undefined,
         options: {
@@ -459,7 +462,7 @@ export class ExtensionLoader {
                 file: string,
                 mayGiveExtraPaths: () => boolean,
                 source: ModuleSource,
-            ) => PocketHost;
+            ) => PocketHostBase;
             notify?: (level: "info" | "warning" | "error", message: string) => void;
             /** How long a load may take; tests make it short. */
             loadLimitMs?: number;
@@ -617,6 +620,7 @@ export class ExtensionLoader {
         // A load still running for it installs nothing.
         this.#generation(file);
         this.#sources.delete(file);
+        this.#subagentRules.delete(file);
 
         for (const extension of this.#installed.get(file)?.extensions ?? []) {
             try {
@@ -733,6 +737,11 @@ export class ExtensionLoader {
         });
     }
 
+    /** One reading of the installed rules, before the caller evaluates any of them. */
+    subagentRules(): SubagentRule[] {
+        return [...this.#subagentRules.values()].flatMap((rules) => [...rules]);
+    }
+
     extensionNames(): string[] {
         return [...this.#installed.values()].flatMap(({ extensions }) =>
             extensions.map((extension) => extension.name),
@@ -847,10 +856,22 @@ export class ExtensionLoader {
         // What it adds to the app counts only once it installed; a version that fails leaves the one before in place,
         // and what it set up (its cleanups) goes. The new version starts before the old one's cleanups run.
         const { part, web } = this.#webs.stage(file, module.directory, titleOf(file));
+        const rules = new Set<SubagentRule>();
         let committed = false;
 
         try {
-            const host = this.#hostFor(file, () => this.#mayGiveExtraPaths(module), module.source);
+            const host: PocketHost = {
+                ...this.#hostFor(file, () => this.#mayGiveExtraPaths(module), module.source),
+                leaveOutOfSubagents: (extension, when) => {
+                    const rule = { extension, when };
+
+                    rules.add(rule);
+
+                    return () => {
+                        rules.delete(rule);
+                    };
+                },
+            };
             const returned = loaded.default(host, web) as unknown;
             // An async default export: it may register until it settles.
             const built = isThenable(returned)
@@ -864,10 +885,12 @@ export class ExtensionLoader {
             ) as Extension[];
 
             // A default export that forgot to return its extensions would load as nothing at all.
+            // A rule on its own is useful, even without an extension or a web part.
             if (
                 (built === undefined || built === null) &&
                 part.empty &&
-                part.disposers.length === 0
+                part.disposers.length === 0 &&
+                rules.size === 0
             ) {
                 throw new Error(
                     "the module returned no extensions and added nothing to the app: return its extensions",
@@ -925,6 +948,8 @@ export class ExtensionLoader {
             // If the file changed during its load, only a later load can accept its declaration.
             version.declaresExtraPaths =
                 declaresExtraPaths && stamp !== undefined && stamp === stampOf(path);
+            // Swap the two versions' rules only after the load succeeds. A failed load leaves the old set in place.
+            this.#subagentRules.set(file, rules);
             committed = true;
             this.#announce();
 
@@ -1249,6 +1274,7 @@ export class ExtensionLoader {
     close(): Promise<void> {
         // Loads still running install nothing, and those waiting for their module end now.
         this.#closed = true;
+        this.#subagentRules.clear();
         this.#stopDocumentImports();
 
         for (const stop of this.#waiting) {

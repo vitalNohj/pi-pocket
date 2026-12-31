@@ -3498,8 +3498,16 @@ export class PocketApp {
     #remoteListOf(id: ConversationId): string[] {
         const all = this.remoteExtensions();
 
-        if (this.#parents.has(id)) {
-            return all.filter((name) => !REMOTE_SUBAGENT_WITHOUT.includes(name));
+        const parent = this.#parents.get(id);
+
+        if (parent !== undefined) {
+            // Refresh what can run there, but keep this spawn's decisions even after a module reload or a restart.
+            const child = this.#subagentMeta.get(id);
+            const leftOut = child && this.#subagents.get(parent)?.agents[child.name]?.leftOut;
+
+            return all.filter(
+                (name) => !REMOTE_SUBAGENT_WITHOUT.includes(name) && !leftOut?.includes(name),
+            );
         }
 
         return this.otherComputers(id) ? [...all, ...OTHER_COMPUTERS_EXTENSIONS] : all;

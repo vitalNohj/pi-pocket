@@ -50,3 +50,12 @@ export function optionalFlag(value: unknown, name: string): boolean | undefined 
 export function describe(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
+
+/** An error in words, from anything thrown: never a throw itself (an object's own `toString` may throw). */
+export function safeDescribe(error: unknown): string {
+    try {
+        return String(describe(error));
+    } catch {
+        return "an error that cannot be shown";
+    }
+}
